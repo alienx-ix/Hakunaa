@@ -2856,7 +2856,7 @@ class VideoToolsActivity : AppCompatActivity() {
                 "Quicker encode, slightly bigger file.",
                 "Fastest encode — biggest file, lowest quality."
             )
-            showPickerPopup("Encoding Preset", null, presetDisplay, presetOpts.indexOf(advPreset), descriptions = presetDescs) { i ->
+            showPickerPopup("Encoding Preset", null, presetDisplay, presetOpts.indexOf(advPreset), descriptions = presetDescs, expandable = true) { i ->
                 advPreset = presetOpts[i]
                 valueTv.text = presetLabel(advPreset)
             }
@@ -3137,6 +3137,7 @@ class VideoToolsActivity : AppCompatActivity() {
         options: List<String>,
         selectedIdx: Int,
         descriptions: List<String>? = null,
+        expandable: Boolean = false,
         onPick: (Int) -> Unit
     ) {
         val dialog = Dialog(this)
@@ -3188,96 +3189,197 @@ class VideoToolsActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(12) }
         }
-        // v0.1.208 (user 2026-11-30): old compact style — all options
-        // as plain boxes, no descriptions underneath, so every option
-        // is visible at once (no scroll, no hidden Ultra Fast). Tap
-        // an option and ITS instruction appears inside that option's
-        // own box, clearly; the popup stays open so it can be read.
-        // A Done button confirms (only when descriptions exist);
-        // without descriptions the old 1-tap pick-and-close stays.
-        val hasDescs = descriptions != null && descriptions.any { !it.isNullOrEmpty() }
-        var currentSelected = selectedIdx
-        val optionBoxes = mutableListOf<LinearLayout>()
-        val optionNames = mutableListOf<TextView>()
-        val optionDescs = mutableListOf<TextView?>()
+        // v0.1.209 — expandable is ONLY for Encoding Preset (user:
+        // "Na ihdu matu tha change pana sonen", "nee ella menus um
+        // change panita"). Other pickers use the v0.1.207 else-branch.
+        if (expandable) {
+            // v0.1.209 (user 2026-11-30, screenshot 37336_12_y06h.jpg):
+            // Encoding Preset in the OLD style — simple pill list, all
+            // options visible. Below, in the empty space, a BOX shows the
+            // instructions for the tapped/selected option. Tap an option
+            // to select it and the box updates; Done confirms.
+            var currentSelected = selectedIdx
+            val optionRows = mutableListOf<TextView>()
 
-        fun refreshOptionBoxes() {
-            for (j in options.indices) {
-                val box = optionBoxes[j]
-                val nameTv = optionNames[j]
-                val descTv = optionDescs[j]
-                if (j == currentSelected) {
-                    box.background = GradientDrawable().apply {
+            // Instruction box (below the options, in the empty space).
+            val infoBox = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(12).toFloat()
+                    setColor(Color.parseColor("#FFF3F6"))
+                    setStroke(dp(1), Color.parseColor("#F8BBD0"))
+                }
+                setPadding(dp(16), dp(12), dp(16), dp(12))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(12) }
+            }
+            val infoText = TextView(this).apply {
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setTextColor(getColor(R.color.hakunaa_text_secondary))
+            }
+            infoBox.addView(infoText)
+
+            fun refreshExpandable() {
+                for (j in options.indices) {
+                    val row = optionRows[j]
+                    if (j == currentSelected) {
+                        row.background = GradientDrawable().apply {
+                            shape = GradientDrawable.RECTANGLE
+                            cornerRadius = dp(20).toFloat()
+                            setColor(pinkDark)
+                        }
+                        row.setTextColor(Color.WHITE)
+                    } else {
+                        row.background = GradientDrawable().apply {
+                            shape = GradientDrawable.RECTANGLE
+                            cornerRadius = dp(20).toFloat()
+                            setColor(Color.WHITE)
+                            setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                        }
+                        row.setTextColor(getColor(R.color.hakunaa_text))
+                    }
+                }
+                infoText.text = descriptions?.getOrNull(currentSelected) ?: ""
+            }
+
+            for ((i, opt) in options.withIndex()) {
+                val row = TextView(this).apply {
+                    text = opt
+                    textSize = 16f
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                    gravity = Gravity.CENTER
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(4) }
+                }
+                row.setOnClickListener {
+                    currentSelected = i
+                    refreshExpandable()
+                }
+                listBox.addView(row)
+                optionRows.add(row)
+            }
+            refreshExpandable()
+            card.addView(listBox)
+            card.addView(infoBox)
+            // v0.1.209 (user 2026-11-30): side-by-side buttons —
+            // "Or left la back Button, Right la done button kotu".
+            // Left: Back (white + pink outline, closes without change).
+            // Right: Done (dark charcoal, professional, confirms).
+            val btnRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(16) }
+            }
+            val backBtn = TextView(this).apply {
+                text = "Back"
+                textSize = 15f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                gravity = Gravity.CENTER
+                isClickable = true
+                isFocusable = true
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(12).toFloat()
+                    setColor(Color.WHITE)
+                    setStroke(dp(1), pinkDark)
+                }
+                setTextColor(pinkDark)
+                setOnClickListener { dialog.dismiss() }
+                layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+                    marginEnd = dp(6)
+                }
+            }
+            val doneBtn = TextView(this).apply {
+                text = "Done"
+                textSize = 15f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                gravity = Gravity.CENTER
+                isClickable = true
+                isFocusable = true
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(12).toFloat()
+                    setColor(Color.parseColor("#000000"))
+                }
+                setTextColor(Color.WHITE)
+                setOnClickListener {
+                    onPick(currentSelected)
+                    dialog.dismiss()
+                }
+                layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+                    marginStart = dp(6)
+                }
+            }
+            btnRow.addView(backBtn)
+            btnRow.addView(doneBtn)
+            card.addView(btnRow)
+        } else {
+            // v0.1.207 style — descriptions under each option,
+            // 1-tap pick-and-close, fixed 320dp ScrollView, Cancel.
+            for ((i, opt) in options.withIndex()) {
+                val row = TextView(this).apply {
+                    text = opt
+                    textSize = 16f
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                    gravity = Gravity.CENTER
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(4) }
+                }
+                if (i == selectedIdx) {
+                    row.background = GradientDrawable().apply {
                         shape = GradientDrawable.RECTANGLE
                         cornerRadius = dp(20).toFloat()
                         setColor(pinkDark)
                     }
-                    nameTv.setTextColor(Color.WHITE)
-                    descTv?.visibility = View.VISIBLE
-                    descTv?.setTextColor(Color.WHITE)
+                    row.setTextColor(Color.WHITE)
                 } else {
-                    box.background = GradientDrawable().apply {
+                    row.background = GradientDrawable().apply {
                         shape = GradientDrawable.RECTANGLE
                         cornerRadius = dp(20).toFloat()
                         setColor(Color.WHITE)
                         setStroke(dp(1), Color.parseColor("#CFD8DC"))
                     }
-                    nameTv.setTextColor(getColor(R.color.hakunaa_text))
-                    descTv?.visibility = View.GONE
+                    row.setTextColor(getColor(R.color.hakunaa_text))
                 }
-            }
-        }
-
-        for ((i, opt) in options.withIndex()) {
-            val box = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                setPadding(dp(12), dp(10), dp(12), dp(10))
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(4) }
-            }
-            val nameTv = TextView(this).apply {
-                text = opt
-                textSize = 16f
-                setTypeface(null, android.graphics.Typeface.BOLD)
-                gravity = Gravity.CENTER
-            }
-            box.addView(nameTv)
-            val descTv = descriptions?.getOrNull(i)?.takeIf { it.isNotEmpty() }?.let { desc ->
-                TextView(this).apply {
-                    text = desc
-                    textSize = 13f
-                    gravity = Gravity.CENTER
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { topMargin = dp(2) }
-                    visibility = if (i == currentSelected) View.VISIBLE else View.GONE
-                }
-            }
-            if (descTv != null) box.addView(descTv)
-            box.setOnClickListener {
-                if (hasDescs) {
-                    currentSelected = i
-                    refreshOptionBoxes()
-                } else {
+                row.setOnClickListener {
                     onPick(i)
                     dialog.dismiss()
                 }
+                listBox.addView(row)
+                val desc = descriptions?.getOrNull(i)
+                if (!desc.isNullOrEmpty()) {
+                    listBox.addView(TextView(this).apply {
+                        text = desc
+                        textSize = 13f
+                        gravity = Gravity.CENTER
+                        setTextColor(getColor(R.color.hakunaa_text_secondary))
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { topMargin = dp(2); bottomMargin = dp(6) }
+                    })
+                }
             }
-            listBox.addView(box)
-            optionBoxes.add(box)
-            optionNames.add(nameTv)
-            optionDescs.add(descTv)
-        }
-        refreshOptionBoxes()
-        // Compact options — no fixed-height scroll needed; all fit.
-        card.addView(listBox)
-        if (hasDescs) {
-            card.addView(popupPillButton("Done", true) {
-                onPick(currentSelected)
+            val scroll = ScrollView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(320)
+                )
+            }
+            scroll.addView(listBox)
+            card.addView(scroll)
+            card.addView(popupPillButton("Cancel", false) {
                 dialog.dismiss()
             }.apply {
                 layoutParams = LinearLayout.LayoutParams(
@@ -3285,13 +3387,6 @@ class VideoToolsActivity : AppCompatActivity() {
                 ).apply { topMargin = dp(16) }
             })
         }
-        card.addView(popupPillButton("Cancel", false) {
-            dialog.dismiss()
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(48)
-            ).apply { topMargin = dp(if (hasDescs) 8 else 16) }
-        })
         outer.addView(card)
         dialog.setContentView(outer)
         dialog.window?.setLayout(
