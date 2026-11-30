@@ -28,7 +28,8 @@ object VideoToolsEngine {
         val durationMs: Long,
         val width: Int,
         val height: Int,
-        val hasAudio: Boolean
+        val hasAudio: Boolean,
+        val fps: Int = 0 // rounded whole fps from averageFrameRate; 0 = unknown
     )
 
     fun probe(path: String): ProbeInfo? {
@@ -39,18 +40,31 @@ object VideoToolsEngine {
             var width = 0
             var height = 0
             var hasAudio = false
+            var fps = 0
             try {
                 for (stream in mi.streams ?: emptyList()) {
                     val type = stream.type ?: ""
                     if (type.equals("video", ignoreCase = true)) {
                         width = try { stream.width.toInt() } catch (_: Throwable) { 0 }
                         height = try { stream.height.toInt() } catch (_: Throwable) { 0 }
+                        // fps from averageFrameRate ("24/1", "30000/1001").
+                        // v0.1.207: detect upfront so the FPS picker can
+                        // warn when the user picks above the native rate.
+                        fps = try {
+                            val fr = stream.averageFrameRate ?: ""
+                            val parts = fr.split("/")
+                            if (parts.size == 2) {
+                                val num = parts[0].toDoubleOrNull() ?: 0.0
+                                val den = parts[1].toDoubleOrNull() ?: 0.0
+                                if (den > 0) kotlin.math.round(num / den).toInt() else 0
+                            } else 0
+                        } catch (_: Throwable) { 0 }
                     }
                     if (type.equals("audio", ignoreCase = true)) hasAudio = true
                 }
             } catch (_: Throwable) {
             }
-            ProbeInfo(durationMs, width, height, hasAudio)
+            ProbeInfo(durationMs, width, height, hasAudio, fps)
         } catch (_: Throwable) {
             null
         }

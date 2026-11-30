@@ -757,7 +757,7 @@ class VideoToolsActivity : AppCompatActivity() {
     // X + title, and a ScrollView content area.
     // ------------------------------------------------------------------
 
-    private fun newToolOverlay(title: String, topExtraDp: Int = 16): LinearLayout {
+    private fun newToolOverlay(title: String, topExtraDp: Int = 16, fillViewport: Boolean = false): LinearLayout {
         dismissToolOverlay()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -792,6 +792,10 @@ class VideoToolsActivity : AppCompatActivity() {
         header.addView(titleView)
         root.addView(header)
         val scroll = ScrollView(this).apply {
+            // v0.1.207: fillViewport stretches short content to the
+            // viewport so a weight-1 spacer can pin the action
+            // button to the bottom (Advanced). Default false.
+            isFillViewport = fillViewport
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
             )
@@ -1623,7 +1627,10 @@ class VideoToolsActivity : AppCompatActivity() {
         }
         // Header a little higher (user 2026-11-24): top extra
         // 16dp -> 8dp.
-        val content = newToolOverlay("Compress Video", 8)
+        // v0.1.207 Advanced: fillViewport + a weight-1 spacer pin
+        // the Compress button to the bottom (single screen, no
+        // scroll). Quick keeps the scrolling overlay.
+        val content = newToolOverlay("Compress Video", 8, fillViewport = compressTab != 0)
         // v0.1.204 Advanced redesign (user 2026-11-30): NO tabs
         // anywhere now. Quick lost them 2026-11-24, Smart lost
         // them in v0.1.198 Fix 5, Advanced loses them here — the
@@ -1650,14 +1657,22 @@ class VideoToolsActivity : AppCompatActivity() {
             )
         }
         content.addView(optionsBox)
+        if (compressTab != 0) {
+            // Advanced (v0.1.207): weight-1 spacer pushes the
+            // Compress button to the bottom of the screen.
+            content.addView(View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+                )
+            })
+        }
         content.addView(actionBox)
         val pv = addProgressViews(content)
-        // Quick: no "Ready" status line (user 2026-11-24) — the
-        // Compress button is the last thing on the screen.
-        if (compressTab == 0) {
-            pv.status.visibility = View.GONE
-            pv.result.visibility = View.GONE
-        }
+        // No "Ready" status line — Quick (user 2026-11-24) and
+        // Advanced (user 2026-11-30): the Compress button is the
+        // last thing on the screen. Both use a popup for progress.
+        pv.status.visibility = View.GONE
+        pv.result.visibility = View.GONE
         val resultBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
@@ -2527,17 +2542,23 @@ class VideoToolsActivity : AppCompatActivity() {
                 setColor(Color.WHITE)
                 setStroke(dp(1), Color.parseColor("#E0E0E0"))
             }
-            setPadding(dp(16), dp(14), dp(16), dp(14))
+            setPadding(dp(16), dp(12), dp(16), dp(12))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(14) }
+            ).apply { topMargin = dp(12) }
         }
+        // v0.1.207: title indented to align with the picker-box
+        // labels inside (box padding 14dp) — perfect alignment.
         card.addView(TextView(this).apply {
             text = title
             textSize = 12f
             setTypeface(null, android.graphics.Typeface.BOLD)
             setTextColor(getColor(R.color.hakunaa_text_secondary))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(14) }
         })
         return card
     }
@@ -2552,7 +2573,7 @@ class VideoToolsActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(12) }
+            ).apply { topMargin = dp(10) }
         }
     }
 
@@ -2581,80 +2602,77 @@ class VideoToolsActivity : AppCompatActivity() {
         qualityCard.addView(advancedLabel("Mode  —  pick one"))
         // Mode row: [CRF card] (OR badge) [Bitrate card]. Only
         // ONE is active at a time (advUseBitrate).
+        // v0.1.207: mode cards match the picker-box style — small
+        // label on top, bold value below, subtitle last. The value
+        // is the hero (18sp bold), so CRF / Bitrate read correctly.
         val crfTitle = TextView(this).apply {
             text = "CRF"
-            textSize = 15f
+            textSize = 12f
             setTypeface(null, android.graphics.Typeface.BOLD)
         }
         val crfValue = TextView(this).apply {
             text = advCrf.toString()
-            textSize = 15f
+            textSize = 18f
             setTypeface(null, android.graphics.Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(2) }
         }
         val crfSub = TextView(this).apply {
             text = "Best quality"
             textSize = 12f
-        }
-        val crfTop = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            )
+            ).apply { topMargin = dp(2) }
         }
-        crfTop.addView(crfTitle)
-        crfTop.addView(View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(0, 0, 1f)
-        })
-        crfTop.addView(crfValue)
         val crfCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
             layoutParams = LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
             )
             isClickable = true
             isFocusable = true
         }
-        crfCard.addView(crfTop)
+        crfCard.addView(crfTitle)
+        crfCard.addView(crfValue)
         crfCard.addView(crfSub)
-        // Bitrate card (same shape).
+        // Bitrate card (same stacked shape as CRF).
         val brTitle = TextView(this).apply {
             text = "Bitrate"
-            textSize = 15f
+            textSize = 12f
             setTypeface(null, android.graphics.Typeface.BOLD)
         }
         val brValue = TextView(this).apply {
             text = "$advBitrateMbps Mbps"
-            textSize = 15f
+            textSize = 18f
             setTypeface(null, android.graphics.Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(2) }
         }
         val brSub = TextView(this).apply {
             text = "Exact target size"
             textSize = 12f
-        }
-        val brTop = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            )
+            ).apply { topMargin = dp(2) }
         }
-        brTop.addView(brTitle)
-        brTop.addView(View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(0, 0, 1f)
-        })
-        brTop.addView(brValue)
         val bitrateCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
             layoutParams = LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
             )
             isClickable = true
             isFocusable = true
         }
-        bitrateCard.addView(brTop)
+        bitrateCard.addView(brTitle)
+        bitrateCard.addView(brValue)
         bitrateCard.addView(brSub)
         // Circular OR badge between the two cards.
         val orBadge = TextView(this).apply {
@@ -2679,7 +2697,7 @@ class VideoToolsActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
+            ).apply { topMargin = dp(6) }
         }
         modeRow.addView(crfCard)
         modeRow.addView(orBadge)
@@ -2693,10 +2711,13 @@ class VideoToolsActivity : AppCompatActivity() {
             bitrateCard.background = modeCardBg(advUseBitrate)
             val onPink = Color.WHITE
             val subPink = Color.parseColor("#FFDCE8")
-            crfTitle.setTextColor(if (advUseBitrate) getColor(R.color.hakunaa_text) else onPink)
+            // Label + subtitle are soft (subPink on pink, grey on
+            // white); the value is the hero (white on pink, dark
+            // on white).
+            crfTitle.setTextColor(if (advUseBitrate) getColor(R.color.hakunaa_text_secondary) else subPink)
             crfValue.setTextColor(if (advUseBitrate) getColor(R.color.hakunaa_text) else onPink)
             crfSub.setTextColor(if (advUseBitrate) getColor(R.color.hakunaa_text_secondary) else subPink)
-            brTitle.setTextColor(if (advUseBitrate) onPink else getColor(R.color.hakunaa_text))
+            brTitle.setTextColor(if (advUseBitrate) subPink else getColor(R.color.hakunaa_text_secondary))
             brValue.setTextColor(if (advUseBitrate) onPink else getColor(R.color.hakunaa_text))
             brSub.setTextColor(if (advUseBitrate) subPink else getColor(R.color.hakunaa_text_secondary))
             crfValue.text = advCrf.toString()
@@ -2713,6 +2734,17 @@ class VideoToolsActivity : AppCompatActivity() {
         fun audioLabel(): String = if (!advAudioKeep) "No audio" else if (advAudioChannels == 1) "Mono" else "Stereo"
         fun audioFmtLabel(): String = if (advAudioFormat == "opus") "Opus" else "AAC"
         fun enhanceLabel(): String = if (advDenoise) "Denoise" else if (advSharpen) "Sharpen" else "Off"
+        // Clean display name for an encoding preset (v0.1.207):
+        // the engine uses the raw value ("veryslow"), the UI shows
+        // the friendly name ("Ultra Slow").
+        fun presetLabel(preset: String): String = when (preset) {
+            "veryslow" -> "Ultra Slow"
+            "slow" -> "Slow"
+            "medium" -> "Medium"
+            "fast" -> "Fast"
+            "ultrafast" -> "Ultra Fast"
+            else -> preset
+        }
 
         // ---------- VIDEO card (v0.1.206): split two-column popup
         // pickers — no always-visible chips, screen fits no scroll.
@@ -2721,16 +2753,36 @@ class VideoToolsActivity : AppCompatActivity() {
             showResolutionPopup { valueTv.text = resLabel() }
         }
         val fpsBox = pickerBox("Frame Rate", fpsLabel()) { valueTv ->
-            val fpsOpts = listOf("Original" to 0, "60" to 60, "30" to 30, "24" to 24)
+            val fpsOpts = listOf("Original" to 0, "120" to 120, "90" to 90, "60" to 60, "30" to 30, "24" to 24)
             showPickerPopup("Frame Rate", "Original keeps the video's own frame rate.", fpsOpts.map { it.first }, fpsOpts.indexOfFirst { it.second == advFps }) { i ->
-                advFps = fpsOpts[i].second
-                valueTv.text = fpsLabel()
+                val picked = fpsOpts[i].second
+                val origFps = probeInfo?.fps ?: 0
+                if (picked > 0 && origFps > 0 && picked > origFps) {
+                    // Picked above the native rate — inform + auto
+                    // switch to Original (v0.1.207, user 18:37).
+                    advFps = 0
+                    valueTv.text = fpsLabel()
+                    showUpscaleDialog(
+                        "Higher frame rate?",
+                        "This video is ${origFps}fps. ${picked}fps won't make it smoother — it only duplicates frames and makes a bigger file. Kept Original."
+                    )
+                } else {
+                    advFps = picked
+                    valueTv.text = fpsLabel()
+                }
             }
         }
         videoCard.addView(pickerRow(resBox, fpsBox))
         val fmtBox = pickerBox("Format", advFormat.uppercase()) { valueTv ->
             val fmtOpts = listOf("MP4", "MKV", "MOV")
-            showPickerPopup("Video Format", null, fmtOpts, fmtOpts.indexOf(advFormat.uppercase())) { i ->
+            // v0.1.207: explain each format + its size (user
+            // 2026-11-30) — fills the popup, no confusion.
+            val fmtDescs = listOf(
+                "Smallest size, works everywhere — phones, YouTube, WhatsApp, all players.",
+                "Same size as MP4, keeps subtitles — but some phones won't play it.",
+                "A bit bigger file — best for iPhone, Mac, and video editing."
+            )
+            showPickerPopup("Video Format", null, fmtOpts, fmtOpts.indexOf(advFormat.uppercase()), descriptions = fmtDescs) { i ->
                 advFormat = fmtOpts[i].lowercase()
                 valueTv.text = advFormat.uppercase()
             }
@@ -2750,8 +2802,15 @@ class VideoToolsActivity : AppCompatActivity() {
         val audioCard = advancedCard("AUDIO")
         val audioBox = pickerBox("Audio", audioLabel()) { valueTv ->
             val audioOpts = listOf("Mono", "Stereo", "No audio")
+            // v0.1.207: explain each option (user 2026-11-30) —
+            // fills the popup, no confusion.
+            val audioDescs = listOf(
+                "One channel — smaller file, fine for voice.",
+                "Two channels — normal sound, best for music and videos.",
+                "Removes the audio completely — smallest file."
+            )
             val sel = if (!advAudioKeep) 2 else if (advAudioChannels == 1) 0 else 1
-            showPickerPopup("Audio", null, audioOpts, sel) { i ->
+            showPickerPopup("Audio", null, audioOpts, sel, descriptions = audioDescs) { i ->
                 when (i) {
                     0 -> { advAudioChannels = 1; advAudioKeep = true }
                     1 -> { advAudioChannels = 2; advAudioKeep = true }
@@ -2762,7 +2821,13 @@ class VideoToolsActivity : AppCompatActivity() {
         }
         val audioFmtBox = pickerBox("Audio Format", audioFmtLabel()) { valueTv ->
             val audioFmtOpts = listOf("AAC", "Opus")
-            showPickerPopup("Audio Format", null, audioFmtOpts, if (advAudioFormat == "opus") 1 else 0) { i ->
+            // v0.1.207: clean small instruction per format (user
+            // 2026-11-30) — fills the popup, no confusion.
+            val audioFmtDescs = listOf(
+                "Works everywhere — the standard audio for MP4 videos.",
+                "Smaller file, same quality — best for voice and music."
+            )
+            showPickerPopup("Audio Format", null, audioFmtOpts, if (advAudioFormat == "opus") 1 else 0, descriptions = audioFmtDescs) { i ->
                 advAudioFormat = if (i == 1) "opus" else "aac"
                 valueTv.text = audioFmtLabel()
             }
@@ -2772,17 +2837,41 @@ class VideoToolsActivity : AppCompatActivity() {
 
         // ---------- OUTPUT card (v0.1.206): split two-column popup pickers.
         val outputCard = advancedCard("OUTPUT")
-        val encodeBox = pickerBox("Encode", advPreset) { valueTv ->
-            val presetOpts = listOf("ultrafast", "fast", "medium", "slow", "veryslow")
-            showPickerPopup("Encoding Preset", null, presetOpts, presetOpts.indexOf(advPreset)) { i ->
+        val encodeBox = pickerBox("Encode", presetLabel(advPreset)) { valueTv ->
+            // v0.1.207: slowest first (Ultra Slow at top), Best /
+            // Worst tags, and a Quality + Time explanation under
+            // each option (user 2026-11-30).
+            val presetOpts = listOf("veryslow", "slow", "medium", "fast", "ultrafast")
+            val presetDisplay = listOf(
+                "Ultra Slow (Best)",
+                "Slow",
+                "Medium",
+                "Fast",
+                "Ultra Fast (Worst)"
+            )
+            val presetDescs = listOf(
+                "Best quality, smallest file. Slowest — takes the most time.",
+                "Great quality, small file. Takes more time than Medium.",
+                "Balanced — good quality and reasonable speed.",
+                "Quicker encode, slightly bigger file.",
+                "Fastest encode — biggest file, lowest quality."
+            )
+            showPickerPopup("Encoding Preset", null, presetDisplay, presetOpts.indexOf(advPreset), descriptions = presetDescs) { i ->
                 advPreset = presetOpts[i]
-                valueTv.text = advPreset
+                valueTv.text = presetLabel(advPreset)
             }
         }
         val enhanceBox = pickerBox("Enhance", enhanceLabel()) { valueTv ->
             val enhanceOpts = listOf("Off", "Denoise", "Sharpen")
+            // v0.1.207: explain each option under it (user
+            // 2026-11-30) — fills the popup, no confusion.
+            val enhanceDescs = listOf(
+                "No enhancement — video stays as it is.",
+                "Cleans grain and noise from low-light video.",
+                "Makes edges crisper after compression."
+            )
             val sel = if (advDenoise) 1 else if (advSharpen) 2 else 0
-            showPickerPopup("Enhance", null, enhanceOpts, sel) { i ->
+            showPickerPopup("Enhance", null, enhanceOpts, sel, descriptions = enhanceDescs) { i ->
                 advDenoise = i == 1
                 advSharpen = i == 2
                 valueTv.text = enhanceLabel()
@@ -2995,9 +3084,24 @@ class VideoToolsActivity : AppCompatActivity() {
                 row.setTextColor(getColor(R.color.hakunaa_text))
             }
             row.setOnClickListener {
-                advRes = res
-                onDone()
-                dialog.dismiss()
+                val pickedH = label.removeSuffix("p").toIntOrNull() ?: 0
+                val nativeH = probeInfo?.height ?: 0
+                val nativeW = probeInfo?.width ?: 0
+                if (pickedH > 0 && nativeH > 0 && pickedH > nativeH) {
+                    // Picked above the native resolution — inform +
+                    // auto switch to Original (v0.1.207, user 18:37).
+                    advRes = VideoCompressor.Resolution.ORIGINAL
+                    onDone()
+                    dialog.dismiss()
+                    showUpscaleDialog(
+                        "Higher resolution?",
+                        "This video is ${nativeW}×${nativeH}. $label won't make it sharper — it only upscales and makes a bigger file. Kept the original size."
+                    )
+                } else {
+                    advRes = res
+                    onDone()
+                    dialog.dismiss()
+                }
             }
             listBox.addView(row)
         }
@@ -3032,6 +3136,7 @@ class VideoToolsActivity : AppCompatActivity() {
         description: String?,
         options: List<String>,
         selectedIdx: Int,
+        descriptions: List<String>? = null,
         onPick: (Int) -> Unit
     ) {
         val dialog = Dialog(this)
@@ -3116,6 +3221,22 @@ class VideoToolsActivity : AppCompatActivity() {
                 dialog.dismiss()
             }
             listBox.addView(row)
+            // v0.1.207: per-option description (Enhance) — fills
+            // the popup and explains what each option does, so the
+            // user is not confused.
+            val desc = descriptions?.getOrNull(i)
+            if (!desc.isNullOrEmpty()) {
+                listBox.addView(TextView(this).apply {
+                    text = desc
+                    textSize = 13f
+                    gravity = Gravity.CENTER
+                    setTextColor(getColor(R.color.hakunaa_text_secondary))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(2); bottomMargin = dp(6) }
+                })
+            }
         }
         val scroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -3125,6 +3246,73 @@ class VideoToolsActivity : AppCompatActivity() {
         scroll.addView(listBox)
         card.addView(scroll)
         card.addView(popupPillButton("Cancel", false) {
+            dialog.dismiss()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(48)
+            ).apply { topMargin = dp(16) }
+        })
+        outer.addView(card)
+        dialog.setContentView(outer)
+        dialog.window?.setLayout(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        dialog.show()
+    }
+
+    /** Upscale info (v0.1.207, revised user 2026-11-30 18:37):
+     *  when the user picks an option ABOVE the video's own
+     *  quality (fps, resolution), inform them and auto-switch to
+     *  Original — no choice. The value is already Original when
+     *  this shows; a single "OK" acknowledges it. */
+    private fun showUpscaleDialog(
+        title: String,
+        message: String,
+        onOk: () -> Unit = {}
+    ) {
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.setCancelable(true)
+        val outer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), 0, dp(20), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 20f * resources.displayMetrics.density
+                setColor(Color.WHITE)
+            }
+            setPadding(dp(24), dp(24), dp(24), dp(20))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        card.addView(TextView(this).apply {
+            text = title
+            textSize = 18f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(getColor(R.color.hakunaa_text))
+        })
+        card.addView(TextView(this).apply {
+            text = message
+            textSize = 14f
+            setTextColor(getColor(R.color.hakunaa_text_secondary))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        })
+        card.addView(popupPillButton("OK", true) {
+            onOk()
             dialog.dismiss()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(
