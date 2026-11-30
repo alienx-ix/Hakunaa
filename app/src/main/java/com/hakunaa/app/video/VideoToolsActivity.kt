@@ -2790,7 +2790,20 @@ class VideoToolsActivity : AppCompatActivity() {
         val codecBox = pickerBox("Codec", codecLabel()) { valueTv ->
             val h265Ok = VideoCompressor.isPlaybackSupported("video/hevc")
             val codecOpts = listOf("H.264", if (h265Ok) "H.265" else "H.265 (not supported)")
-            showPickerPopup("Codec", "H.265 makes smaller files but may not play on older phones.", codecOpts, if (advCodec == VideoCompressor.Codec.H265) 1 else 0) { i ->
+            // v0.1.211 (user 2026-11-30 20:35 IST, screenshot
+            // 37365_18_673b.jpg): Codec gets the SAME instruction-box
+            // treatment as Encoding Preset (v0.1.209) — tap an option
+            // to select it (pink) and show ITS instruction in the
+            // bordered box below; Back/Done side-by-side (both match:
+            // white + pink outline + pink text), Cancel GONE. This
+            // also kills the big empty middle (2 options in a 320dp
+            // ScrollView). Scope: Codec ONLY — do not touch other
+            // pickers.
+            val codecDescs = listOf(
+                "Best compatibility — plays on all phones. Standard file size, reliable quality.",
+                "Smaller file, same quality. May not play on older phones."
+            )
+            showPickerPopup("Codec", "H.265 makes smaller files but may not play on older phones.", codecOpts, if (advCodec == VideoCompressor.Codec.H265) 1 else 0, descriptions = codecDescs, expandable = true) { i ->
                 advCodec = if (i == 1) VideoCompressor.Codec.H265 else VideoCompressor.Codec.H264
                 valueTv.text = codecLabel()
             }
