@@ -38,7 +38,14 @@ object VideoCompressor {
         ORIGINAL(null, "Original"),
         P720("scale=-2:720", "720p"),
         P1080("scale=-2:1080", "1080p"),
-        P480("scale=-2:480", "480p")
+        P480("scale=-2:480", "480p"),
+        // v0.1.204 Advanced redesign (user 2026-11-30): more
+        // resolutions — data entries ONLY, no encode logic change.
+        P960("scale=-2:960", "960p"),
+        P640("scale=-2:640", "640p"),
+        P360("scale=-2:360", "360p"),
+        P320("scale=-2:320", "320p"),
+        P240("scale=-2:240", "240p")
     }
 
     /** Output container for Convert. WebM uses VP9 + Opus (best for web). */

@@ -552,20 +552,44 @@ class ImageToolActivity : AppCompatActivity() {
         for ((index, opt) in options.withIndex()) {
             val (tag, title, subtitle) = opt
             val isSelected = tag == selected
-            val card = com.google.android.material.card.MaterialCardView(this).apply {
-                radius = 16f * density
-                cardElevation = 2f * density
-                setCardBackgroundColor(
-                    if (isSelected) 0xFFE0F2F1.toInt() else getColor(R.color.hakunaa_surface)
-                )
-                // Selected: 2dp teal border. Unselected: no border
-                // by default, or a subtle 1dp outline when
-                // borderAll is set (Convert) so every box is
-                // clearly visible.
-                strokeWidth = if (isSelected) (2 * density).toInt()
-                    else if (borderAll) (1 * density).toInt() else 0
-                strokeColor = if (isSelected) getColor(R.color.hakunaa_teal)
-                    else getColor(R.color.hakunaa_outline)
+            // Convert (borderAll): a plain LinearLayout +
+            // GradientDrawable, NOT a MaterialCardView — the M3
+            // surface tint turns a white MaterialCardView light
+            // blue-grey, so the selected teal box does not stand
+            // out. The plain card renders EXACT colours: unselected
+            // near-white (#FFFFFF), selected light teal (#E0F2F1),
+            // with the same 16dp radius + 2dp elevation shadow.
+            // (User 2026-11-30: background near-white so the
+            // selected option is clear.) Other tools keep the
+            // MaterialCardView, untouched.
+            val card: ViewGroup = if (borderAll) {
+                LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = 16f * density
+                        setColor(
+                            if (isSelected) 0xFFE0F2F1.toInt() else 0xFFFFFFFF.toInt()
+                        )
+                        if (isSelected) {
+                            setStroke((2 * density).toInt(), getColor(R.color.hakunaa_teal))
+                        } else {
+                            setStroke((1 * density).toInt(), getColor(R.color.hakunaa_outline))
+                        }
+                    }
+                    elevation = 2f * density
+                    clipToOutline = true
+                }
+            } else {
+                com.google.android.material.card.MaterialCardView(this).apply {
+                    radius = 16f * density
+                    cardElevation = 2f * density
+                    setCardBackgroundColor(
+                        if (isSelected) 0xFFE0F2F1.toInt() else getColor(R.color.hakunaa_surface)
+                    )
+                    strokeWidth = if (isSelected) (2 * density).toInt() else 0
+                    strokeColor = getColor(R.color.hakunaa_teal)
+                }
             }
             val inner = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -2459,7 +2483,12 @@ class ImageToolActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    /** Resize to an exact custom size and save. */
+    /** Resize to an exact custom size — preview BEFORE save
+     *  (user 2026-11-30, v0.1.204 fix): the Custom path used to
+     *  call saveSingleResult() directly, so it AUTO-SAVED and
+     *  never showed the exact preview. Now it opens the same
+     *  FullPreviewDialog as the preset sizes — save ONLY on the
+     *  Save tap. */
     private fun resizeToCustom(w: Int, h: Int) {
         val input = inputFile ?: return
         setStatusText("Working…")
@@ -2468,8 +2497,29 @@ class ImageToolActivity : AppCompatActivity() {
                 val outFile = File(cacheDir, "hakunaa_resized_${System.currentTimeMillis()}.jpg")
                 val ok = ImageCompressor.resizeTo(input, outFile, w, h)
                 runOnUiThread {
-                    if (ok && outFile.exists()) saveSingleResult(outFile)
-                    else setStatusText("Failed — try another image")
+                    if (ok && outFile.exists()) {
+                        val after = outFile.length()
+                        val fmt = ImageCompressor.formatOf(outFile)
+                        setResultText("${FileUtils.formatSize(inputSize)} → ${FileUtils.formatSize(after)} (${FileUtils.savedPercent(inputSize, after)})")
+                        setStatusText("")
+                        val savingPct = if (inputSize > 0) ((1.0 - after.toDouble() / inputSize.toDouble()) * 100.0).toInt().coerceIn(0, 100) else 0
+                        val result = ImageCompressor.LevelResult(
+                            label = "Resized",
+                            format = fmt,
+                            quality = 0,
+                            file = outFile,
+                            size = after,
+                            savingPercent = savingPct
+                        )
+                        FullPreviewDialog(
+                            this, input, result, inputSize,
+                            ImageCompressor.formatOf(input), inputW, inputH
+                        ) {
+                            // Save ONLY here — the user tapped Save
+                            // in the preview.
+                            saveSingleResult(outFile)
+                        }.show()
+                    } else setStatusText("Failed — try another image")
                 }
             } catch (_: Throwable) {
                 runOnUiThread { setStatusText("Failed — try another image") }

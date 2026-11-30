@@ -686,7 +686,12 @@ object VideoToolsEngine {
         val format: String, // mp4 / mkv / mov
         val preset: String, // ultrafast / fast / medium / slow
         val denoise: Boolean,
-        val sharpen: Boolean
+        val sharpen: Boolean,
+        // v0.1.204 Advanced redesign: audio format (aac / opus)
+        // and audio channels (2 = stereo, 1 = mono). Defaults keep
+        // every existing call site working unchanged.
+        val audioCodec: String = "aac",
+        val audioChannels: Int = 2
     )
 
     fun advancedVideoFilter(opts: AdvancedOptions): String {
@@ -752,9 +757,15 @@ object VideoToolsEngine {
         }
         if (hasAudio && opts.audioKeep) {
             args += "-c:a"
-            args += "aac"
+            // Opus only when the user picked it (libopus); otherwise
+            // the existing AAC behaviour, unchanged.
+            args += if (opts.audioCodec == "opus") "libopus" else "aac"
             args += "-b:a"
             args += opts.audioBitrate
+            if (opts.audioChannels == 1) {
+                args += "-ac"
+                args += "1"
+            }
         }
         args += outputPath
         return args.toTypedArray()
