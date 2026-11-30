@@ -1753,11 +1753,16 @@ class VideoToolsActivity : AppCompatActivity() {
             priorityHint.visibility = vis
         }
         val pv = addProgressViews(middleBox)
-        // Make the progress bar thick and clear (user 2026-11-28:
-        // the progress must run CLEARLY in the empty space while
-        // Smart compresses). Smart-only — other tools keep the
-        // default thin bar.
-        pv.progress.trackThickness = dp(10)
+        // Progress bar — thin and professional with breathing room
+        // (user 2026-11-28: the 10dp bar was "romba bold, not
+        // good"; it needs a little space and to sit below, perfect).
+        // 6dp is clear but not heavy. Smart-only — other tools
+        // keep the default thin bar.
+        pv.progress.trackThickness = dp(6)
+        (pv.progress.layoutParams as LinearLayout.LayoutParams).apply {
+            topMargin = dp(20)
+            bottomMargin = dp(12)
+        }
         // Empty middle at first — hide the status/result lines
         // until a compress run starts (the Analyze button shows
         // them again before calling runSmart).
@@ -2171,27 +2176,49 @@ class VideoToolsActivity : AppCompatActivity() {
         val crfShift = if (inputBitrateKbps < 1000) 3 else 0
         val inputH = probeInfo?.height ?: 0
         val specs = mutableListOf<Triple<String, Int, VideoCompressor.Resolution>>()
-        fun addRes(label: String, height: Int, baseCrf: Int, res: VideoCompressor.Resolution) {
+        // Resolutions to try. Smart runs EXACTLY as many encodes
+        // as results shown (max 4) — the user (2026-11-28) saw
+        // "(1/8)" for a 720x1600 video: 2 CRFs x 4 resolutions
+        // (1080/720/480 + ORIGINAL 1600p) = 8 encodes, but only 4
+        // results are displayed. The 4 extra encodes were wasted
+        // work and waiting time.
+        data class SmartRes(val label: String, val height: Int, val baseCrf: Int, val res: VideoCompressor.Resolution)
+        val resList = mutableListOf<SmartRes>()
+        fun addResEntry(label: String, height: Int, baseCrf: Int, res: VideoCompressor.Resolution) {
             if (inputH <= 0 || height <= inputH) {
-                specs.add(Triple(label, baseCrf, res))
-                specs.add(Triple("$label Max", minOf(baseCrf + 5, 34), res))
+                resList.add(SmartRes(label, height, baseCrf, res))
             }
         }
-        addRes("1080p", 1080, 23 + crfShift, VideoCompressor.Resolution.P1080)
-        addRes("720p", 720, 26 + crfShift, VideoCompressor.Resolution.P720)
-        addRes("480p", 480, 28 + crfShift, VideoCompressor.Resolution.P480)
-        if (inputH > 480 && inputH != 720 && inputH != 1080) {
+        addResEntry("1080p", 1080, 23 + crfShift, VideoCompressor.Resolution.P1080)
+        addResEntry("720p", 720, 26 + crfShift, VideoCompressor.Resolution.P720)
+        addResEntry("480p", 480, 28 + crfShift, VideoCompressor.Resolution.P480)
+        if (resList.size < 2 && inputH > 480 && inputH != 720 && inputH != 1080) {
             // Odd height (e.g. 640p portrait video): also try the
             // ORIGINAL resolution, so Smart has more than one
-            // resolution to offer (user 2026-11-28: only 1 result
-            // showed for a 360x640 video — Smart must give options).
-            specs.add(Triple("${inputH}p", 26 + crfShift, VideoCompressor.Resolution.ORIGINAL))
-            specs.add(Triple("${inputH}p Max", minOf(26 + crfShift + 5, 34), VideoCompressor.Resolution.ORIGINAL))
+            // resolution to offer — but ONLY when the ladder gives
+            // fewer than 2 resolutions (user 2026-11-28: only 1
+            // result showed for a 360x640 video). For a tall video
+            // (e.g. 720x1600) the ladder already gives 3, so
+            // ORIGINAL would only add 2 wasted encodes.
+            resList.add(SmartRes("${inputH}p", inputH, 26 + crfShift, VideoCompressor.Resolution.ORIGINAL))
         }
-        if (specs.isEmpty()) {
+        if (resList.isEmpty()) {
             // Input below 480p: compress at the original resolution.
-            specs.add(Triple("${inputH}p", 28 + crfShift, VideoCompressor.Resolution.ORIGINAL))
-            specs.add(Triple("${inputH}p Max", minOf(28 + crfShift + 5, 34), VideoCompressor.Resolution.ORIGINAL))
+            resList.add(SmartRes("${inputH}p", inputH, 28 + crfShift, VideoCompressor.Resolution.ORIGINAL))
+        }
+        // Specs: std CRF for each resolution (highest first), then
+        // Max CRF for the SMALLEST resolutions first, until 4 total.
+        // So the status shows at most "(1/4)" and every encode
+        // produces a result that is actually displayed.
+        val sortedRes = resList.sortedByDescending { it.height }
+        for ((label, _, baseCrf, res) in sortedRes) {
+            specs.add(Triple(label, baseCrf, res))
+        }
+        val maxToAdd = 4 - specs.size
+        if (maxToAdd > 0) {
+            for ((label, _, baseCrf, res) in resList.sortedBy { it.height }.take(maxToAdd)) {
+                specs.add(Triple("$label Max", minOf(baseCrf + 5, 34), res))
+            }
         }
         val made = mutableListOf<Triple<String, File, Long>>()
         // A version that comes out BIGGER than the original is not

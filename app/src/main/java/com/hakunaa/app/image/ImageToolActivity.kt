@@ -109,6 +109,10 @@ class ImageToolActivity : AppCompatActivity() {
     /** Metadata before removal (for the Before/After view). */
     private var metadataBefore: List<Pair<String, String>> = emptyList()
     private var metadataRemovedList: List<String> = emptyList()
+    /** The metadata-cleaned file, waiting for the user's Save
+     *  tap (v0.1.203 — no auto-save: the file is only published
+     *  when the user taps Save on the Before/After screen). */
+    private var metadataCleanFile: File? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -247,8 +251,11 @@ class ImageToolActivity : AppCompatActivity() {
             mode == MODE_FIT_SOCIAL || mode == MODE_DP ||
             (mode == MODE_METADATA && step == 0)) View.GONE else View.VISIBLE
         nextBtn.text = if ((mode == MODE_COMPRESS && isCompressDoneStep()) ||
-            (mode == MODE_SMART && step == 1) ||
-            (mode == MODE_METADATA && step == 1)) "Done"
+            (mode == MODE_SMART && step == 1)) "Done"
+            // v0.1.203: Metadata step 1 shows "Save", not "Done"
+            // (user 2026-11-30) — the cleaned file is only saved
+            // when the user taps this button.
+            else if (mode == MODE_METADATA && step == 1) "Save"
             else if (mode == MODE_CONVERT) "Convert" else "Next"
         // HD Compress NEVER has a size step: one tap, no options. If
         // anything lands here with compressMode 3 (e.g. a stale step),
@@ -499,7 +506,16 @@ class ImageToolActivity : AppCompatActivity() {
         // (old menu) builds into its own ScrollView's inner
         // container. The layout-params block below only applies
         // to the shared cardsContainer.
-        targetContainer: LinearLayout? = null
+        targetContainer: LinearLayout? = null,
+        // v0.1.203: when true, EVERY card gets a border — the
+        // unselected ones get a subtle 1dp outline so each box
+        // is clearly visible (Convert, user 2026-11-30: "Oru
+        // oru Box ku Professional a border potalama? Don't
+        // change other things.. Only border for the clear
+        // view"). Default false — other tools keep their
+        // borderless unselected cards. The selected card keeps
+        // its 2dp teal border.
+        borderAll: Boolean = false
     ) {
         val container = targetContainer ?: findViewById<LinearLayout>(R.id.cardsContainer)
         container.removeAllViews()
@@ -542,8 +558,14 @@ class ImageToolActivity : AppCompatActivity() {
                 setCardBackgroundColor(
                     if (isSelected) 0xFFE0F2F1.toInt() else getColor(R.color.hakunaa_surface)
                 )
-                strokeWidth = if (isSelected) (2 * density).toInt() else 0
-                strokeColor = getColor(R.color.hakunaa_teal)
+                // Selected: 2dp teal border. Unselected: no border
+                // by default, or a subtle 1dp outline when
+                // borderAll is set (Convert) so every box is
+                // clearly visible.
+                strokeWidth = if (isSelected) (2 * density).toInt()
+                    else if (borderAll) (1 * density).toInt() else 0
+                strokeColor = if (isSelected) getColor(R.color.hakunaa_teal)
+                    else getColor(R.color.hakunaa_outline)
             }
             val inner = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -975,10 +997,13 @@ class ImageToolActivity : AppCompatActivity() {
         // All 7 format cards share ONE screen (v0.1.124): weight
         // cards + compact padding, so nothing scrolls and there is
         // no empty space above Back / Convert.
+        // v0.1.203: borderAll — every format box gets a border
+        // (unselected = subtle 1dp outline, selected = 2dp teal)
+        // so each box is clearly visible (user 2026-11-30).
         buildOptionCards(options, selectedCardTag, onSelect = { tag ->
             selectedCardTag = tag
             renderStep()
-        }, weightCards = true, compact = true)
+        }, weightCards = true, compact = true, borderAll = true)
     }
 
     /** DP Crop state: the outer area of the DP (v0.1.123).
@@ -1589,7 +1614,29 @@ class ImageToolActivity : AppCompatActivity() {
     private fun next() {
         val input = inputFile ?: return
         if (mode == MODE_METADATA) {
-            if (step == 1) finish()
+            // v0.1.203: step 1's button is "Save" (user 2026-11-30).
+            // Save the cleaned file ONLY here — never before.
+            // After the Saved popup is dismissed, the flow is done.
+            if (step == 1) {
+                val out = metadataCleanFile
+                if (out != null && out.exists()) {
+                    val saved = MediaStoreSaver.save(
+                        this, out, MediaStoreSaver.Kind.IMAGE, out.name,
+                        ImageCompressor.formatOf(out).mime
+                    )
+                    if (saved != null) {
+                        setStatusText("")
+                        SavedDialog.show(
+                            this, out, saved, ImageCompressor.formatOf(out), input,
+                            onDismiss = { finish() }
+                        )
+                    } else {
+                        setStatusText("Done, but couldn't save to Pictures — please try again")
+                    }
+                } else {
+                    finish()
+                }
+            }
             return
         }
         if (mode == MODE_SMART) {
@@ -1725,13 +1772,36 @@ class ImageToolActivity : AppCompatActivity() {
                         // save popup (v0.1.124).
                         val fmt = if (mode == MODE_CONVERT) convertFormatUsed
                         else ImageCompressor.formatOf(out)
-                        val saved = MediaStoreSaver.save(
-                            this, out, MediaStoreSaver.Kind.IMAGE, out.name, fmt.mime
-                        )
+                        // Preview BEFORE save (user 2026-11-29):
+                        // Resize (and the other single-output tools
+                        // here) AUTO-SAVED the moment Next was
+                        // tapped. Auto-save is not allowed — show
+                        // the result first, and save ONLY when the
+                        // user taps Save in the preview. Dismissing
+                        // the preview saves nothing.
                         setResultText("${FileUtils.formatSize(inputSize)} → ${FileUtils.formatSize(after)} (${FileUtils.savedPercent(inputSize, after)})")
                         setStatusText("")
-                        if (saved != null) showSavedDialog(out, saved, fmt)
-                        else setStatusText("Done, but couldn't save to Pictures — please try again")
+                        val savingPct = if (inputSize > 0) ((1.0 - after.toDouble() / inputSize.toDouble()) * 100.0).toInt().coerceIn(0, 100) else 0
+                        val result = ImageCompressor.LevelResult(
+                            label = "Resized",
+                            format = fmt,
+                            quality = 0,
+                            file = out,
+                            size = after,
+                            savingPercent = savingPct
+                        )
+                        FullPreviewDialog(
+                            this, input, result, inputSize,
+                            ImageCompressor.formatOf(input), inputW, inputH
+                        ) {
+                            // Save ONLY here — the user tapped Save
+                            // in the preview.
+                            val saved = MediaStoreSaver.save(
+                                this, out, MediaStoreSaver.Kind.IMAGE, out.name, fmt.mime
+                            )
+                            if (saved != null) showSavedDialog(out, saved, fmt)
+                            else setStatusText("Done, but couldn't save to Pictures — please try again")
+                        }.show()
                     } else {
                         setStatusText(
                         if (avifUnavailable)
@@ -3621,16 +3691,12 @@ class ImageToolActivity : AppCompatActivity() {
                 runOnUiThread {
                     if (ok && out.exists()) {
                         metadataRemovedList = removed
-                        val saved = MediaStoreSaver.save(
-                            this, out, MediaStoreSaver.Kind.IMAGE, out.name,
-                            ImageCompressor.formatOf(out).mime
-                        )
-                        if (saved != null) {
-                            setStatusText("")
-                            SavedDialog.show(this, out, saved, ImageCompressor.formatOf(out), input)
-                        } else {
-                            setStatusText("Done, but couldn't save to Pictures — please try again")
-                        }
+                        // NO auto-save (user 2026-11-30): the cleaned
+                        // file waits in cache until the user taps
+                        // Save on the Before/After screen. The
+                        // bottom button there is "Save", not "Done".
+                        metadataCleanFile = out
+                        setStatusText("")
                         setResultText("${FileUtils.formatSize(inputSize)} → ${FileUtils.formatSize(out.length())}")
                         step = 1
                         renderStep()
