@@ -281,7 +281,7 @@ class VideoToolsActivity : AppCompatActivity() {
             ).apply { topMargin = dp(8) }
         }
         val chips = mutableListOf<TextView>()
-        for (rowStart in options.indices step 5) {
+        for (rowStart in options.indices step 4) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(
@@ -289,7 +289,7 @@ class VideoToolsActivity : AppCompatActivity() {
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { if (rowStart > 0) topMargin = dp(8) }
             }
-            for (i in rowStart until minOf(rowStart + 5, options.size)) {
+            for (i in rowStart until minOf(rowStart + 4, options.size)) {
                 val c = chip(options[i], i == selectedIdx) {
                     for ((j, cc) in chips.withIndex()) setChipSelected(cc, j == i)
                     onSelect(i)
@@ -1891,21 +1891,25 @@ class VideoToolsActivity : AppCompatActivity() {
         return row
     }
 
+    /** The 9 resolutions (label + enum), shared by the Quick /
+     *  Convert chips and the Advanced Resolution popup. */
+    private fun resolutionOpts(): List<Pair<String, VideoCompressor.Resolution>> = listOf(
+        "Original" to VideoCompressor.Resolution.ORIGINAL,
+        "1080p" to VideoCompressor.Resolution.P1080,
+        "960p" to VideoCompressor.Resolution.P960,
+        "720p" to VideoCompressor.Resolution.P720,
+        "640p" to VideoCompressor.Resolution.P640,
+        "480p" to VideoCompressor.Resolution.P480,
+        "360p" to VideoCompressor.Resolution.P360,
+        "320p" to VideoCompressor.Resolution.P320,
+        "240p" to VideoCompressor.Resolution.P240
+    )
+
     private fun resolutionChips(selected: VideoCompressor.Resolution, onSelect: (VideoCompressor.Resolution) -> Unit): LinearLayout {
         // v0.1.204: all 9 resolutions (user 2026-11-30) — wraps
-        // into two rows via chipRows. Applies to Quick too (the
+        // into rows via chipRows. Applies to Quick too (the
         // user agreed the expansion covers Quick/Advanced/Convert).
-        val opts = listOf(
-            "Original" to VideoCompressor.Resolution.ORIGINAL,
-            "1080p" to VideoCompressor.Resolution.P1080,
-            "960p" to VideoCompressor.Resolution.P960,
-            "720p" to VideoCompressor.Resolution.P720,
-            "640p" to VideoCompressor.Resolution.P640,
-            "480p" to VideoCompressor.Resolution.P480,
-            "360p" to VideoCompressor.Resolution.P360,
-            "320p" to VideoCompressor.Resolution.P320,
-            "240p" to VideoCompressor.Resolution.P240
-        )
+        val opts = resolutionOpts()
         return chipRows(opts.map { it.first }, opts.indexOfFirst { it.second == selected }) { i ->
             onSelect(opts[i].second)
         }
@@ -2561,7 +2565,7 @@ class VideoToolsActivity : AppCompatActivity() {
             if (selected) setColor(pinkDark)
             else {
                 setColor(Color.WHITE)
-                setStroke(dp(2), pinkDark)
+                setStroke(dp(1), Color.parseColor("#CFD8DC"))
             }
         }
     }
@@ -2705,7 +2709,45 @@ class VideoToolsActivity : AppCompatActivity() {
         // ---------- VIDEO card ----------
         val videoCard = advancedCard("VIDEO")
         videoCard.addView(advancedLabel("Resolution"))
-        videoCard.addView(resolutionChips(advRes) { advRes = it })
+        // Resolution is a popup (user 2026-11-30) — not always
+        // visible. One row: current value left, Change > right.
+        val resValue = TextView(this).apply {
+            text = resolutionOpts().firstOrNull { it.second == advRes }?.first ?: "Original"
+            textSize = 16f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(getColor(R.color.hakunaa_text))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val resRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(20).toFloat()
+                setColor(Color.WHITE)
+                setStroke(dp(1), Color.parseColor("#CFD8DC"))
+            }
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+            isClickable = true
+            isFocusable = true
+        }
+        resRow.addView(resValue)
+        resRow.addView(TextView(this).apply {
+            text = "Change >"
+            textSize = 14f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(pinkDark)
+        })
+        resRow.setOnClickListener {
+            showResolutionPopup {
+                resValue.text = resolutionOpts().firstOrNull { it.second == advRes }?.first ?: "Original"
+            }
+        }
+        videoCard.addView(resRow)
         videoCard.addView(advancedLabel("Frame Rate"))
         val fpsOpts = listOf("Original" to 0, "60" to 60, "30" to 30, "24" to 24)
         videoCard.addView(chipRow(fpsOpts.map { it.first }, fpsOpts.indexOfFirst { it.second == advFps }) { i ->
@@ -2809,8 +2851,18 @@ class VideoToolsActivity : AppCompatActivity() {
         })
         outputCard.addView(advancedLabel("Encoding Preset"))
         val presetOpts = listOf("ultrafast", "fast", "medium", "slow", "veryslow")
-        outputCard.addView(chipRow(presetOpts, presetOpts.indexOf(advPreset)) { i ->
+        outputCard.addView(chipRows(presetOpts, presetOpts.indexOf(advPreset)) { i ->
             advPreset = presetOpts[i]
+        })
+        // Light instruction (user 2026-11-30): what the presets mean.
+        outputCard.addView(TextView(this).apply {
+            text = "Faster = quicker, bigger file. Slower = smaller file, better quality."
+            textSize = 13f
+            setTextColor(getColor(R.color.hakunaa_text_secondary))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
         })
         outputCard.addView(advancedLabel("Enhance"))
         val enhanceOpts = listOf("Off", "Denoise", "Sharpen")
@@ -2906,6 +2958,115 @@ class VideoToolsActivity : AppCompatActivity() {
             row.setOnClickListener {
                 advCrf = v
                 advUseBitrate = false
+                onDone()
+                dialog.dismiss()
+            }
+            listBox.addView(row)
+        }
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(320)
+            )
+        }
+        scroll.addView(listBox)
+        card.addView(scroll)
+        card.addView(popupPillButton("Cancel", false) {
+            dialog.dismiss()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(48)
+            ).apply { topMargin = dp(16) }
+        })
+        outer.addView(card)
+        dialog.setContentView(outer)
+        dialog.window?.setLayout(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        dialog.show()
+    }
+
+    /** Resolution picker popup (Advanced only, user 2026-11-30):
+     *  the 9 resolutions as a scrollable list — NOT always visible
+     *  on the Advanced screen. Tapping a value picks it. */
+    private fun showResolutionPopup(onDone: () -> Unit) {
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.setCancelable(true)
+        val outer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), 0, dp(20), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 20f * resources.displayMetrics.density
+                setColor(Color.WHITE)
+            }
+            setPadding(dp(24), dp(24), dp(24), dp(20))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        card.addView(TextView(this).apply {
+            text = "Resolution"
+            textSize = 18f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(getColor(R.color.hakunaa_text))
+        })
+        card.addView(TextView(this).apply {
+            text = "Smaller resolution = smaller file. Original keeps the video's own size."
+            textSize = 14f
+            setTextColor(getColor(R.color.hakunaa_text_secondary))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        })
+        val listBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+        for ((label, res) in resolutionOpts()) {
+            val row = TextView(this).apply {
+                text = label
+                textSize = 16f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(4) }
+            }
+            if (res == advRes) {
+                row.background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(20).toFloat()
+                    setColor(pinkDark)
+                }
+                row.setTextColor(Color.WHITE)
+            } else {
+                row.background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(20).toFloat()
+                    setColor(Color.WHITE)
+                    setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                }
+                row.setTextColor(getColor(R.color.hakunaa_text))
+            }
+            row.setOnClickListener {
+                advRes = res
                 onDone()
                 dialog.dismiss()
             }
