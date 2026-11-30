@@ -3271,7 +3271,10 @@ class VideoToolsActivity : AppCompatActivity() {
             // v0.1.209 (user 2026-11-30): side-by-side buttons —
             // "Or left la back Button, Right la done button kotu".
             // Left: Back (white + pink outline, closes without change).
-            // Right: Done (dark charcoal, professional, confirms).
+            // Right: Done (v0.1.210 — matches Back exactly: white +
+            // pink outline, pink text; NOT black. User 2026-11-30:
+            // "Done ku Black vendam, Same as Back mariyae venum",
+            // superseding the earlier "Black venam").
             val btnRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(
@@ -3298,6 +3301,11 @@ class VideoToolsActivity : AppCompatActivity() {
                     marginEnd = dp(6)
                 }
             }
+            // v0.1.210 (user 2026-11-30, phone test of v0.1.209):
+            // "Done ku Black vendam, Same as Back mariyae venum" —
+            // Done is NOT black; it matches Back exactly (white fill,
+            // pink outline, pink text). The earlier "Black venam"
+            // (2026-11-30 19:53) is superseded by this.
             val doneBtn = TextView(this).apply {
                 text = "Done"
                 textSize = 15f
@@ -3308,9 +3316,10 @@ class VideoToolsActivity : AppCompatActivity() {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(12).toFloat()
-                    setColor(Color.parseColor("#000000"))
+                    setColor(Color.WHITE)
+                    setStroke(dp(1), pinkDark)
                 }
-                setTextColor(Color.WHITE)
+                setTextColor(pinkDark)
                 setOnClickListener {
                     onPick(currentSelected)
                     dialog.dismiss()
