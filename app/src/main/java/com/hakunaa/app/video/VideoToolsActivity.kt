@@ -1635,13 +1635,15 @@ class VideoToolsActivity : AppCompatActivity() {
         // anywhere now. Quick lost them 2026-11-24, Smart lost
         // them in v0.1.198 Fix 5, Advanced loses them here — the
         // Advanced screen is a standalone screen.
-        // Top — Quick gets a small left preview + info beside it;
-        // Smart / Advanced keep the full-width info card.
-        if (compressTab == 0) {
-            content.addView(quickHeaderCard())
-        } else {
-            content.addView(fileInfoCard())
-        }
+        // Top — Quick AND Advanced both get the small left preview +
+        // info beside it (user 2026-11-30 20:32 IST: "Mela Preview
+        // na solra mari panu" — the Quick preview style, already
+        // done, now on Advanced too; this also fixes the space and
+        // alignment). v0.1.212: Advanced no longer uses the
+        // full-width text-only fileInfoCard() on this screen.
+        // (User 2026-11-30 20:58 IST: "But preview nee mathave ila"
+        // — the preview was missing from Advanced in v0.1.211.)
+        content.addView(quickHeaderCard())
         val optionsBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
