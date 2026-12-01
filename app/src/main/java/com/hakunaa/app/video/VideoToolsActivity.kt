@@ -242,12 +242,16 @@ class VideoToolsActivity : AppCompatActivity() {
     private var multiWorkerAlive = false
     private var multiCancelled = false
     private var multiRoot: View? = null // overlay root of the Compress screen
-    // v0.1.218: professional overall ETA — (timeMs, overall frac
-    // 0..1) samples over the last 15 s only. Same recent-speed
-    // window as the per-video ETA, so the overall ETA follows the
-    // CURRENT speed instead of dividing by a tiny early frac
-    // (which showed 258 min at 2%). Cleared in startMultiWorker.
-    private val multiOverallEtaSamples = mutableListOf<Pair<Long, Double>>()
+    // v0.1.221: best ETA — the current encode's speed, for the
+    // overall ETA. multiCurrentSpeed = video-sec encoded per
+    // wall-sec (measured from the current video's raw progress);
+    // multiCurrentRawPct = the current video's CURRENT-attempt
+    // raw % (0–100). Set in multiProcessItem's onProgress, read
+    // in multiUpdateOverall. (Replaces the v0.1.218
+    // multiOverallEtaSamples frac-window, which assumed every
+    // remaining ladder attempt would run and overestimated 2–3x.)
+    private var multiCurrentRawPct = 0
+    private var multiCurrentSpeed = 0.0 // video-sec per wall-sec
     // Serialises ALL FFmpeg work (encode vs thumbnail) so a
     // thumbnail extraction never runs during a compress. A
     // ReentrantLock (not synchronized) so the thumbnail thread
@@ -8265,24 +8269,33 @@ class VideoToolsActivity : AppCompatActivity() {
         val frac = ((processed.toDouble() + (current?.progress?.toDouble() ?: 0.0) / 100.0) / total.toDouble()).coerceIn(0.0, 1.0)
         val pct = (frac * 100).toInt()
         multiOverallBar?.progress = pct
-        // Overall ETA — v0.1.218 professional fix (user 2026-12-01
-        // 15:56 IST: "Okk professional fix on ETA"). The old
-        // formula (elapsed × (1-frac)/frac) divided by a tiny frac
-        // early on, so 2% after 5 min showed 245 min. Now the speed
-        // is the overall-frac movement over the last 15 s only, and
-        // the ETA stays hidden until 10% of the queue is done, so
-        // no absurd early number ever shows.
-        val nowMs = System.currentTimeMillis()
-        multiOverallEtaSamples.add(nowMs to frac)
-        while (multiOverallEtaSamples.size > 1 && nowMs - multiOverallEtaSamples.first().first > 15_000) {
-            multiOverallEtaSamples.removeAt(0)
-        }
-        val etaText = if (multiWorkerAlive && frac >= 0.10 && multiOverallEtaSamples.size >= 2) {
-            val (t0, f0) = multiOverallEtaSamples.first()
-            val (t1, f1) = multiOverallEtaSamples.last()
-            val dtSec = (t1 - t0) / 1000.0
-            val df = f1 - f0
-            if (dtSec >= 3.0 && df > 0) " • ${multiFormatEta(((1.0 - frac) / (df / dtSec)).toLong())}" else ""
+        // Overall ETA — v0.1.221 (user 2026-12-01 18:37 IST):
+        // "ETA accurate a ila.. Best aa pana mudiyuma ila remove
+        // panitalama?" The old ETA used the overall frac (which
+        // spans ALL ladder attempts), so it assumed every remaining
+        // attempt would run — 2–3x too high when a video finished
+        // on attempt 1. Now: the current video's CURRENT-attempt
+        // remaining time + each WAITING video estimated at the
+        // measured speed (one attempt each — the common case). It
+        // self-corrects as work progresses: when a video finishes
+        // early, the remaining videos' estimates shrink; when the
+        // ladder continues, the current video's remaining is
+        // recomputed for the new attempt. Hidden until a speed is
+        // measured (no absurd early number). The speed comes from
+        // the current encode (multiCurrentSpeed, video-sec per
+        // wall-sec); a new video reuses the previous video's speed
+        // until its own first tick, which is the best estimate
+        // available.
+        val etaText = if (multiWorkerAlive && multiCurrentSpeed > 0) {
+            var remainSec = 0.0
+            if (current != null && current.durationMs > 0) {
+                val curDurSec = current.durationMs / 1000.0
+                remainSec += (1.0 - multiCurrentRawPct / 100.0) * curDurSec / multiCurrentSpeed
+            }
+            for (w in items.filter { it.status == MultiStatus.WAITING }) {
+                if (w.durationMs > 0) remainSec += (w.durationMs / 1000.0) / multiCurrentSpeed
+            }
+            if (remainSec > 0) " • ${multiFormatEta(remainSec.toLong())}" else ""
         } else ""
         multiOverallText?.text = "$processed of $total done • $pct%$etaText"
         // Live summary: total in -> done out, saved % on done videos.
@@ -8359,7 +8372,7 @@ class VideoToolsActivity : AppCompatActivity() {
         if (multiSnapshot().none { !it.removed && it.status == MultiStatus.WAITING }) return
         multiCancelled = false
         multiWorkerAlive = true
-        multiOverallEtaSamples.clear() // v0.1.218: fresh ETA window per queue
+        multiCurrentRawPct = 0 // v0.1.221: fresh ETA state per queue
         multiLastServiceMs = 0L
         MultiCompressService.start(this)
         runOnUiThread { multiRefreshBottomBar() }
@@ -8418,6 +8431,7 @@ class VideoToolsActivity : AppCompatActivity() {
         item.status = MultiStatus.COMPRESSING
         item.progress = 0
         item.etaSec = -1
+        multiCurrentRawPct = 0 // v0.1.221: fresh ETA state per video
         runOnUiThread { multiUpdateRow(item); multiUpdateOverall() }
         val quality = multiEffectiveQuality(item)
         val codec = multiEffectiveCodec(item)
@@ -8448,7 +8462,7 @@ class VideoToolsActivity : AppCompatActivity() {
         if (crf < 33) ladderCrfs += 33
         if (crf < 38) ladderCrfs += 38
         val totalAttempts = ladderCrfs.distinct().size
-        val etaSamples = mutableListOf<Pair<Long, Int>>() // (timeMs, scaled pct)
+        val etaSamples = mutableListOf<Pair<Long, Int>>() // (timeMs, RAW pct — v0.1.221, current attempt only)
         var lastPct = 0 // v0.1.219: detect a ladder restart (below)
         var attemptIdx = 0 // v0.1.220: which ladder attempt is running
         val onProgress: (Int) -> Unit = { p ->
@@ -8475,11 +8489,16 @@ class VideoToolsActivity : AppCompatActivity() {
             // 0–100% bar: attempt i fills the slice
             // [i/totalAttempts, (i+1)/totalAttempts]. The displayed
             // % — and the overall bar, which is built from it —
-            // never goes backwards now. The ETA samples use the
-            // scaled % too, so the ETA follows the displayed bar
-            // (worst-case: it assumes the remaining attempts also
-            // run, so a video that finishes on attempt 1 simply
-            // finishes earlier than the ETA — never later). The
+            // never goes backwards now. The ETA, though, uses the
+            // RAW % (v0.1.221): the scaled % assumes every remaining
+            // attempt will run, so the ETA was 2–3x too high when a
+            // video finished on attempt 1 — that is why the user
+            // said "ETA accurate a ila". Now the per-video ETA is
+            // for the CURRENT attempt only, from the raw progress
+            // with a longer 20 s window — accurate for the encode
+            // actually running. When the ladder moves to a new
+            // attempt, the ETA resets for that attempt (the bar
+            // keeps climbing, so it does not look like a loop). The
             // sharp-drop test still clears the old ETA samples (the
             // v0.1.219 fix) — they belong to the finished attempt.
             if (pct < lastPct - 10) {
@@ -8489,17 +8508,24 @@ class VideoToolsActivity : AppCompatActivity() {
             lastPct = pct
             val scaledPct = ((attemptIdx * 100 + pct) / totalAttempts).coerceIn(0, 100)
             item.progress = scaledPct
+            multiCurrentRawPct = pct
             val nowMs = System.currentTimeMillis()
-            etaSamples.add(nowMs to scaledPct)
-            while (etaSamples.size > 1 && nowMs - etaSamples.first().first > 15_000) {
+            etaSamples.add(nowMs to pct) // RAW pct (v0.1.221)
+            while (etaSamples.size > 1 && nowMs - etaSamples.first().first > 20_000) {
                 etaSamples.removeAt(0)
             }
-            item.etaSec = if (scaledPct >= 10 && etaSamples.size >= 2) {
+            item.etaSec = if (pct >= 10 && etaSamples.size >= 2) {
                 val (t0, p0) = etaSamples.first()
                 val (t1, p1) = etaSamples.last()
                 val dtSec = (t1 - t0) / 1000.0
                 val dp = (p1 - p0).toDouble()
-                if (dtSec >= 3.0 && dp > 0) ((100.0 - scaledPct) / (dp / dtSec)).toLong() else -1L
+                if (dtSec >= 3.0 && dp > 0) {
+                    // Speed in video-sec per wall-sec, for the
+                    // overall ETA (multiUpdateOverall).
+                    val durSec = (item.durationMs / 1000.0).coerceAtLeast(1.0)
+                    multiCurrentSpeed = (dp / 100.0 * durSec) / dtSec
+                    ((100.0 - pct) / (dp / dtSec)).toLong()
+                } else -1L
             } else -1L
             runOnUiThread {
                 multiUpdateRowProgress(item)
