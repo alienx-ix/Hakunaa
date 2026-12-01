@@ -112,12 +112,21 @@ class VideoToolsActivity : AppCompatActivity() {
     private var quickCodec = VideoCompressor.Codec.H264
     private var advCrf = 28
     private var advUseBitrate = false
-    private var advBitrateMbps = 8
+    // v0.1.216 (user 2026-12-01 11:06 IST): bitrate is a Double
+    // (Mbps), not Int — the user must be able to enter float
+    // values like 0.1 Mbps (the original here is 0.23 Mbps, so
+    // whole-number Mbps are useless). 8.0 is only the internal
+    // fallback when the original bitrate is unknown; the popup
+    // pre-fills the ORIGINAL bitrate (the Max) instead. The
+    // encoder (VideoToolsEngine.AdvancedOptions.bitrateMbps) is
+    // now Double too, and FFmpeg accepts decimal bitrates
+    // ("0.23M", "0.1M").
+    private var advBitrateMbps = 8.0
     // v0.1.213 (user 2026-12-01 07:11 IST): the Bitrate card showed
     // "8 Mbps" by default, which is confusing — the user never
     // entered 8. The card now shows "- Mbps" until the user actually
     // enters a bitrate in the Bitrate popup; then it shows the
-    // entered value. advBitrateMbps = 8 stays the internal fallback
+    // entered value. advBitrateMbps = 8.0 stays the internal fallback
     // for the encode; only the DISPLAY changes.
     private var advBitrateEntered = false
     private var advRes = VideoCompressor.Resolution.ORIGINAL
@@ -519,6 +528,17 @@ class VideoToolsActivity : AppCompatActivity() {
         val m = s / 60
         val sec = s % 60
         return "%02d:%02d".format(m, sec)
+    }
+
+    /** Format a bitrate in Mbps for display (v0.1.216): whole
+     *  numbers show without a decimal ("8"), fractions show up
+     *  to 2 decimals with trailing zeros trimmed ("0.23",
+     *  "0.1"). Locale.US so the decimal separator is always ".",
+     *  never a comma. */
+    private fun formatMbps(v: Double): String {
+        if (v % 1.0 == 0.0) return v.toInt().toString()
+        return String.format(java.util.Locale.US, "%.2f", v)
+            .trimEnd('0').trimEnd('.')
     }
 
     // ------------------------------------------------------------------
@@ -2808,7 +2828,7 @@ class VideoToolsActivity : AppCompatActivity() {
         }
         val brValue = TextView(this).apply {
             // v0.1.213: "- Mbps" until the user enters a bitrate.
-            text = if (advBitrateEntered) "$advBitrateMbps Mbps" else "- Mbps"
+            text = if (advBitrateEntered) "${formatMbps(advBitrateMbps)} Mbps" else "- Mbps"
             textSize = 18f
             setTypeface(null, android.graphics.Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(
@@ -2884,7 +2904,7 @@ class VideoToolsActivity : AppCompatActivity() {
             brSub.setTextColor(if (advUseBitrate) subPink else getColor(R.color.hakunaa_text_secondary))
             crfValue.text = advCrf.toString()
             // v0.1.213: "- Mbps" until the user enters a bitrate.
-            brValue.text = if (advBitrateEntered) "$advBitrateMbps Mbps" else "- Mbps"
+            brValue.text = if (advBitrateEntered) "${formatMbps(advBitrateMbps)} Mbps" else "- Mbps"
         }
         refreshModeCards()
         crfCard.setOnClickListener { showCrfPopup { refreshModeCards() } }
@@ -3172,6 +3192,19 @@ class VideoToolsActivity : AppCompatActivity() {
             }
             listBox.addView(row)
         }
+        // v0.1.216 (user 2026-12-01 09:30 IST, screenshot
+        // 37411_0_3srt.jpg): "But still 32 hide aaguthu." The
+        // v0.1.213 spacer fixed showPickerPopup, but the CRF popup
+        // is a SEPARATE function (showCrfPopup) with its own
+        // 320dp ScrollView and NO spacer — that is why CRF 32 was
+        // still cut off. A 24dp bottom spacer below the last
+        // option (CRF 32) gives it room to be fully visible when
+        // scrolled to the bottom. CRF ONLY.
+        listBox.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(24)
+            )
+        })
         val scroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(320)
@@ -3193,6 +3226,19 @@ class VideoToolsActivity : AppCompatActivity() {
             ViewGroup.LayoutParams.WRAP_CONTENT
         )
         dialog.show()
+        // v0.1.216: open the popup already scrolled to the
+        // SELECTED CRF value, so the user sees their current
+        // choice at once instead of hunting for it at the bottom
+        // of a 14-option list. (CRF 32 is the last option, so
+        // without this it starts hidden below the fold.)
+        scroll.post {
+            try {
+                val idx = (advCrf - 19).coerceIn(0, 13)
+                val rowTop = listBox.getChildAt(idx)?.top ?: 0
+                scroll.scrollTo(0, rowTop)
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     /** Resolution picker popup (Advanced only, user 2026-11-30):
@@ -3796,8 +3842,24 @@ class VideoToolsActivity : AppCompatActivity() {
             ).apply { topMargin = dp(8) }
         })
         val bitrateInput = EditText(this).apply {
-            setText(advBitrateMbps.toString())
-            inputType = InputType.TYPE_CLASS_NUMBER
+            // v0.1.216 (user 2026-12-01 11:06 IST): "Bitrate la
+            // Default a 8 iruku.. Apdi iruka kootathu, Max enavo
+            // adhu irukanum." The field no longer defaults to 8.
+            // If the user already entered a value, show it; else
+            // pre-fill the ORIGINAL bitrate (the Max — anything
+            // above it makes the file BIGGER), so the safe value
+            // is what they see first. Fallback 8.0 only when the
+            // original is unknown.
+            setText(
+                if (advBitrateEntered) formatMbps(advBitrateMbps)
+                else if (originalMbps > 0) formatMbps(originalMbps)
+                else formatMbps(advBitrateMbps)
+            )
+            // v0.1.216: "0.1 nu float value enter pana mudila."
+            // TYPE_CLASS_NUMBER alone blocks the decimal point, so
+            // "0.1" became "01" and "0.5" became "05". Adding
+            // TYPE_NUMBER_FLAG_DECIMAL lets the user type decimals.
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
             textSize = 16f
             setTextColor(getColor(R.color.hakunaa_text))
             background = inputBoxBackground()
@@ -3866,7 +3928,14 @@ class VideoToolsActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f).apply { marginEnd = dp(6) }
         })
         btnRow.addView(popupPillButton("Apply", true) {
-            val v = bitrateInput.text.toString().toIntOrNull()?.coerceIn(1, 50) ?: 8
+            // v0.1.216: parse as Double (float values like 0.1
+            // must work), clamp to 0.1–50 Mbps. The old
+            // toIntOrNull()?.coerceIn(1, 50) ?: 8 rejected every
+            // decimal — "0.1" parsed as null and fell back to 8.
+            // Fallback is the original bitrate (the Max) when
+            // known, else 8.0.
+            val v = bitrateInput.text.toString().toDoubleOrNull()?.coerceIn(0.1, 50.0)
+                ?: if (originalMbps > 0) originalMbps else 8.0
             if (originalMbps > 0 && v > originalMbps && !warned) {
                 warned = true
                 warning.visibility = View.VISIBLE
@@ -3949,7 +4018,7 @@ class VideoToolsActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(6) }
         }
-        val modeText = if (advUseBitrate) "${advBitrateMbps} Mbps" else "CRF $advCrf"
+        val modeText = if (advUseBitrate) "${formatMbps(advBitrateMbps)} Mbps" else "CRF $advCrf"
         val detail = TextView(this).apply {
             text = "$modeText  •  ${advCodec.name}  •  ${advRes.label}  •  ${ext.uppercase()}"
             textSize = 13f
@@ -3993,7 +4062,7 @@ class VideoToolsActivity : AppCompatActivity() {
         if (!engineGuard()) return
         // v0.1.206: progress shows in a POPUP (user 2026-11-30) —
         // not inline. The dialog appears immediately on Compress tap.
-        val modeText = if (advUseBitrate) "${advBitrateMbps} Mbps" else "CRF $advCrf"
+        val modeText = if (advUseBitrate) "${formatMbps(advBitrateMbps)} Mbps" else "CRF $advCrf"
         val progDialog = Dialog(this)
         progDialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         progDialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
@@ -5555,14 +5624,53 @@ class VideoToolsActivity : AppCompatActivity() {
         // created below — v0.1.214 range-play, same reason as Play.)
         // Timeline with drag handles (v0.1.198 Fix 6).
         val trimView = VideoTrimView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(96)
-            ).apply { topMargin = dp(8) }
+            layoutParams = android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT
+            )
             this.durationMs = durationMs
             startMs = 0L
             endMs = durationMs
         }
-        content.addView(trimView)
+        // v0.1.216 (user 2026-12-01 11:09 IST, screenshot
+        // 37414_2_q8ud.jpg): "Cutter la Line perfect a work
+        // aagala.. Fix pananum, also smooth um ila... Full lag
+        // and freeze ellam.. Need to best smooth functioning."
+        // The v0.1.214 playhead was drawn INSIDE VideoTrimView, so
+        // every 33ms update called invalidate() and redrew ALL 8
+        // thumbnails + dim + border + handles — 30 full redraws a
+        // second on the main thread, which LAGGED and FROZE the
+        // whole Cutter while the video played. The playhead is now
+        // a SEPARATE thin white View layered over the timeline in
+        // a FrameLayout. Moving it is a GPU translationX — it
+        // never redraws the thumbnails, so it is perfectly smooth
+        // with zero lag or freeze, like professional apps.
+        val playheadView = View(this).apply {
+            setBackgroundColor(android.graphics.Color.WHITE)
+            layoutParams = android.widget.FrameLayout.LayoutParams(dp(4), android.widget.FrameLayout.LayoutParams.MATCH_PARENT)
+        }
+        val trimWrap = android.widget.FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(96)
+            ).apply { topMargin = dp(8) }
+        }
+        trimWrap.addView(trimView)
+        trimWrap.addView(playheadView)
+        content.addView(trimWrap)
+        // Move the playhead overlay to a time (ms). The line is
+        // 4dp wide and centred on the position, so it sits exactly
+        // on the playback point. If the timeline is not laid out
+        // yet (width 0) the move is skipped — the next update
+        // positions it.
+        fun movePlayhead(ms: Long) {
+            try {
+                val w = trimView.width
+                if (w <= 0 || durationMs <= 0) return
+                val x = (ms.toFloat() / durationMs.toFloat()) * w.toFloat()
+                playheadView.translationX = x - dp(2).toFloat()
+            } catch (_: Throwable) {
+            }
+        }
         val timeRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -5620,11 +5728,11 @@ class VideoToolsActivity : AppCompatActivity() {
                         // next Play starts from the cut start again.
                         preview.pause()
                         preview.seekTo(cutStartMs.toInt())
-                        trimView.playheadMs = cutStartMs
+                        movePlayhead(cutStartMs)
                         refreshPlayState()
                         return
                     }
-                    trimView.playheadMs = pos
+                    movePlayhead(pos)
                     // v0.1.215 (user 2026-12-01 08:15 IST): "Split
                     // tool la lag aaguthu, line move aaguthu but epo
                     // aachu all time ila, perfect smooth aa mathanum
@@ -5632,8 +5740,10 @@ class VideoToolsActivity : AppCompatActivity() {
                     // playhead jump in visible steps and sometimes
                     // look frozen. Now 33ms (~30fps) — the line
                     // travels perfectly smooth, like professional
-                    // apps. The playhead draw is a single rect, so
-                    // 30fps is cheap.
+                    // apps. v0.1.216: the playhead is now a separate
+                    // overlay View moved by translationX (no
+                    // redraw), so 30fps is cheap and causes NO lag
+                    // or freeze.
                     playHandler.postDelayed(this, 33L)
                 } catch (_: Throwable) {
                 }
@@ -5659,7 +5769,7 @@ class VideoToolsActivity : AppCompatActivity() {
                 cutEndMs = durationMs
                 refreshTimes()
                 preview.seekTo(0)
-                trimView.playheadMs = 0L
+                movePlayhead(0L)
                 refreshPlayState()
             } catch (_: Throwable) {
             }
@@ -5674,7 +5784,7 @@ class VideoToolsActivity : AppCompatActivity() {
             }
             // v0.1.214: the playhead follows the seek — it sits at
             // the new cut start (where playback will begin).
-            trimView.playheadMs = s
+            movePlayhead(s)
         }
         // ---- Range-play + travelling playhead (v0.1.214, user
         // 2026-12-01 07:56 IST, screenshot 37405_27_eost.jpg) ----
@@ -5702,7 +5812,7 @@ class VideoToolsActivity : AppCompatActivity() {
                     // the video happens to be) and play only to
                     // the cut end.
                     preview.seekTo(cutStartMs.toInt())
-                    trimView.playheadMs = cutStartMs
+                    movePlayhead(cutStartMs)
                     preview.start()
                     // v0.1.215: 33ms poll for a smooth playhead
                     // (see the note at the poll loop above).
@@ -5715,8 +5825,9 @@ class VideoToolsActivity : AppCompatActivity() {
         playBtn.setOnClickListener { togglePlay() }
         preview.setOnClickListener { togglePlay() }
         // Playhead starts at the cut start (0) so the user sees
-        // where playback will begin.
-        trimView.playheadMs = cutStartMs
+        // where playback will begin. Posted after layout, because
+        // movePlayhead needs the timeline's measured width.
+        trimWrap.post { movePlayhead(cutStartMs) }
         // Timeline thumbnails — extracted in the background; the
         // timeline stays usable (grey strip) until they arrive.
         Thread {

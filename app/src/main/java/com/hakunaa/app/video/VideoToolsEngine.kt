@@ -690,7 +690,14 @@ object VideoToolsEngine {
     data class AdvancedOptions(
         val crf: Int,
         val useBitrate: Boolean,
-        val bitrateMbps: Int,
+        // v0.1.216 (user 2026-12-01 11:06 IST): bitrate is now a
+        // Double (Mbps), not Int — the user must be able to enter
+        // float values like 0.1 Mbps (the original here is 0.23
+        // Mbps, so whole-number Mbps are useless). FFmpeg accepts
+        // decimal bitrates ("0.23M", "0.1M") natively, and the
+        // "-b:v" arg below is unchanged ("${bitrate}M") — only
+        // the value's type changed, not the encode command.
+        val bitrateMbps: Double,
         val resolution: VideoCompressor.Resolution,
         val fps: Int, // 0 = original
         val codec: VideoCompressor.Codec,
