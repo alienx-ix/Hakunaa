@@ -378,7 +378,12 @@ class VideoToolsActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
             isClickable = true
             isFocusable = true
-            setPadding(dp(14), dp(12), dp(14), dp(12))
+            // v0.1.214 (user 2026-12-01 07:54 IST): padding 12dp ->
+            // 8dp vertical — saves 8dp per row x 4 QUALITY rows =
+            // 32dp, so Quick fits on ONE fixed screen with no
+            // scroll. optionRow is used ONLY by Quick's QUALITY
+            // rows (buildQuickOptions), so this touches nothing else.
+            setPadding(dp(14), dp(8), dp(14), dp(8))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -1639,12 +1644,24 @@ class VideoToolsActivity : AppCompatActivity() {
         // scroll). v0.1.213 (user 2026-12-01 07:17 IST, screenshot
         // 37388_23_p8qi.jpg): "Quick Compress laa.. Una yaru Scroll
         // aa Matha sonna.. Na unta solave ila. It's a worst
-        // behavior." — Quick must NOT scroll either. Quick now uses
-        // fillViewport = true and the same weight-1 spacer, so it is
-        // a single screen like Advanced. The INSTRUCTIONS section
-        // is removed from Quick (buildQuickOptions) to save the
-        // ~90dp that pushed the content over the screen height.
-        val content = newToolOverlay("Compress Video", 8, fillViewport = true)
+        // behavior." — Quick must NOT scroll either.
+        // v0.1.214 (user 2026-12-01 07:54 IST, screenshot
+        // 37404_26_734q.jpg): "Quick la still scrolling a iruku,
+        // but I need fixed.. With perfect, also more button
+        // damaged." The ScrollView + fillViewport did NOT stop the
+        // scroll — the content is ~50dp taller than the screen, so
+        // it still scrolls a little and the Compress button is cut
+        // off. Quick now uses newFixedToolOverlay (NO ScrollView
+        // at all — physically cannot scroll), and its content is
+        // compacted to fit (optionRow padding 12dp -> 8dp, More
+        // chip padding reduced + single-line). Advanced KEEPS the
+        // ScrollView (fillViewport) — it fits and the user has not
+        // complained about it. Quick ONLY.
+        val content = if (compressTab == 0) {
+            newFixedToolOverlay("Compress Video", 8)
+        } else {
+            newToolOverlay("Compress Video", 8, fillViewport = true)
+        }
         // v0.1.204 Advanced redesign (user 2026-11-30): NO tabs
         // anywhere now. Quick lost them 2026-11-24, Smart lost
         // them in v0.1.198 Fix 5, Advanced loses them here — the
@@ -1999,10 +2016,28 @@ class VideoToolsActivity : AppCompatActivity() {
                 onSelect(res)
                 refresh()
             }
+            // v0.1.214 (user 2026-12-01 07:54 IST, screenshot
+            // 37404_26_734q.jpg): the "More" chip was DAMAGED —
+            // its text wrapped to 2 lines ("Mor" / "e") because
+            // the 5 chips (Original/1080/720/480/More) were ~1dp
+            // too wide for one row. Each chip now uses 8dp
+            // horizontal padding (was 14dp) and maxLines = 1, so
+            // all 5 fit on ONE line with no wrapping and perfect
+            // alignment. v0.1.214 GLOBAL (user 2026-12-01 07:59
+            // IST): "En Mobile ku matu ilaa.. Perfect aa global
+            // aa Ella Device kum, excellent a fit aaganum." The
+            // row is sized in dp (not hard-coded to the user's
+            // 411dp phone): 5 chips + gaps = ~304dp, so it fits
+            // every standard phone width (360dp+ content ~328dp)
+            // with room to spare, not just this phone. The gap
+            // is 6dp and the last chip has no end margin, so the
+            // row uses the full width evenly. Quick ONLY.
+            c.setPadding(dp(8), dp(10), dp(8), dp(10))
+            c.maxLines = 1
             c.layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = dp(8) }
+            ).apply { marginEnd = dp(6) }
             mainChips.add(c)
             row.addView(c)
         }
@@ -2016,10 +2051,14 @@ class VideoToolsActivity : AppCompatActivity() {
                 refresh()
             }
         }
+        // v0.1.214: same anti-wrap fix as the main chips (8dp
+        // padding, single line) — global fit, see above.
+        moreChip.setPadding(dp(8), dp(10), dp(8), dp(10))
+        moreChip.maxLines = 1
         moreChip.layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { marginEnd = dp(8) }
+        ).apply { marginEnd = dp(0) }
         row.addView(moreChip)
         refresh()
         return row
@@ -5480,13 +5519,9 @@ class VideoToolsActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(12) }
         }
-        playBtn.setOnClickListener {
-            try {
-                if (preview.isPlaying()) preview.pause() else preview.start()
-                refreshPlayState()
-            } catch (_: Throwable) {
-            }
-        }
+        // (The Play / preview tap listeners are set AFTER trimView
+        // is created below — v0.1.214 range-play needs trimView for
+        // the playhead, and trimView is declared later.)
         controlsRow.addView(playBtn)
         // v0.1.213 (user 2026-12-01 07:35 IST): "Okk, play button
         // Left end laa.. Reset button right end la place
@@ -5499,13 +5534,8 @@ class VideoToolsActivity : AppCompatActivity() {
         controlsRow.addView(controlsSpacer)
         controlsRow.addView(resetBtn)
         content.addView(controlsRow)
-        preview.setOnClickListener {
-            try {
-                if (preview.isPlaying()) preview.pause() else preview.start()
-                refreshPlayState()
-            } catch (_: Throwable) {
-            }
-        }
+        // (The preview tap listener is set AFTER trimView is
+        // created below — v0.1.214 range-play, same reason as Play.)
         // Timeline with drag handles (v0.1.198 Fix 6).
         val trimView = VideoTrimView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -5555,10 +5585,47 @@ class VideoToolsActivity : AppCompatActivity() {
             tvClip.text = "Clip  ${formatClock(cutEndMs - cutStartMs)}"
             tvEnd.text = "End  ${formatClock(cutEndMs)}"
         }
+        // Range-play polling (v0.1.214): a Handler that checks the
+        // playback position every 100ms while the video plays and
+        // auto-pauses at the cut end, moving the playhead as it
+        // goes. Defined here (before the Reset listener) because
+        // Reset calls stopPlayPoll(). The Runnable stops itself
+        // when playback pauses, so no leak if the screen closes.
+        val playHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        val playPoll = object : Runnable {
+            override fun run() {
+                try {
+                    if (!preview.isPlaying()) return
+                    val pos = preview.currentPosition.toLong()
+                    if (pos >= cutEndMs) {
+                        // Reached the end of the selected portion:
+                        // pause and rewind to the cut start, so the
+                        // next Play starts from the cut start again.
+                        preview.pause()
+                        preview.seekTo(cutStartMs.toInt())
+                        trimView.playheadMs = cutStartMs
+                        refreshPlayState()
+                        return
+                    }
+                    trimView.playheadMs = pos
+                    playHandler.postDelayed(this, 100L)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        fun stopPlayPoll() {
+            try {
+                playHandler.removeCallbacks(playPoll)
+            } catch (_: Throwable) {
+            }
+        }
         // Reset (control row): full video again — handles back to
         // the ends, preview back to 0, times refreshed.
+        // v0.1.214: also stops range-play polling and puts the
+        // playhead back at 0.
         resetBtn.setOnClickListener {
             try {
+                stopPlayPoll()
                 if (preview.isPlaying()) preview.pause()
                 trimView.startMs = 0L
                 trimView.endMs = durationMs
@@ -5566,6 +5633,7 @@ class VideoToolsActivity : AppCompatActivity() {
                 cutEndMs = durationMs
                 refreshTimes()
                 preview.seekTo(0)
+                trimView.playheadMs = 0L
                 refreshPlayState()
             } catch (_: Throwable) {
             }
@@ -5578,7 +5646,49 @@ class VideoToolsActivity : AppCompatActivity() {
                 preview.seekTo(s.toInt())
             } catch (_: Throwable) {
             }
+            // v0.1.214: the playhead follows the seek — it sits at
+            // the new cut start (where playback will begin).
+            trimView.playheadMs = s
         }
+        // ---- Range-play + travelling playhead (v0.1.214, user
+        // 2026-12-01 07:56 IST, screenshot 37405_27_eost.jpg) ----
+        // "Play la issue video play pana auto va full video um play
+        // aaguthu, it's too poor, Time line la Entha portion choose
+        // pani irukomo adhu matu tha play aagaanum crt aa.. And
+        // also oru play apo oru line travel aaganum laa.. Kindly
+        // refer professional apps." So Play now plays ONLY the
+        // selected portion (cutStartMs..cutEndMs) and auto-pauses
+        // at the end; a white playhead line travels across the
+        // timeline while it plays (like CapCut). The preview tap
+        // does the same as the Play button.
+        // (playHandler / playPoll / stopPlayPoll are defined ABOVE
+        // the Reset listener — the Reset listener calls
+        // stopPlayPoll, so it must be declared first. togglePlay
+        // and the tap listeners are set here, after trimView and
+        // onRangeChanged exist.)
+        fun togglePlay() {
+            try {
+                if (preview.isPlaying()) {
+                    preview.pause()
+                    stopPlayPoll()
+                } else {
+                    // Start from the cut start (not from wherever
+                    // the video happens to be) and play only to
+                    // the cut end.
+                    preview.seekTo(cutStartMs.toInt())
+                    trimView.playheadMs = cutStartMs
+                    preview.start()
+                    playHandler.postDelayed(playPoll, 100L)
+                }
+                refreshPlayState()
+            } catch (_: Throwable) {
+            }
+        }
+        playBtn.setOnClickListener { togglePlay() }
+        preview.setOnClickListener { togglePlay() }
+        // Playhead starts at the cut start (0) so the user sees
+        // where playback will begin.
+        trimView.playheadMs = cutStartMs
         // Timeline thumbnails — extracted in the background; the
         // timeline stays usable (grey strip) until they arrive.
         Thread {
@@ -5609,6 +5719,12 @@ class VideoToolsActivity : AppCompatActivity() {
             }
         }.start()
         val pv = addProgressViews(content)
+        // v0.1.214 (user 2026-12-01 07:56 IST): "bottom Ready text
+        // vendam." The "Ready" status line is hidden — the Cutter
+        // is clean without it. runCut() makes it VISIBLE again
+        // when cutting starts, so "Cutting clip..." / "Done" /
+        // "Failed" still show.
+        pv.status.visibility = View.GONE
         // v0.1.213 (user 2026-12-01 07:37 IST): the weight-1
         // spacer that pinned "Cut Clip" to the bottom is REMOVED
         // — it WAS the empty space (a big white gap between
@@ -5628,6 +5744,11 @@ class VideoToolsActivity : AppCompatActivity() {
     private fun runCut(pv: ProgressViews) {
         val input = inputFile ?: return
         if (!engineGuard()) return
+        // v0.1.214: the status line is hidden in the Cutter until
+        // cutting starts (the user does not want a "Ready" line) —
+        // make it VISIBLE here so "Cutting clip..." / "Done" /
+        // "Failed" still show.
+        pv.status.visibility = View.VISIBLE
         pv.progress.visibility = View.VISIBLE
         pv.status.text = "Cutting clip ${formatClock(cutStartMs)} – ${formatClock(cutEndMs)}…"
         pv.result.text = ""

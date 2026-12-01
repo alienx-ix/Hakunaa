@@ -57,6 +57,19 @@ class VideoTrimView @JvmOverloads constructor(
     /** Called while a handle is dragged (and on release): (startMs, endMs). */
     var onRangeChanged: ((Long, Long) -> Unit)? = null
 
+    /** Playhead position (ms) — a vertical line showing the current
+     *  playback position while the video plays, travelling across
+     *  the timeline like professional editors (CapCut etc.).
+     *  v0.1.214 (user 2026-12-01 07:56 IST): "oru play apo oru
+     *  line travel aaganum laa.. Kindly refer professional apps."
+     *  -1L = hidden. The activity updates this as the video
+     *  plays; it is clamped to 0..durationMs when drawn. */
+    var playheadMs: Long = -1L
+        set(value) {
+            field = value
+            invalidate()
+        }
+
     private var thumbs: List<Bitmap> = emptyList()
 
     fun setThumbnails(bitmaps: List<Bitmap>) {
@@ -68,6 +81,7 @@ class VideoTrimView @JvmOverloads constructor(
     private val dimPaint = Paint().apply { color = Color.argb(170, 255, 255, 255) }
     private val handlePaint = Paint().apply { color = 0xFFEC407A.toInt() }
     private val gripPaint = Paint().apply { color = Color.WHITE }
+    private val playheadPaint = Paint().apply { color = Color.WHITE }
     private val borderPaint = Paint().apply {
         color = 0xFFEC407A.toInt()
         style = Paint.Style.STROKE
@@ -116,6 +130,14 @@ class VideoTrimView @JvmOverloads constructor(
         // Handles: pink bars with white grip dots.
         drawHandle(canvas, sx, h)
         drawHandle(canvas, ex, h)
+        // Playhead: thin white vertical line at the current
+        // playback position (v0.1.214). Drawn last so it sits on
+        // top of the strip and handles.
+        if (playheadMs >= 0L && durationMs > 0L) {
+            val px = msToX(playheadMs.coerceIn(0L, durationMs))
+            val halfW = dp(2).toFloat()
+            canvas.drawRect(px - halfW, 0f, px + halfW, h, playheadPaint)
+        }
     }
 
     private fun drawHandle(canvas: Canvas, cx: Float, h: Float) {
