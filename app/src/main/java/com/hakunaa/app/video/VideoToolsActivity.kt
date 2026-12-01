@@ -166,13 +166,14 @@ class VideoToolsActivity : AppCompatActivity() {
     // Multi Compress state (v0.1.217, user Build 2026-12-01 14:04
     // IST "Build your best"). Plan:
     // ~/workspace/multi-compress-plan-2026-12-01.md (v2).
-    // Reuses VideoCompressor via compressWithResolution (ONE encode
-    // per video at the chosen CRF) + Smart ladder via
-    // compressWithResolution. v0.1.218: Multi does NOT use
-    // compressBest (its ladder re-runs 0→100% per attempt, which
-    // looked like 100% → loading again). VideoCompressor.kt
-    // UNTOUCHED. Never auto-saves: Save only on a row Save button
-    // or Save All.
+    // Reuses VideoCompressor.compressBest — Quick's function, the
+    // ladder (user CRF -> 33 -> 38, stops at the first rung that
+    // saves >=10%). v0.1.219 (user 2026-12-01 16:38 IST): "Quick
+    // la ena function oo adha apdiyae inga pananum avlo than..
+    // Based on Vidoe and options." Smart picks ONE CRF from the
+    // video's bitrate (multiSmartCrf) and runs once — no 3-encode
+    // Smart. VideoCompressor.kt UNTOUCHED. Never auto-saves: Save
+    // only on a row Save button or Save All.
     // --------------------------------------------------------------
     private enum class MultiStatus { WAITING, COMPRESSING, DONE, FAILED, CANCELLED }
 
@@ -223,7 +224,6 @@ class VideoToolsActivity : AppCompatActivity() {
     private var multiRes = VideoCompressor.Resolution.ORIGINAL // global
     private var multiCodec = VideoCompressor.Codec.H264 // global
     private var multiWorkerAlive = false
-    private var multiPaused = false
     private var multiCancelled = false
     private var multiRoot: View? = null // overlay root of the Compress screen
     // v0.1.218: professional overall ETA — (timeMs, overall frac
@@ -6844,7 +6844,25 @@ class VideoToolsActivity : AppCompatActivity() {
         "High" -> 23
         "Low" -> 33
         "Lowest" -> 38
-        else -> 28 // Balanced (and Smart starts here too)
+        else -> 28 // Balanced (Smart uses multiSmartCrf instead)
+    }
+
+    /** Smart CRF for one video (v0.1.219, user 2026-12-01 16:39
+     *  IST): "Smart ku.... Based on video, Edha oru value eduthu
+     *  pananum, no need 3 times run." Pick ONE CRF based on the
+     *  video's input bitrate, then run once (Quick's compressBest).
+     *  A high-bitrate video has plenty to save at a moderate CRF;
+     *  a low-bitrate video is already compressed, so it needs a
+     *  stronger CRF to save anything meaningful. */
+    private fun multiSmartCrf(item: MultiItem): Int {
+        val durSec = (item.durationMs / 1000.0).coerceAtLeast(1.0)
+        val bitrateKbps = (item.size * 8.0 / 1000.0) / durSec
+        return when {
+            bitrateKbps >= 3000 -> 23 // High
+            bitrateKbps >= 1200 -> 28 // Balanced
+            bitrateKbps >= 500 -> 33 // Low
+            else -> 38 // Lowest
+        }
     }
 
     private fun multiResTargetHeight(res: VideoCompressor.Resolution): Int = when (res) {
@@ -7415,9 +7433,9 @@ class VideoToolsActivity : AppCompatActivity() {
         // professionally in the Quick style — Quality is 4 CRF
         // boxes + a Smart box (optionRow, same as Quick), Codec
         // removed from this screen. Smart sets multiQuality =
-        // "Smart": the worker auto-picks the best CRF per video
-        // (multiSmartCompress: tries 23/28/33, keeps smallest) —
-        // no new logic needed, the box just selects the mode.
+        // "Smart": the worker picks ONE CRF per video from its
+        // bitrate (multiSmartCrf, v0.1.219) and runs Quick's
+        // compressBest once — no 3-encode Smart.
         box.addView(sectionLabel("QUALITY"))
         val multiQualityBoxes = listOf(
             Triple("High", "CRF 23  •  20–40% smaller", "High"),
@@ -7764,7 +7782,7 @@ class VideoToolsActivity : AppCompatActivity() {
     private var multiOverallBar: com.google.android.material.progressindicator.LinearProgressIndicator? = null
     private var multiOverallText: TextView? = null
     private var multiSummaryText: TextView? = null
-    private var multiPauseBtn: TextView? = null
+    private var multiBackBtn: TextView? = null
     private var multiCancelBtn: TextView? = null
     private var multiSaveAllBtn: TextView? = null
     private var multiLastServiceMs = 0L
@@ -7772,18 +7790,45 @@ class VideoToolsActivity : AppCompatActivity() {
     private fun showMultiCompressScreen() {
         val content = newFixedToolOverlay("Multi Compress")
         multiRoot = toolOverlay
-        multiPaused = false
         multiCancelled = false
-        // Overall progress bar (thin, pink).
-        // v0.1.218 (user 2026-12-01 16:11 IST, screenshot
-        // 37442_5_t04p.jpg): "intha Progress bar aa parum..
-        // Start apo square a varuthu.... But box Curved a irku..
-        // So perfect fix needed." The track (box) is curved but
-        // the pink fill started SQUARE at the left end — the
-        // indicator did not follow the track's curve. trackCorner-
-        // Radius = half the 6dp thickness (3dp) makes the bar a
-        // perfect pill: track AND fill both fully rounded, so the
-        // fill's start (and end) always matches the box's curve.
+        // Overall progress in a BOX (v0.1.219, user 2026-12-01
+        // 16:51 IST, screenshot 37445_7_vk2x.jpg): "And also top
+        // Progress bar professional a Box potu adhu inside varra
+        // mari excellent aa." The thin bar sat bare on the white
+        // background. Now the bar + its "N of M done • %" text live
+        // together inside one professional card — same style as the
+        // summary card below (pinkCard bg, pinkBorder stroke, 12dp
+        // rounded corners, 14/12dp padding), so the progress reads
+        // as one clean unit instead of a floating line.
+        // (The pill fix from v0.1.218 still applies: trackCorner-
+        // Radius = half the 6dp thickness (3dp), so the fill's
+        // start and end always match the track's curve.)
+        val progressCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(12).toFloat()
+                setColor(pinkCard)
+                setStroke(dp(1), pinkBorder)
+            }
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        val overallText = TextView(this).apply {
+            text = "0 of ${multiItems.count { !it.removed }} done • 0%"
+            textSize = 14f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(getColor(R.color.hakunaa_text))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        progressCard.addView(overallText)
+        multiOverallText = overallText
         val bar = com.google.android.material.progressindicator.LinearProgressIndicator(this).apply {
             max = 100
             progress = 0
@@ -7795,20 +7840,9 @@ class VideoToolsActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(8) }
         }
-        content.addView(bar)
+        progressCard.addView(bar)
         multiOverallBar = bar
-        val overallText = TextView(this).apply {
-            text = "0 of ${multiItems.count { !it.removed }} done • 0%"
-            textSize = 14f
-            setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(getColor(R.color.hakunaa_text))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
-        }
-        content.addView(overallText)
-        multiOverallText = overallText
+        content.addView(progressCard)
         // Live summary card.
         val summary = TextView(this).apply {
             text = ""
@@ -7848,7 +7882,7 @@ class VideoToolsActivity : AppCompatActivity() {
             item.rowViews = null
             listBox.addView(multiCompressRow(item))
         }
-        // Bottom bar — FIXED: Pause/Resume/Start + Cancel + Save All.
+        // Bottom bar — FIXED: Back/Start + Cancel + Save All.
         val bottomBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -7856,7 +7890,16 @@ class VideoToolsActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(12) }
         }
-        val pauseBtn = popupPillButton("Pause", false) { multiTogglePause() }.apply {
+        // v0.1.219 (user 2026-12-01 16:48 IST): "Antha place la
+        // Back Button vatchukalam, Previous page poi edha matikira
+        // mari ok!" Pause and Stop are both gone (Stop and Cancel
+        // did the same thing — full queue stops). This button is
+        // Back (go to the Options screen to change something; the
+        // queue stops when leaving this screen, videos go back to
+        // Waiting, and Apply To All restarts them with the new
+        // settings) while the worker is alive, and Start when it
+        // is stopped and there are videos to (re)start.
+        val backBtn = popupPillButton("Back", false) { multiBackStart() }.apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f).apply { marginEnd = dp(4) }
         }
         val cancelBtn = popupPillButton("Cancel", false) { multiCancelAll() }.apply {
@@ -7868,11 +7911,11 @@ class VideoToolsActivity : AppCompatActivity() {
         val saveAllBtn = popupPillButton("Save All", true) { multiSaveAll() }.apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(52), 2f).apply { marginStart = dp(4) }
         }
-        bottomBar.addView(pauseBtn)
+        bottomBar.addView(backBtn)
         bottomBar.addView(cancelBtn)
         bottomBar.addView(saveAllBtn)
         content.addView(bottomBar)
-        multiPauseBtn = pauseBtn
+        multiBackBtn = backBtn
         multiCancelBtn = cancelBtn
         multiSaveAllBtn = saveAllBtn
         multiUpdateOverall()
@@ -8124,9 +8167,27 @@ class VideoToolsActivity : AppCompatActivity() {
                     rv.statusText.setTextColor(getColor(R.color.hakunaa_text_secondary))
                 }
                 MultiStatus.COMPRESSING -> {
-                    val eta = if (item.etaSec > 0) " • ${multiFormatEta(item.etaSec)}" else ""
+                    // v0.1.219 (user 2026-12-01 16:33 IST, screenshot
+                    // 37444_6_uudq.jpg): "Fix after 10% ETA oduthu but
+                    // visible a ila.. Need professional fix on this
+                    // place." The ETA DID run after 10% but it was
+                    // NOT visible — the status line "Smart…
+                    // Compressing… • 2 min 34 sec left" is ~41 chars,
+                    // too long for the row's middle column, so it was
+                    // ellipsised to "Smart… Compressing… • 2…" and the
+                    // ETA value (the part the user wants) got cut off.
+                    // Fix: when the ETA is available, drop
+                    // "Compressing…" (the side button already shows
+                    // the live %, so it is obvious it is compressing)
+                    // and show the FULL ETA: "Smart… • 2 min 34 sec
+                    // left". When it is not yet available (< 10%),
+                    // keep "Compressing…".
                     val smart = if (multiEffectiveQuality(item) == "Smart") "Smart… " else ""
-                    rv.statusText.text = "${smart}Compressing…$eta"
+                    rv.statusText.text = if (item.etaSec > 0) {
+                        "${smart}• ${multiFormatEta(item.etaSec)}"
+                    } else {
+                        "${smart}Compressing…"
+                    }
                     rv.statusText.setTextColor(pinkDark)
                 }
                 MultiStatus.FAILED -> {
@@ -8214,18 +8275,17 @@ class VideoToolsActivity : AppCompatActivity() {
     }
 
     private fun multiRefreshBottomBar() {
-        // v0.1.218: "Start" shows when there are WAITING or
-        // CANCELLED videos to (re)start — not just WAITING.
+        // v0.1.219 (user 2026-12-01 16:48 IST): "Antha place la
+        // Back Button vatchukalam, Previous page poi edha matikira
+        // mari ok!" This button is Back (go to the Options screen
+        // to change something) while the worker is alive, and Start
+        // when it is stopped and there are WAITING or CANCELLED
+        // videos to (re)start.
         val waiting = multiItems.any { !it.removed && (it.status == MultiStatus.WAITING || it.status == MultiStatus.CANCELLED) }
-        multiPauseBtn?.let { btn ->
+        multiBackBtn?.let { btn ->
             when {
-                multiWorkerAlive && multiPaused -> {
-                    btn.text = "Resume"
-                    btn.isEnabled = true
-                    btn.alpha = 1f
-                }
                 multiWorkerAlive -> {
-                    btn.text = "Pause"
+                    btn.text = "Back"
                     btn.isEnabled = true
                     btn.alpha = 1f
                 }
@@ -8235,7 +8295,7 @@ class VideoToolsActivity : AppCompatActivity() {
                     btn.alpha = 1f
                 }
                 else -> {
-                    btn.text = "Pause"
+                    btn.text = "Back"
                     btn.isEnabled = false
                     btn.alpha = 0.5f
                 }
@@ -8262,7 +8322,6 @@ class VideoToolsActivity : AppCompatActivity() {
         if (!engineGuard()) return
         if (multiSnapshot().none { !it.removed && it.status == MultiStatus.WAITING }) return
         multiCancelled = false
-        multiPaused = false
         multiWorkerAlive = true
         multiOverallEtaSamples.clear() // v0.1.218: fresh ETA window per queue
         multiLastServiceMs = 0L
@@ -8278,10 +8337,6 @@ class VideoToolsActivity : AppCompatActivity() {
                     // only runs on the Compress screen, which is
                     // never rebuilt mid-queue.)
                     if (toolOverlay !== multiRoot) break
-                    if (multiPaused) {
-                        Thread.sleep(300)
-                        continue
-                    }
                     val next = synchronized(multiItems) {
                         multiItems.firstOrNull { !it.removed && it.status == MultiStatus.WAITING }
                     } ?: break
@@ -8307,15 +8362,13 @@ class VideoToolsActivity : AppCompatActivity() {
 
     /** Wait for an encode's latch; if Cancel was tapped, cancel
      *  the engine and give it up to 10s to report back. Returns
-     *  false when the wait was abandoned (cancelled / paused /
-     *  destroyed). (v0.1.218: Pause also abandons the wait — the
-     *  worker must not hang in the latch when the user pauses;
-     *  multiProcessItem puts the video back to WAITING.) */
+     *  false when the wait was abandoned (cancelled /
+     *  destroyed). */
     private fun multiAwaitLatch(latch: CountDownLatch): Boolean {
         var waitedAfterCancel = 0L
         while (true) {
             if (latch.await(1, TimeUnit.SECONDS)) return true
-            if (multiCancelled || multiPaused) {
+            if (multiCancelled) {
                 try { VideoCompressor.cancel() } catch (_: Throwable) { }
                 try { VideoToolsEngine.cancel() } catch (_: Throwable) { }
                 waitedAfterCancel += 1000
@@ -8349,6 +8402,7 @@ class VideoToolsActivity : AppCompatActivity() {
         // shows just "Compressing…") until 10%, so no absurd early
         // number ever shows.
         val etaSamples = mutableListOf<Pair<Long, Int>>() // (timeMs, pct)
+        var lastPct = 0 // v0.1.219: detect a ladder restart (below)
         val onProgress: (Int) -> Unit = { p ->
             // The user left the Multi screen (X) while this video
             // was encoding: stop the encode now instead of letting
@@ -8359,6 +8413,18 @@ class VideoToolsActivity : AppCompatActivity() {
                 try { VideoCompressor.cancel() } catch (_: Throwable) { }
             }
             val pct = p.coerceIn(0, 100)
+            // v0.1.219 (verify pass, user 2026-12-01 16:42 IST:
+            // "Multi la mattu algorithm enanu once verify pani
+            // paru, Excellent a work aaganum"): the ladder
+            // (compressBest) restarts progress at 0% for each new
+            // attempt. When the progress drops sharply, the old ETA
+            // samples belong to the finished attempt — clear them
+            // so the ETA restarts cleanly with the new attempt
+            // instead of hiding for 15 s (the old samples would
+            // make the speed negative, so etaSec stayed -1 until
+            // they aged out).
+            if (pct < lastPct - 10) etaSamples.clear()
+            lastPct = pct
             item.progress = pct
             val nowMs = System.currentTimeMillis()
             etaSamples.add(nowMs to pct)
@@ -8381,41 +8447,34 @@ class VideoToolsActivity : AppCompatActivity() {
         // extraction never runs during a compress.
         multiEngineLock.lock()
         try {
-            if (quality == "Smart") {
-                multiSmartCompress(item, outFile, codec, res, onProgress) { ok, note ->
+            // v0.1.219 (user 2026-12-01 16:38 IST): "Quick la ena
+            // function oo adha apdiyae inga pananum avlo than..
+            // Based on Vidoe and options." + (user 2026-12-01
+            // 16:39 IST): "Smart ku.... Based on video, Edha oru
+            // value eduthu pananum, no need 3 times run."
+            // Multi now uses Quick's function (compressBest, the
+            // ladder) for EVERY video, exactly like Quick — the
+            // v0.1.218 single encode (compressWithResolution) is
+            // gone: it gave worse results than Quick's ladder,
+            // which is why the user was "not satisfied" with the
+            // results. Smart picks ONE CRF based on the video's
+            // bitrate (multiSmartCrf) and runs once — the old
+            // multiSmartCompress (3 encodes: 23/28/33, keep
+            // smallest) is gone. The ladder stops at the first
+            // rung that saves >=10%, so it is usually 1 encode.
+            val crf = if (quality == "Smart") multiSmartCrf(item) else multiCrfFor(quality)
+            val latch = CountDownLatch(1)
+            VideoCompressor.compressBest(
+                item.file.absolutePath, outFile.absolutePath, item.size,
+                crf, codec, res,
+                onProgress = onProgress,
+                onDone = { ok, note ->
                     doneOk = ok
                     doneNote = note
+                    latch.countDown()
                 }
-            } else {
-                // v0.1.218 (user 2026-12-01 14:37 IST, screenshot
-                // 37437_0_l9x0.jpg): "First 100% aachu But.. Again
-                // loading and Fully malfunction." compressBest is an
-                // escalation LADDER (user CRF → CRF 33 → CRF 38) —
-                // each attempt reports its OWN 0→100% progress, so
-                // the button filled to 100%, then RESTARTED at 0%
-                // for the next attempt, then again. The user saw
-                // 100% → loading again, and the total time was up
-                // to 3× (hence the absurd 258 min ETA on a 5-video
-                // batch). Multi does ONE encode at the user's chosen
-                // CRF (single 0→100%, then Save). If that one
-                // encode is not smaller, the original is kept
-                // ("Already optimized") — no re-encode.
-                // VideoCompressor.kt is UNTOUCHED (the ladder is
-                // still used by Quick/Smart); only this Multi call
-                // site changes, to compressWithResolution.
-                val latch = CountDownLatch(1)
-                VideoCompressor.compressWithResolution(
-                    item.file.absolutePath, outFile.absolutePath,
-                    multiCrfFor(quality), codec, res,
-                    onProgress = onProgress,
-                    onDone = { ok, note ->
-                        doneOk = ok
-                        doneNote = note
-                        latch.countDown()
-                    }
-                )
-                multiAwaitLatch(latch)
-            }
+            )
+            multiAwaitLatch(latch)
         } catch (t: Throwable) {
             doneOk = false
             doneNote = t.message ?: "Video engine failed to start"
@@ -8435,12 +8494,11 @@ class VideoToolsActivity : AppCompatActivity() {
             runOnUiThread { multiUpdateRow(item); multiUpdateOverall() }
             return
         }
-        if (multiPaused || toolOverlay !== multiRoot) {
-            // Interrupted by Pause, or the user left the Multi
-            // screen (X): back to Waiting so the user can Resume /
-            // Start again; the partial output is dropped. (A paused
-            // video restarts from 0% on Resume — FFmpeg cannot
-            // resume a partial encode.)
+        if (toolOverlay !== multiRoot) {
+            // The user left the Multi Compress screen (Back or X):
+            // back to Waiting so the user can Start again; the
+            // partial output is dropped. (A video restarts from 0%
+            // on Start — FFmpeg cannot resume a partial encode.)
             try { outFile.delete() } catch (_: Throwable) { }
             item.status = MultiStatus.WAITING
             item.progress = 0
@@ -8455,12 +8513,10 @@ class VideoToolsActivity : AppCompatActivity() {
             item.status = MultiStatus.DONE
             item.progress = 100
         } else if (doneOk && outFile.exists() && outFile.length() > 0) {
-            // v0.1.218: the single encode finished, but the output
-            // is NOT smaller than the input (bigger or same size).
+            // Safety net: compressBest said OK but the output is
+            // NOT smaller than the input (bigger or same size).
             // Never hand back a bigger file — keep the ORIGINAL and
-            // show "Already optimized". (compressBest used to
-            // escalate to a harder CRF here; Multi does one encode
-            // only, so this is the correct end state.)
+            // show "Already optimized".
             try { outFile.delete() } catch (_: Throwable) { }
             item.outFile = item.file
             item.outSize = item.size
@@ -8483,79 +8539,27 @@ class VideoToolsActivity : AppCompatActivity() {
         runOnUiThread { multiUpdateRow(item); multiUpdateOverall() }
     }
 
-    /** Smart for one video: try CRF 23 -> 28 -> 33 (max 3
-     *  encodes) at the video's resolution and keep the SMALLEST
-     *  file that is smaller than the input. Progress is blended
-     *  across attempts. Never hands back a bigger file. */
-    private fun multiSmartCompress(
-        item: MultiItem,
-        outFile: File,
-        codec: VideoCompressor.Codec,
-        res: VideoCompressor.Resolution,
-        onProgress: (Int) -> Unit,
-        onDone: (Boolean, String) -> Unit
-    ) {
-        val crfs = listOf(23, 28, 33)
-        val ext = if (codec == VideoCompressor.Codec.H265) "mkv" else "mp4"
-        var bestFile: File? = null
-        var bestSize = Long.MAX_VALUE
-        var lastError = ""
-        for ((aIdx, crf) in crfs.withIndex()) {
-            if (multiCancelled) {
-                bestFile?.delete()
-                onDone(false, "Cancelled")
-                return
-            }
-            val attemptFile = File(cacheDir, "hakunaa_multi_smart_${System.currentTimeMillis()}_$aIdx.$ext")
-            val latch = CountDownLatch(1)
-            var attemptOk = false
-            var attemptNote = ""
-            VideoCompressor.compressWithResolution(
-                item.file.absolutePath, attemptFile.absolutePath, crf, codec, res,
-                onProgress = { p ->
-                    onProgress(((aIdx * 100 + p.coerceIn(0, 100)) / crfs.size).coerceIn(0, 100))
-                },
-                onDone = { ok, note ->
-                    attemptOk = ok
-                    attemptNote = note
-                    latch.countDown()
-                }
-            )
-            val awaited = multiAwaitLatch(latch)
-            if (!awaited || multiCancelled) {
-                try { attemptFile.delete() } catch (_: Throwable) { }
-                bestFile?.delete()
-                onDone(false, "Cancelled")
-                return
-            }
-            if (attemptOk && attemptFile.exists()) {
-                val sz = attemptFile.length()
-                if (sz in 1 until item.size && sz < bestSize) {
-                    try { bestFile?.delete() } catch (_: Throwable) { }
-                    bestFile = attemptFile
-                    bestSize = sz
-                } else {
-                    try { attemptFile.delete() } catch (_: Throwable) { }
-                }
-            } else {
-                try { attemptFile.delete() } catch (_: Throwable) { }
-                lastError = attemptNote
-            }
-        }
-        if (bestFile != null) {
-            try {
-                bestFile.copyTo(outFile, overwrite = true)
-                bestFile.delete()
-            } catch (_: Throwable) { }
-            onDone(true, "")
-        } else if (lastError.isNotEmpty()) {
-            onDone(false, lastError)
-        } else {
-            onDone(false, "This video is already as small as it gets — even the strongest settings couldn't shrink it")
-        }
-    }
-
-    private fun multiTogglePause() {
+    /** Stop / Start (v0.1.219, user 2026-12-01 16:44–16:45 IST):
+     *  "Pause button thva ila I think because 0 thana varuthu.."
+     *  + "Instead of pass.. Stop button vatchukalam" + "Full queue
+     *  stop aagum". Pause is GONE — resume restarted from 0%, so
+     *  it was pointless. This button is Stop while the worker is
+     *  alive (stops the current encode NOW and the FULL queue;
+     *  the interrupted video goes back to WAITING in
+     *  multiProcessItem and the worker loop exits) and Start when
+     *  it is stopped (CANCELLED videos go back to Waiting first,
+     *  then the queue starts). */
+    /** Back / Start (v0.1.219, user 2026-12-01 16:48 IST): "Antha
+     *  place la Back Button vatchukalam, Previous page poi edha
+     *  matikira mari ok!" While the worker is alive, Back goes to
+     *  the Options screen so the user can change something — the
+     *  queue stops when leaving this screen (the worker loop
+     *  breaks on toolOverlay !== multiRoot, the current video goes
+     *  back to Waiting in multiProcessItem), and Apply To All
+     *  restarts it with the new settings. When the worker is
+     *  stopped, this button is Start (CANCELLED videos go back to
+     *  Waiting first, then the queue starts). */
+    private fun multiBackStart() {
         if (!multiWorkerAlive) {
             // Worker is stopped and videos are waiting or
             // cancelled: Start. Cancelled videos go back to
@@ -8575,29 +8579,15 @@ class VideoToolsActivity : AppCompatActivity() {
             }
             return
         }
-        multiPaused = !multiPaused
-        if (multiPaused) {
-            // v0.1.218: FULL pause — stop the current encode NOW,
-            // not "when the video finishes". The interrupted video
-            // goes back to WAITING (multiProcessItem) and restarts
-            // from 0% on Resume — FFmpeg cannot resume a partial
-            // encode. (user 2026-12-01 16:10 IST: "Bottom pause
-            // cancel button lam full function add panu.")
-            try { VideoCompressor.cancel() } catch (_: Throwable) { }
-            try { VideoToolsEngine.cancel() } catch (_: Throwable) { }
-        }
-        multiRefreshBottomBar()
-        MultiCompressService.update(
-            if (multiPaused) "Paused — tap Resume to continue" else "Resuming…",
-            multiOverallBar?.progress ?: 0
-        )
-        toast(if (multiPaused) "Paused" else "Resuming…")
+        // Back: go to the Options screen (previous page) to change
+        // something. Leaving this screen stops the queue (see
+        // above); the videos stay Waiting.
+        showMultiOptionsScreen()
     }
 
     private fun multiCancelAll() {
         if (!multiWorkerAlive) return
         multiCancelled = true
-        multiPaused = false
         try { VideoCompressor.cancel() } catch (_: Throwable) { }
         try { VideoToolsEngine.cancel() } catch (_: Throwable) { }
         // v0.1.218: FULL Cancel — every remaining WAITING video
