@@ -11,6 +11,8 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.drawable.ColorDrawable
+import android.content.ClipData
+import android.graphics.Outline
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
@@ -20,7 +22,9 @@ import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.DragEvent
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.view.Window
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -49,6 +53,8 @@ import com.hakunaa.app.core.MediaStoreSaver
 import com.hakunaa.app.core.Presets
 import com.hakunaa.app.core.StatusBar
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * Video Tools menu (v0.1.159): single screen, NO scroll. 10 tools in
@@ -84,6 +90,17 @@ class VideoToolsActivity : AppCompatActivity() {
         registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
             if (uri != null) singleVideoCallback?.invoke(uri)
             singleVideoCallback = null
+        }
+
+    // Multi-video picker for Multi Compress (v0.1.217): the
+    // system picker with multi-select. GetMultipleContents
+    // returns a List<Uri> (empty when the user backs out).
+    private var multiPickCallback: ((List<Uri>) -> Unit)? = null
+    private val pickMultiVideos =
+        registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+            val cb = multiPickCallback
+            multiPickCallback = null
+            if (uris.isNotEmpty()) cb?.invoke(uris)
         }
 
     // Gallery image picker for Custom Thumbnail (v0.1.198 Fix 7).
@@ -144,6 +161,75 @@ class VideoToolsActivity : AppCompatActivity() {
     private var advDenoise = false
     private var advSharpen = false
     private var smartResults = mutableListOf<SmartResult>()
+
+    // --------------------------------------------------------------
+    // Multi Compress state (v0.1.217, user Build 2026-12-01 14:04
+    // IST "Build your best"). Plan:
+    // ~/workspace/multi-compress-plan-2026-12-01.md (v2).
+    // Reuses VideoCompressor (compressBest ladder + Smart ladder
+    // via compressWithResolution). VideoCompressor.kt UNTOUCHED.
+    // Never auto-saves: Save only on a row Save button or Save All.
+    // --------------------------------------------------------------
+    private enum class MultiStatus { WAITING, COMPRESSING, DONE, FAILED, CANCELLED }
+
+    private data class MultiItem(
+        val sourceUri: Uri,
+        val file: File, // cached copy of the picked video
+        val name: String,
+        val size: Long,
+        var durationMs: Long = 0L,
+        var width: Int = 0,
+        var height: Int = 0,
+        var quality: String? = null, // null = use global
+        var resolution: VideoCompressor.Resolution? = null, // null = use global
+        var codec: VideoCompressor.Codec? = null, // null = use global
+        var status: MultiStatus = MultiStatus.WAITING,
+        var progress: Int = 0,
+        var etaSec: Long = -1L,
+        var outFile: File? = null,
+        var outSize: Long = -1L,
+        var alreadyOptimized: Boolean = false,
+        var failReason: String = "",
+        var saved: Boolean = false,
+        var removed: Boolean = false,
+        var thumb: Bitmap? = null,
+        var rowViews: MultiRowViews? = null
+    )
+
+    /** Live view refs for one Multi row, so progress updates touch
+     *  ONLY that row's button + status (never a full list rebuild
+     *  at 30fps). Set when the row is built, cleared on rebuild. */
+    private class MultiRowViews(
+        val row: LinearLayout,
+        val thumbView: ImageView,
+        val playBadge: TextView,
+        val nameText: TextView,
+        val metaText: TextView,
+        val statusText: TextView,
+        val sideButton: FrameLayout,
+        val buttonFill: View,
+        val buttonLabel: TextView,
+        val fillBg: GradientDrawable,
+        val buttonBg: GradientDrawable,
+        val removeBtn: TextView
+    )
+
+    private var multiItems = mutableListOf<MultiItem>()
+    private var multiQuality = "Balanced" // global default (Quick default)
+    private var multiRes = VideoCompressor.Resolution.ORIGINAL // global
+    private var multiCodec = VideoCompressor.Codec.H264 // global
+    private var multiWorkerAlive = false
+    private var multiPaused = false
+    private var multiCancelled = false
+    private var multiRoot: View? = null // overlay root of the Compress screen
+    private var multiQueueStartMs = 0L
+    // Serialises ALL FFmpeg work (encode vs thumbnail) so a
+    // thumbnail extraction never runs during a compress. A
+    // ReentrantLock (not synchronized) so the thumbnail thread
+    // can tryLock with a timeout instead of blocking for minutes.
+    private val multiEngineLock = java.util.concurrent.locks.ReentrantLock()
+    private val multiMaxBatch = 20
+
     private var smartSelected = -1
     private var smartRunning = false
     // Smart priority (v0.1.201): what matters most to the user —
@@ -561,9 +647,18 @@ class VideoToolsActivity : AppCompatActivity() {
             // v0.1.195: Multi Compress (UI only — functions come
             // later, user 2026-11-26). Card shows in the menu at
             // position 3; tapping it says coming soon for now.
+            // v0.1.217: Multi Compress is FULLY built now
+            // (batch 20, one-by-one, ETA, per-video options,
+            // fill-progress Save button, Save All duplicate
+            // detection). Tapping it resumes the existing queue
+            // if there is one, else opens the multi-picker.
             Tool("Multi Compress", "Compress many at once", VideoIconView.Kind.MULTI,
                 "• Pick many videos at once\n• One quality for all of them\n• Compress all, save all") {
-                toast("Multi Compress coming soon")
+                if (multiItems.isEmpty()) {
+                    pickMultiThen { showMultiListScreen() }
+                } else {
+                    showMultiListScreen()
+                }
             },
             Tool("Advanced Compress", "Full manual control", VideoIconView.Kind.ADVANCED,
                 "• CRF slider or exact bitrate\n• Two-pass, preset, denoise, sharpen\n• Every setting in one place") {
@@ -1636,6 +1731,13 @@ class VideoToolsActivity : AppCompatActivity() {
         releaseAudioResultPlayer()
         VideoCompressor.cancel()
         VideoToolsEngine.cancel()
+        // v0.1.217: a Multi queue may still be running — stop its
+        // foreground service (the worker sees multiCancelled /
+        // isDestroyed and exits on its own).
+        if (multiWorkerAlive) {
+            multiCancelled = true
+            try { MultiCompressService.stop(this) } catch (_: Throwable) { }
+        }
         super.onDestroy()
     }
 
@@ -6718,4 +6820,1668 @@ class VideoToolsActivity : AppCompatActivity() {
             }
         )
     }
+    // --------------------------------------------------------------
+    // Multi Compress — screens (v0.1.217). Plan v2, user Build
+    // 2026-12-01 14:04 IST. Flow: Pick -> List (Back/Next) ->
+    // Options (Apply To All / Per Video) -> Compress + Results
+    // (ONE live list, side button = status).
+    // --------------------------------------------------------------
+
+    private fun multiCrfFor(quality: String): Int = when (quality) {
+        "High" -> 23
+        "Low" -> 33
+        "Lowest" -> 38
+        else -> 28 // Balanced (and Smart starts here too)
+    }
+
+    private fun multiResTargetHeight(res: VideoCompressor.Resolution): Int = when (res) {
+        VideoCompressor.Resolution.P1080 -> 1080
+        VideoCompressor.Resolution.P720 -> 720
+        VideoCompressor.Resolution.P480 -> 480
+        else -> 0 // ORIGINAL
+    }
+
+    private fun multiEffectiveQuality(item: MultiItem): String = item.quality ?: multiQuality
+    private fun multiEffectiveCodec(item: MultiItem): VideoCompressor.Codec = item.codec ?: multiCodec
+
+    /** Effective resolution for one video, with the NO-upscale
+     *  rule (single-video Fix 9, restored 2026-11-28): if the
+     *  video is smaller than the target, keep ORIGINAL instead
+     *  of upscaling (upscaling is not good). */
+    private fun multiEffectiveRes(item: MultiItem): VideoCompressor.Resolution {
+        val res = item.resolution ?: multiRes
+        if (res == VideoCompressor.Resolution.ORIGINAL) return res
+        val target = multiResTargetHeight(res)
+        if (item.height > 0 && target > 0 && item.height < target) return VideoCompressor.Resolution.ORIGINAL
+        return res
+    }
+
+    private fun multiResLabel(res: VideoCompressor.Resolution): String = when (res) {
+        VideoCompressor.Resolution.ORIGINAL -> "Original"
+        VideoCompressor.Resolution.P1080 -> "1080p"
+        VideoCompressor.Resolution.P960 -> "960p"
+        VideoCompressor.Resolution.P720 -> "720p"
+        VideoCompressor.Resolution.P640 -> "640p"
+        VideoCompressor.Resolution.P480 -> "480p"
+        VideoCompressor.Resolution.P360 -> "360p"
+        VideoCompressor.Resolution.P320 -> "320p"
+        VideoCompressor.Resolution.P240 -> "240p"
+    }
+
+    private fun multiTotalSize(): Long = multiSnapshot().filter { !it.removed }.sumOf { if (it.size > 0) it.size else 0L }
+
+    /** Snapshot copy of the queue for safe iteration — the
+     *  worker, thumbnail and UI threads all read this list, so
+     *  iterating the live list could throw ConcurrentModification. */
+    private fun multiSnapshot(): List<MultiItem> = synchronized(multiItems) { multiItems.toList() }
+
+    private fun multiCountText(): String {
+        val n = multiSnapshot().count { !it.removed }
+        return "$n video${if (n == 1) "" else "s"} • ${FileUtils.formatSize(multiTotalSize())}"
+    }
+
+    /** One-line effective settings for a row, e.g.
+     *  "Balanced • 720p • H.264" + " • Custom" when any override
+     *  is set on that video. */
+    private fun multiSettingsSummary(item: MultiItem): String {
+        val base = "${multiEffectiveQuality(item)} • ${multiResLabel(multiEffectiveRes(item))} • ${multiEffectiveCodec(item).name}"
+        val custom = item.quality != null || item.resolution != null || item.codec != null
+        return if (custom) "$base • Custom" else base
+    }
+
+    // ---- Picker ----
+
+    private fun pickMultiThen(action: () -> Unit) {
+        multiPickCallback = { uris -> multiAddUris(uris, action) }
+        pickMultiVideos.launch("video/*")
+    }
+
+    /** Add picked videos to the queue: dedupe by source Uri,
+     *  cap at 20 total, copy + probe on a background thread,
+     *  then run [onAdded] on the UI thread. */
+    private fun multiAddUris(uris: List<Uri>, onAdded: () -> Unit) {
+        val existing = multiItems.map { it.sourceUri.toString() }.toSet()
+        val fresh = mutableListOf<Uri>()
+        var skippedDup = 0
+        var skippedFull = 0
+        for (uri in uris) {
+            if (existing.contains(uri.toString()) || fresh.any { it.toString() == uri.toString() }) {
+                skippedDup++
+                continue
+            }
+            if (multiItems.size + fresh.size >= multiMaxBatch) {
+                skippedFull++
+                continue
+            }
+            fresh.add(uri)
+        }
+        if (fresh.isEmpty()) {
+            if (skippedDup > 0) toast("Already in the queue")
+            if (skippedFull > 0) toast("Batch is full — max $multiMaxBatch videos")
+            onAdded()
+            return
+        }
+        val loading = showCompressLoadingDialog("Preparing your videos…", "Loading videos…")
+        Thread {
+            try {
+                for ((idx, uri) in fresh.withIndex()) {
+                    val size = try { FileUtils.fileSize(contentResolver, uri) } catch (_: Throwable) { -1L }
+                    val name = try { FileUtils.fileName(contentResolver, uri) } catch (_: Throwable) { "video" }
+                    val ext = name.substringAfterLast('.', "").lowercase().takeIf { it.isNotEmpty() && it.length <= 5 && it.all { c -> c.isLetterOrDigit() } } ?: "mp4"
+                    val file = try {
+                        FileUtils.copyUriToCache(this, uri, "multi_input_${System.currentTimeMillis()}_$idx.$ext")
+                    } catch (t: Throwable) {
+                        runOnUiThread { toast("Could not read $name: ${t.message ?: "unknown error"}") }
+                        continue
+                    }
+                    val probe = try { VideoToolsEngine.probe(file.absolutePath) } catch (_: Throwable) { null }
+                    val item = MultiItem(
+                        sourceUri = uri, file = file, name = name, size = size,
+                        durationMs = probe?.durationMs ?: 0L,
+                        width = probe?.width ?: 0, height = probe?.height ?: 0
+                    )
+                    synchronized(multiItems) { multiItems.add(item) }
+                }
+            } catch (t: Throwable) {
+                runOnUiThread { toast("Could not read these videos: ${t.message ?: "unknown error"}") }
+            }
+            runOnUiThread {
+                try { loading.dialog.dismiss() } catch (_: Throwable) { }
+                if (skippedDup > 0) toast("$skippedDup already in the queue — skipped")
+                if (skippedFull > 0) toast("Batch is full — max $multiMaxBatch videos")
+                multiStartThumbThread()
+                onAdded()
+            }
+        }.start()
+    }
+
+    // ---- Thumbnails (background, one at a time, FFmpeg
+    // extractFrame at 25% duration, serialised with the encode
+    // lock so a thumbnail never runs during a compress). ----
+
+    private var multiThumbThread: Thread? = null
+    private var multiThumbAlive = false
+
+    private fun multiStartThumbThread() {
+        if (multiThumbAlive) return
+        multiThumbAlive = true
+        multiThumbThread = Thread {
+            try {
+                while (true) {
+                    if (multiWorkerAlive) {
+                        Thread.sleep(500)
+                        continue
+                    }
+                    val item = synchronized(multiItems) {
+                        multiItems.firstOrNull { !it.removed && it.thumb == null }
+                    } ?: break
+                    try {
+                        val atMs = if (item.durationMs > 0) item.durationMs / 4 else 1000L
+                        val jpg = File(cacheDir, "multi_thumb_${System.currentTimeMillis()}.jpg")
+                        val latch = CountDownLatch(1)
+                        // tryLock: if an encode holds the lock, skip
+                        // this thumbnail for now (it is retried later).
+                        if (!multiEngineLock.tryLock(2, TimeUnit.SECONDS)) continue
+                        try {
+                            VideoToolsEngine.extractFrame(item.file.absolutePath, jpg.absolutePath, atMs) { _, _ -> latch.countDown() }
+                            latch.await(20, TimeUnit.SECONDS)
+                        } finally {
+                            multiEngineLock.unlock()
+                        }
+                        val bmp = multiDecodeThumb(jpg)
+                        try { jpg.delete() } catch (_: Throwable) { }
+                        if (bmp != null) {
+                            item.thumb = bmp
+                            runOnUiThread {
+                                val rv = item.rowViews
+                                if (rv != null) {
+                                    rv.thumbView.setImageBitmap(bmp)
+                                    rv.thumbView.visibility = View.VISIBLE
+                                    rv.playBadge.visibility = View.GONE
+                                }
+                            }
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
+            } catch (_: Throwable) {
+            } finally {
+                multiThumbAlive = false
+            }
+        }.apply { start() }
+    }
+
+    /** Decode a thumbnail jpg downsampled to ~170px wide, so 20
+     *  thumbnails never hold 20 full-size bitmaps in memory. */
+    private fun multiDecodeThumb(jpg: File): Bitmap? {
+        return try {
+            if (!jpg.exists() || jpg.length() <= 0) return null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(jpg.absolutePath, bounds)
+            val w = bounds.outWidth
+            val h = bounds.outHeight
+            if (w <= 0 || h <= 0) return null
+            var sample = 1
+            while (w / sample > 170 || h / sample > 128) sample *= 2
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeFile(jpg.absolutePath, opts)
+        } catch (_: Throwable) { null }
+    }
+
+    // ---- Shared row pieces ----
+
+    /** A row card: white, light border, 12dp radius, 10dp padding. */
+    private fun multiRowCard(): Pair<LinearLayout, GradientDrawable> {
+        val bg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(12).toFloat()
+            setColor(Color.WHITE)
+            setStroke(dp(1), Color.parseColor("#E0E0E0"))
+        }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = bg
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        return row to bg
+    }
+
+    /** Thumbnail box (64x48dp) with a play badge. Tap = Play
+     *  (full-screen player). The bitmap fills it when ready. */
+    private fun multiThumbBox(item: MultiItem, onPlay: () -> Unit): Triple<FrameLayout, ImageView, TextView> {
+        val box = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#37474F"))
+            layoutParams = LinearLayout.LayoutParams(dp(64), dp(48))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onPlay() }
+        }
+        // Rounded corners on the thumb box.
+        box.clipToOutline = true
+        box.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                outline.setRoundRect(0, 0, view.width, view.height, dp(8).toFloat())
+            }
+        }
+        val img = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            visibility = View.INVISIBLE
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+        val badge = TextView(this).apply {
+            text = "▶"
+            textSize = 18f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+        box.addView(img)
+        box.addView(badge)
+        if (item.thumb != null) {
+            img.setImageBitmap(item.thumb)
+            img.visibility = View.VISIBLE
+            badge.visibility = View.GONE
+        }
+        return Triple(box, img, badge)
+    }
+
+    private fun multiMetaLine(item: MultiItem): String {
+        val res = if (item.width > 0 && item.height > 0) "${item.width}×${item.height}" else ""
+        val parts = listOf(
+            FileUtils.formatSize(item.size),
+            if (item.durationMs > 0) formatClock(item.durationMs) else "",
+            res
+        ).filter { it.isNotEmpty() }
+        return parts.joinToString(" • ")
+    }
+
+    /** Small text button (X, drag handle, menu). */
+    private fun multiIconButton(text: String, onClick: () -> Unit): TextView {
+        return TextView(this).apply {
+            this.text = text
+            textSize = 18f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setTextColor(getColor(R.color.hakunaa_text_secondary))
+            setPadding(dp(6), dp(4), dp(6), dp(4))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+        }
+    }
+
+    // ---- List screen ----
+
+    private fun showMultiListScreen() {
+        val content = newFixedToolOverlay("Multi Compress")
+        multiRoot = null
+        val countText = TextView(this).apply {
+            text = multiCountText()
+            textSize = 14f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(getColor(R.color.hakunaa_text_secondary))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4) }
+        }
+        content.addView(countText)
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+            ).apply { topMargin = dp(4) }
+        }
+        val listBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        scroll.addView(listBox)
+        content.addView(scroll)
+        // Add-more row (dashed border, + icon).
+        val addMore = TextView(this).apply {
+            text = "+  Add more videos"
+            textSize = 15f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setTextColor(pinkDark)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(12).toFloat()
+                setColor(Color.WHITE)
+                setStroke(dp(1), Color.parseColor("#F8BBD0"), dp(6).toFloat(), dp(4).toFloat())
+            }
+            setPadding(dp(12), dp(14), dp(12), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                if (multiItems.count { !it.removed } >= multiMaxBatch) {
+                    toast("Batch is full — max $multiMaxBatch videos")
+                } else {
+                    pickMultiThen { showMultiListScreen() }
+                }
+            }
+        }
+        content.addView(addMore)
+        // Bottom bar — FIXED (user 2026-12-01 14:03 IST): the list
+        // scrolls, the buttons never move, always visible.
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+        bar.addView(popupPillButton("Back", false) {
+            dismissToolOverlay()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f).apply { marginEnd = dp(6) }
+        })
+        bar.addView(popupPillButton("Next", true) {
+            if (multiItems.none { !it.removed }) {
+                toast("Pick at least one video first")
+            } else {
+                showMultiOptionsScreen()
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f).apply { marginStart = dp(6) }
+        })
+        content.addView(bar)
+        multiListBox = listBox
+        multiCountView = countText
+        multiRebuildList()
+    }
+
+    private var multiListBox: LinearLayout? = null
+    private var multiCountView: TextView? = null
+
+    private fun multiRebuildList() {
+        val box = multiListBox ?: return
+        box.removeAllViews()
+        multiCountView?.text = multiCountText()
+        val items = multiSnapshot().filter { !it.removed }
+        for (item in items) {
+            item.rowViews = null
+            box.addView(multiListRow(item))
+        }
+        if (items.isEmpty()) {
+            box.addView(TextView(this).apply {
+                text = "No videos yet — tap “Add more videos” to pick some."
+                textSize = 14f
+                setTextColor(getColor(R.color.hakunaa_text_secondary))
+                gravity = Gravity.CENTER
+                setPadding(dp(12), dp(24), dp(12), dp(24))
+            })
+        }
+    }
+
+    /** One List-screen row: thumbnail (tap = Play) + name / meta /
+     *  quality chip + drag handle (long-press to reorder) + X. */
+    private fun multiListRow(item: MultiItem): LinearLayout {
+        val (row, cardBg) = multiRowCard()
+        val (thumbBox, thumbImg, playBadge) = multiThumbBox(item) {
+            try { showFullScreenPlayer(item.sourceUri) } catch (_: Throwable) { }
+        }
+        row.addView(thumbBox)
+        val middle = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(10)
+                marginEnd = dp(8)
+            }
+        }
+        val nameText = TextView(this).apply {
+            text = item.name
+            textSize = 15f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(getColor(R.color.hakunaa_text))
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        val metaText = TextView(this).apply {
+            text = multiMetaLine(item)
+            textSize = 13f
+            setTextColor(getColor(R.color.hakunaa_text_secondary))
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        val qualityChip = TextView(this).apply {
+            text = multiEffectiveQuality(item)
+            textSize = 12f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(pinkDark)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(10).toFloat()
+                setColor(pinkCard)
+                setStroke(dp(1), pinkBorder)
+            }
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4) }
+        }
+        middle.addView(nameText)
+        middle.addView(metaText)
+        middle.addView(qualityChip)
+        row.addView(middle)
+        // Right column: drag handle (top) + remove X (bottom).
+        val right = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val handle = TextView(this).apply {
+            text = "⋮⋮"
+            textSize = 18f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setTextColor(getColor(R.color.hakunaa_text_secondary))
+            setPadding(dp(6), dp(2), dp(6), dp(2))
+            isClickable = true
+            isFocusable = true
+        }
+        handle.setOnLongClickListener {
+            val from = multiItems.indexOf(item)
+            if (from < 0) return@setOnLongClickListener false
+            val data = ClipData.newPlainText("multi_index", from.toString())
+            val shadow = View.DragShadowBuilder(row)
+            row.startDragAndDrop(data, shadow, row, 0)
+            true
+        }
+        val remove = multiIconButton("✕") {
+            item.removed = true
+            synchronized(multiItems) { multiItems.remove(item) }
+            multiRebuildList()
+        }
+        right.addView(handle)
+        right.addView(remove)
+        row.addView(right)
+        // Drag-and-drop reorder: dropping a row onto another row
+        // moves the dragged video to that position.
+        row.setOnDragListener { _, event ->
+            when (event.action) {
+                DragEvent.ACTION_DRAG_STARTED -> {
+                    if (event.localState === row) row.alpha = 0.5f
+                    true
+                }
+                DragEvent.ACTION_DRAG_ENTERED -> {
+                    cardBg.setColor(pinkCard)
+                    true
+                }
+                DragEvent.ACTION_DRAG_EXITED -> {
+                    cardBg.setColor(Color.WHITE)
+                    true
+                }
+                DragEvent.ACTION_DROP -> {
+                    cardBg.setColor(Color.WHITE)
+                    val from = event.clipData?.getItemAt(0)?.text?.toString()?.toIntOrNull()
+                    val to = multiItems.indexOf(item)
+                    if (from != null && from in multiItems.indices && to in multiItems.indices && from != to) {
+                        val moved = multiItems.removeAt(from)
+                        multiItems.add(to, moved)
+                        multiRebuildList()
+                    }
+                    true
+                }
+                DragEvent.ACTION_DRAG_ENDED -> {
+                    row.alpha = 1f
+                    cardBg.setColor(Color.WHITE)
+                    true
+                }
+                else -> false
+            }
+        }
+        item.rowViews = MultiRowViews(
+            row, thumbImg, playBadge, nameText, metaText, qualityChip,
+            FrameLayout(this), View(this), TextView(this),
+            GradientDrawable(), GradientDrawable(), remove
+        )
+        return row
+    }
+
+    // ---- Options screen ----
+
+    private val multiQualities = listOf("High", "Balanced", "Low", "Lowest", "Smart")
+    private val multiResolutions = listOf("Original", "1080p", "720p", "480p")
+    private val multiCodecs = listOf("H.264", "H.265")
+
+    private fun showMultiOptionsScreen() {
+        val content = newFixedToolOverlay("Options")
+        multiRoot = null
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        scroll.addView(box)
+        content.addView(scroll)
+        box.addView(sectionLabel("Quality — applies to all videos"))
+        box.addView(chipRows(multiQualities, multiQualities.indexOf(multiQuality)) { idx ->
+            multiQuality = multiQualities[idx]
+        })
+        box.addView(sectionLabel("Resolution — applies to all videos"))
+        box.addView(chipRow(multiResolutions, multiResolutions.indexOf(multiResLabel(multiRes))) { idx ->
+            multiRes = when (multiResolutions[idx]) {
+                "1080p" -> VideoCompressor.Resolution.P1080
+                "720p" -> VideoCompressor.Resolution.P720
+                "480p" -> VideoCompressor.Resolution.P480
+                else -> VideoCompressor.Resolution.ORIGINAL
+            }
+        })
+        box.addView(sectionLabel("Codec — applies to all videos"))
+        box.addView(chipRow(multiCodecs, if (multiCodec == VideoCompressor.Codec.H265) 1 else 0) { idx ->
+            multiCodec = if (idx == 1) VideoCompressor.Codec.H265 else VideoCompressor.Codec.H264
+        })
+        box.addView(TextView(this).apply {
+            text = "These settings apply to all videos. To give one video its own settings, use Per Video below."
+            textSize = 13f
+            setTextColor(getColor(R.color.hakunaa_text_secondary))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(16) }
+        })
+        // Per Video row — opens the per-video list (preview rows
+        // with a Menu Button per video).
+        val perVideoRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(12).toFloat()
+                setColor(Color.WHITE)
+                setStroke(dp(1), pinkBorder)
+            }
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(16) }
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { showMultiPerVideoScreen() }
+        }
+        perVideoRow.addView(TextView(this).apply {
+            text = "Per Video — set each video's own options"
+            textSize = 15f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(getColor(R.color.hakunaa_text))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        perVideoRow.addView(TextView(this).apply {
+            text = "›"
+            textSize = 22f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(pinkDark)
+        })
+        box.addView(perVideoRow)
+        // Bottom bar — FIXED: Back + Apply To All.
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+        bar.addView(popupPillButton("Back", false) {
+            showMultiListScreen()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f).apply { marginEnd = dp(6) }
+        })
+        bar.addView(popupPillButton("Apply To All", true) {
+            showMultiCompressScreen()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(52), 2f).apply { marginStart = dp(6) }
+        })
+        content.addView(bar)
+    }
+
+    // ---- Per Video screen (list with preview + Menu Button) ----
+
+    private fun showMultiPerVideoScreen() {
+        val content = newFixedToolOverlay("Per Video")
+        multiRoot = null
+        content.addView(TextView(this).apply {
+            text = "Tap the menu button on a video to set its own Quality, Resolution and Codec. Videos with no override use the global settings."
+            textSize = 13f
+            setTextColor(getColor(R.color.hakunaa_text_secondary))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4) }
+        })
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+            ).apply { topMargin = dp(8) }
+        }
+        val listBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        scroll.addView(listBox)
+        content.addView(scroll)
+        for (item in multiSnapshot().filter { !it.removed }) {
+            item.rowViews = null
+            listBox.addView(multiPerVideoRow(item))
+        }
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+        bar.addView(popupPillButton("Back", false) {
+            showMultiOptionsScreen()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f).apply { marginEnd = dp(6) }
+        })
+        bar.addView(popupPillButton("Compress All", true) {
+            showMultiCompressScreen()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(52), 2f).apply { marginStart = dp(6) }
+        })
+        content.addView(bar)
+    }
+
+    /** One Per Video row: thumbnail (tap = Play) + name / meta /
+     *  effective settings + Menu Button (⋮) -> per-video popup. */
+    private fun multiPerVideoRow(item: MultiItem): LinearLayout {
+        val (row, _) = multiRowCard()
+        val (thumbBox, thumbImg, playBadge) = multiThumbBox(item) {
+            try { showFullScreenPlayer(item.sourceUri) } catch (_: Throwable) { }
+        }
+        row.addView(thumbBox)
+        val middle = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(10)
+                marginEnd = dp(8)
+            }
+        }
+        val nameText = TextView(this).apply {
+            text = item.name
+            textSize = 15f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(getColor(R.color.hakunaa_text))
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        val metaText = TextView(this).apply {
+            text = multiMetaLine(item)
+            textSize = 13f
+            setTextColor(getColor(R.color.hakunaa_text_secondary))
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        val settingsText = TextView(this).apply {
+            text = multiSettingsSummary(item)
+            textSize = 13f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(pinkDark)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        middle.addView(nameText)
+        middle.addView(metaText)
+        middle.addView(settingsText)
+        row.addView(middle)
+        val menuBtn = multiIconButton("⋮") {
+            showMultiPerVideoPopup(item) { showMultiPerVideoScreen() }
+        }.apply { textSize = 22f }
+        row.addView(menuBtn)
+        item.rowViews = MultiRowViews(
+            row, thumbImg, playBadge, nameText, metaText, settingsText,
+            FrameLayout(this), View(this), TextView(this),
+            GradientDrawable(), GradientDrawable(), menuBtn
+        )
+        return row
+    }
+
+    /** Per-video settings popup: Quality + Resolution + Codec for
+     *  THAT video only. Each group starts with "Global" (clear
+     *  the override, use the global setting). Resolution MUST
+     *  include "Original" — the best option, keep the video's own
+     *  resolution (user 2026-12-01 12:41 IST). */
+    private fun showMultiPerVideoPopup(item: MultiItem, onDone: () -> Unit) {
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.setCancelable(true)
+        val outer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), 0, dp(20), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(20).toFloat()
+                setColor(Color.WHITE)
+            }
+            setPadding(dp(20), dp(20), dp(20), dp(16))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        card.addView(TextView(this).apply {
+            text = item.name
+            textSize = 17f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(getColor(R.color.hakunaa_text))
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        // Working copies — applied only on Done.
+        var selQuality: String? = item.quality
+        var selRes: VideoCompressor.Resolution? = item.resolution
+        var selCodec: VideoCompressor.Codec? = item.codec
+        val qualityOpts = listOf("Global") + multiQualities
+        val resOpts = listOf("Global") + multiResolutions
+        val codecOpts = listOf("Global") + multiCodecs
+        card.addView(sectionLabel("Quality"))
+        card.addView(chipRows(qualityOpts, if (selQuality == null) 0 else qualityOpts.indexOf(selQuality)) { idx ->
+            selQuality = if (idx == 0) null else qualityOpts[idx]
+        })
+        card.addView(sectionLabel("Resolution"))
+        card.addView(chipRows(resOpts, if (selRes == null) 0 else resOpts.indexOf(multiResLabel(selRes))) { idx ->
+            selRes = when (resOpts[idx]) {
+                "1080p" -> VideoCompressor.Resolution.P1080
+                "720p" -> VideoCompressor.Resolution.P720
+                "480p" -> VideoCompressor.Resolution.P480
+                "Original" -> VideoCompressor.Resolution.ORIGINAL
+                else -> null
+            }
+        })
+        card.addView(sectionLabel("Codec"))
+        card.addView(chipRows(codecOpts, if (selCodec == null) 0 else codecOpts.indexOf(selCodec.name)) { idx ->
+            selCodec = when (codecOpts[idx]) {
+                "H.264" -> VideoCompressor.Codec.H264
+                "H.265" -> VideoCompressor.Codec.H265
+                else -> null
+            }
+        })
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(20) }
+        }
+        btnRow.addView(popupPillButton("Cancel", false) {
+            dialog.dismiss()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f).apply { marginEnd = dp(6) }
+        })
+        btnRow.addView(popupPillButton("Done", true) {
+            item.quality = selQuality
+            item.resolution = selRes
+            item.codec = selCodec
+            dialog.dismiss()
+            onDone()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f).apply { marginStart = dp(6) }
+        })
+        card.addView(btnRow)
+        outer.addView(card)
+        dialog.setContentView(outer)
+        dialog.window?.setLayout(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        dialog.show()
+    }
+
+
+    // ---- Compress + Results (ONE live list, v0.1.217) ----
+    // NOT a normal Result screen: one live list that is BOTH the
+    // compressing screen AND the results screen. Each row's SIDE
+    // BUTTON is the status — progress FILLS inside the button
+    // (light pink, 0% -> 100%), then it becomes "Save".
+
+    private var multiCompressListBox: LinearLayout? = null
+    private var multiOverallBar: com.google.android.material.progressindicator.LinearProgressIndicator? = null
+    private var multiOverallText: TextView? = null
+    private var multiSummaryText: TextView? = null
+    private var multiPauseBtn: TextView? = null
+    private var multiCancelBtn: TextView? = null
+    private var multiSaveAllBtn: TextView? = null
+    private var multiLastServiceMs = 0L
+
+    private fun showMultiCompressScreen() {
+        val content = newFixedToolOverlay("Multi Compress")
+        multiRoot = toolOverlay
+        multiPaused = false
+        multiCancelled = false
+        // Overall progress bar (thin, pink).
+        val bar = com.google.android.material.progressindicator.LinearProgressIndicator(this).apply {
+            max = 100
+            progress = 0
+            setIndicatorColor(pinkDark)
+            trackThickness = dp(6)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        content.addView(bar)
+        multiOverallBar = bar
+        val overallText = TextView(this).apply {
+            text = "0 of ${multiItems.count { !it.removed }} done • 0%"
+            textSize = 14f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(getColor(R.color.hakunaa_text))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        content.addView(overallText)
+        multiOverallText = overallText
+        // Live summary card.
+        val summary = TextView(this).apply {
+            text = ""
+            textSize = 14f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(pinkDark)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(12).toFloat()
+                setColor(pinkCard)
+                setStroke(dp(1), pinkBorder)
+            }
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        content.addView(summary)
+        multiSummaryText = summary
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+            ).apply { topMargin = dp(4) }
+        }
+        val listBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        scroll.addView(listBox)
+        content.addView(scroll)
+        multiCompressListBox = listBox
+        for (item in multiSnapshot().filter { !it.removed }) {
+            item.rowViews = null
+            listBox.addView(multiCompressRow(item))
+        }
+        // Bottom bar — FIXED: Pause/Resume/Start + Cancel + Save All.
+        val bottomBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+        val pauseBtn = popupPillButton("Pause", false) { multiTogglePause() }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f).apply { marginEnd = dp(4) }
+        }
+        val cancelBtn = popupPillButton("Cancel", false) { multiCancelAll() }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f).apply {
+                marginStart = dp(4)
+                marginEnd = dp(4)
+            }
+        }
+        val saveAllBtn = popupPillButton("Save All", true) { multiSaveAll() }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(52), 2f).apply { marginStart = dp(4) }
+        }
+        bottomBar.addView(pauseBtn)
+        bottomBar.addView(cancelBtn)
+        bottomBar.addView(saveAllBtn)
+        content.addView(bottomBar)
+        multiPauseBtn = pauseBtn
+        multiCancelBtn = cancelBtn
+        multiSaveAllBtn = saveAllBtn
+        multiUpdateOverall()
+        multiRefreshBottomBar()
+        // Start the queue (unless it is already running — e.g. the
+        // user came back from the Per Video screen mid-queue).
+        if (!multiWorkerAlive && multiSnapshot().any { !it.removed && it.status == MultiStatus.WAITING }) {
+            startMultiWorker()
+        }
+    }
+
+    /** One Compress-screen row: thumbnail (tap = Play result or
+     *  original) + name / meta / status + side button (progress
+     *  fill / Save / Retry) + X for waiting items. */
+    private fun multiCompressRow(item: MultiItem): LinearLayout {
+        val (row, _) = multiRowCard()
+        val (thumbBox, thumbImg, playBadge) = multiThumbBox(item) {
+            try {
+                val uri = if (item.status == MultiStatus.DONE && item.outFile != null) {
+                    Uri.fromFile(item.outFile)
+                } else {
+                    item.sourceUri
+                }
+                showFullScreenPlayer(uri)
+            } catch (_: Throwable) { }
+        }
+        row.addView(thumbBox)
+        val middle = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(10)
+                marginEnd = dp(8)
+            }
+        }
+        val nameText = TextView(this).apply {
+            text = item.name
+            textSize = 15f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(getColor(R.color.hakunaa_text))
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        val metaText = TextView(this).apply {
+            text = multiMetaLine(item)
+            textSize = 13f
+            setTextColor(getColor(R.color.hakunaa_text_secondary))
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        val statusText = TextView(this).apply {
+            text = "Waiting…"
+            textSize = 13f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(getColor(R.color.hakunaa_text_secondary))
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        middle.addView(nameText)
+        middle.addView(metaText)
+        middle.addView(statusText)
+        row.addView(middle)
+        // Right column: X (waiting items only) above the button.
+        val right = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
+            layoutParams = LinearLayout.LayoutParams(
+                dp(96),
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val removeBtn = TextView(this).apply {
+            text = "✕"
+            textSize = 16f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            gravity = Gravity.END
+            setTextColor(getColor(R.color.hakunaa_text_secondary))
+            setPadding(dp(4), dp(0), dp(4), dp(2))
+            isClickable = true
+            isFocusable = true
+            visibility = if (item.status == MultiStatus.WAITING) View.VISIBLE else View.GONE
+            setOnClickListener {
+                if (item.status == MultiStatus.WAITING) {
+                    item.removed = true
+                    synchronized(multiItems) { multiItems.remove(item) }
+                    multiCompressListBox?.removeView(row)
+                    multiUpdateOverall()
+                }
+            }
+        }
+        right.addView(removeBtn)
+        // Side button: FrameLayout (96x44) with a fill View + label.
+        // The fill is a light-pink view whose width grows 0 -> 100%.
+        val fillBg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadii = floatArrayOf(
+                dp(10).toFloat(), dp(10).toFloat(),
+                0f, 0f, 0f, 0f,
+                dp(10).toFloat(), dp(10).toFloat()
+            )
+            setColor(Color.parseColor("#F8BBD0"))
+        }
+        val buttonBg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(10).toFloat()
+            setColor(Color.parseColor("#F5F5F5"))
+            setStroke(dp(1), Color.parseColor("#E0E0E0"))
+        }
+        val sideButton = FrameLayout(this).apply {
+            background = buttonBg
+            layoutParams = LinearLayout.LayoutParams(dp(96), dp(44)).apply { topMargin = dp(2) }
+            isClickable = true
+            isFocusable = true
+        }
+        val fillView = View(this).apply {
+            background = fillBg
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(0, FrameLayout.LayoutParams.MATCH_PARENT)
+        }
+        val buttonLabel = TextView(this).apply {
+            text = "0%"
+            textSize = 14f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setTextColor(getColor(R.color.hakunaa_text))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+        sideButton.addView(fillView)
+        sideButton.addView(buttonLabel)
+        right.addView(sideButton)
+        row.addView(right)
+        item.rowViews = MultiRowViews(
+            row, thumbImg, playBadge, nameText, metaText, statusText,
+            sideButton, fillView, buttonLabel, fillBg, buttonBg, removeBtn
+        )
+        multiStyleButton(item)
+        multiRefreshRowText(item)
+        return row
+    }
+
+    /** Set the side button's look + tap action from the item's
+     *  state. WAITING: "0%". COMPRESSING: fill + "%". DONE:
+     *  solid pink "Save" (or green "Saved ✓"). FAILED: red
+     *  "Retry". CANCELLED: grey "Cancelled". */
+    private fun multiStyleButton(item: MultiItem) {
+        val rv = item.rowViews ?: return
+        val label = rv.buttonLabel
+        val fill = rv.buttonFill
+        val bg = rv.buttonBg
+        val btn = rv.sideButton
+        when (item.status) {
+            MultiStatus.WAITING -> {
+                bg.setColor(Color.parseColor("#F5F5F5"))
+                bg.setStroke(dp(1), Color.parseColor("#E0E0E0"))
+                fill.visibility = View.GONE
+                label.text = "0%"
+                label.setTextColor(getColor(R.color.hakunaa_text))
+                btn.setOnClickListener(null)
+                btn.isClickable = false
+            }
+            MultiStatus.COMPRESSING -> {
+                bg.setColor(Color.parseColor("#F5F5F5"))
+                bg.setStroke(dp(1), Color.parseColor("#E0E0E0"))
+                fill.visibility = View.VISIBLE
+                label.text = "${item.progress}%"
+                label.setTextColor(getColor(R.color.hakunaa_text))
+                btn.setOnClickListener(null)
+                btn.isClickable = false
+            }
+            MultiStatus.DONE -> {
+                if (item.saved) {
+                    bg.setColor(Color.parseColor("#E8F5E9"))
+                    bg.setStroke(dp(1), Color.parseColor("#66BB6A"))
+                    fill.visibility = View.GONE
+                    label.text = "Saved ✓"
+                    label.setTextColor(Color.parseColor("#2E7D32"))
+                    btn.setOnClickListener(null)
+                    btn.isClickable = false
+                } else {
+                    bg.setColor(pinkDark)
+                    bg.setStroke(0, pinkDark)
+                    fill.visibility = View.GONE
+                    label.text = "Save"
+                    label.setTextColor(Color.WHITE)
+                    btn.isClickable = true
+                    btn.setOnClickListener { multiSaveItem(item) }
+                }
+            }
+            MultiStatus.FAILED -> {
+                bg.setColor(Color.WHITE)
+                bg.setStroke(dp(1), Color.parseColor("#D32F2F"))
+                fill.visibility = View.GONE
+                label.text = "Retry"
+                label.setTextColor(Color.parseColor("#D32F2F"))
+                btn.isClickable = true
+                btn.setOnClickListener { multiRetryItem(item) }
+            }
+            MultiStatus.CANCELLED -> {
+                bg.setColor(Color.parseColor("#F5F5F5"))
+                bg.setStroke(dp(1), Color.parseColor("#E0E0E0"))
+                fill.visibility = View.GONE
+                label.text = "Cancelled"
+                label.setTextColor(getColor(R.color.hakunaa_text_secondary))
+                btn.setOnClickListener(null)
+                btn.isClickable = false
+            }
+        }
+    }
+
+    /** Move the fill inside the button to [frac] (0.0-1.0) and set
+     *  the % label. Only touches this row's tiny fill view — the
+     *  list is never rebuilt on progress ticks. */
+    private fun multiSetButtonProgress(item: MultiItem, frac: Float) {
+        val rv = item.rowViews ?: return
+        if (item.status != MultiStatus.COMPRESSING) return
+        val w = (dp(96) * frac.coerceIn(0f, 1f)).toInt()
+        val lp = rv.buttonFill.layoutParams as FrameLayout.LayoutParams
+        if (lp.width != w) {
+            lp.width = w
+            rv.buttonFill.layoutParams = lp
+        }
+        rv.buttonLabel.text = "${item.progress}%"
+    }
+
+    /** Refresh a row's name / meta / status text from the item. */
+    private fun multiRefreshRowText(item: MultiItem) {
+        val rv = item.rowViews ?: return
+        if (item.status == MultiStatus.DONE && item.outFile != null && item.outSize >= 0) {
+            val before = FileUtils.formatSize(item.size)
+            val after = FileUtils.formatSize(item.outSize)
+            rv.metaText.text = "$before → $after"
+            if (item.alreadyOptimized) {
+                rv.statusText.text = "Already optimized"
+                rv.statusText.setTextColor(Color.parseColor("#2E7D32"))
+            } else {
+                val pct = if (item.size > 0) ((1.0 - item.outSize.toDouble() / item.size.toDouble()) * 100.0).toInt() else 0
+                rv.statusText.text = "Done • $after • $pct% smaller"
+                rv.statusText.setTextColor(Color.parseColor("#2E7D32"))
+            }
+        } else {
+            rv.metaText.text = multiMetaLine(item)
+            when (item.status) {
+                MultiStatus.WAITING -> {
+                    rv.statusText.text = "Waiting…"
+                    rv.statusText.setTextColor(getColor(R.color.hakunaa_text_secondary))
+                }
+                MultiStatus.COMPRESSING -> {
+                    val eta = if (item.etaSec > 0) " • ${multiFormatEta(item.etaSec)}" else ""
+                    val smart = if (multiEffectiveQuality(item) == "Smart") "Smart… " else ""
+                    rv.statusText.text = "${smart}Compressing…$eta"
+                    rv.statusText.setTextColor(pinkDark)
+                }
+                MultiStatus.FAILED -> {
+                    rv.statusText.text = "Failed: ${item.failReason}"
+                    rv.statusText.setTextColor(Color.parseColor("#D32F2F"))
+                }
+                MultiStatus.CANCELLED -> {
+                    rv.statusText.text = "Cancelled"
+                    rv.statusText.setTextColor(getColor(R.color.hakunaa_text_secondary))
+                }
+                else -> {}
+            }
+        }
+        // X is only for waiting items.
+        rv.removeBtn.visibility = if (item.status == MultiStatus.WAITING) View.VISIBLE else View.GONE
+    }
+
+    /** Full row refresh (status transitions): style + text. */
+    private fun multiUpdateRow(item: MultiItem) {
+        multiStyleButton(item)
+        multiRefreshRowText(item)
+    }
+
+    /** Progress tick: fill + % + status (with ETA). Cheap — only
+     *  this row's views. */
+    private fun multiUpdateRowProgress(item: MultiItem) {
+        multiSetButtonProgress(item, item.progress / 100f)
+        multiRefreshRowText(item)
+    }
+
+    /** Overall bar + text + summary + notification. Called on
+     *  every progress tick and on transitions. */
+    private fun multiUpdateOverall() {
+        val items = multiSnapshot().filter { !it.removed }
+        if (items.isEmpty()) return
+        val total = items.size
+        val processed = items.count { it.status == MultiStatus.DONE || it.status == MultiStatus.FAILED || it.status == MultiStatus.CANCELLED }
+        val current = items.firstOrNull { it.status == MultiStatus.COMPRESSING }
+        val frac = ((processed.toDouble() + (current?.progress?.toDouble() ?: 0.0) / 100.0) / total.toDouble()).coerceIn(0.0, 1.0)
+        val pct = (frac * 100).toInt()
+        multiOverallBar?.progress = pct
+        // Overall ETA from overall progress + elapsed time.
+        val elapsedSec = (System.currentTimeMillis() - multiQueueStartMs) / 1000.0
+        val etaText = if (multiWorkerAlive && frac > 0.02 && elapsedSec > 2) {
+            " • ${multiFormatEta((elapsedSec * (1.0 - frac) / frac).toLong())}"
+        } else ""
+        multiOverallText?.text = "$processed of $total done • $pct%$etaText"
+        // Live summary: total in -> done out, saved % on done videos.
+        val totalIn = items.sumOf { if (it.size > 0) it.size else 0L }
+        val doneItems = items.filter { it.status == MultiStatus.DONE }
+        val doneIn = doneItems.sumOf { if (it.size > 0) it.size else 0L }
+        val doneOut = doneItems.sumOf { if (it.outSize >= 0) it.outSize else 0L }
+        multiSummaryText?.text = if (doneItems.isEmpty()) {
+            "$total videos • ${FileUtils.formatSize(totalIn)} • Waiting for the first result…"
+        } else {
+            val savedPct = if (doneIn > 0) ((1.0 - doneOut.toDouble() / doneIn.toDouble()) * 100.0).toInt() else 0
+            "$total videos • ${FileUtils.formatSize(totalIn)} → ${FileUtils.formatSize(doneOut)} • Saved $savedPct%"
+        }
+        // Save All is enabled only when a done, unsaved video exists.
+        val canSave = doneItems.any { !it.saved }
+        multiSaveAllBtn?.let { btn ->
+            btn.isEnabled = canSave
+            btn.alpha = if (canSave) 1f else 0.5f
+        }
+        // Notification (throttled to ~1/sec).
+        val now = System.currentTimeMillis()
+        if (multiWorkerAlive && now - multiLastServiceMs > 1000) {
+            multiLastServiceMs = now
+            MultiCompressService.update("$processed of $total done • $pct%$etaText", pct)
+        }
+    }
+
+    private fun multiRefreshBottomBar() {
+        val waiting = multiItems.any { !it.removed && it.status == MultiStatus.WAITING }
+        multiPauseBtn?.let { btn ->
+            when {
+                multiWorkerAlive && multiPaused -> {
+                    btn.text = "Resume"
+                    btn.isEnabled = true
+                    btn.alpha = 1f
+                }
+                multiWorkerAlive -> {
+                    btn.text = "Pause"
+                    btn.isEnabled = true
+                    btn.alpha = 1f
+                }
+                waiting -> {
+                    btn.text = "Start"
+                    btn.isEnabled = true
+                    btn.alpha = 1f
+                }
+                else -> {
+                    btn.text = "Pause"
+                    btn.isEnabled = false
+                    btn.alpha = 0.5f
+                }
+            }
+        }
+        multiCancelBtn?.let { btn ->
+            btn.isEnabled = multiWorkerAlive
+            btn.alpha = if (multiWorkerAlive) 1f else 0.5f
+        }
+    }
+
+    private fun multiFormatEta(sec: Long): String {
+        if (sec < 0) return ""
+        if (sec < 60) return "$sec sec left"
+        val m = sec / 60
+        val s = sec % 60
+        return if (s == 0L) "$m min left" else "$m min $s sec left"
+    }
+
+    // ---- Worker (sequential, one by one — NO parallel) ----
+
+    private fun startMultiWorker() {
+        if (multiWorkerAlive) return
+        if (!engineGuard()) return
+        if (multiSnapshot().none { !it.removed && it.status == MultiStatus.WAITING }) return
+        multiCancelled = false
+        multiPaused = false
+        multiWorkerAlive = true
+        multiQueueStartMs = System.currentTimeMillis()
+        multiLastServiceMs = 0L
+        MultiCompressService.start(this)
+        runOnUiThread { multiRefreshBottomBar() }
+        Thread {
+            try {
+                while (!multiCancelled) {
+                    if (isDestroyed || isFinishing) break
+                    // The overlay must still be the Multi Compress
+                    // screen — if the user left (X), stop. (Between
+                    // screens the overlay is rebuilt, but the worker
+                    // only runs on the Compress screen, which is
+                    // never rebuilt mid-queue.)
+                    if (toolOverlay !== multiRoot) break
+                    if (multiPaused) {
+                        Thread.sleep(300)
+                        continue
+                    }
+                    val next = synchronized(multiItems) {
+                        multiItems.firstOrNull { !it.removed && it.status == MultiStatus.WAITING }
+                    } ?: break
+                    multiProcessItem(next)
+                }
+            } catch (_: Throwable) {
+            } finally {
+                multiWorkerAlive = false
+                MultiCompressService.stop(this)
+                runOnUiThread {
+                    if (isDestroyed || isFinishing) return@runOnUiThread
+                    multiUpdateOverall()
+                    multiRefreshBottomBar()
+                    if (!multiCancelled && multiSnapshot().none { !it.removed && it.status == MultiStatus.WAITING }) {
+                        val done = multiSnapshot().count { !it.removed && it.status == MultiStatus.DONE }
+                        val failed = multiSnapshot().count { !it.removed && it.status == MultiStatus.FAILED }
+                        toast("Multi compress finished — $done done" + if (failed > 0) ", $failed failed" else "")
+                    }
+                }
+            }
+        }.start()
+    }
+
+    /** Wait for an encode's latch; if Cancel was tapped, cancel
+     *  the engine and give it up to 10s to report back. Returns
+     *  false when the wait was abandoned (cancelled / destroyed). */
+    private fun multiAwaitLatch(latch: CountDownLatch): Boolean {
+        var waitedAfterCancel = 0L
+        while (true) {
+            if (latch.await(1, TimeUnit.SECONDS)) return true
+            if (multiCancelled) {
+                try { VideoCompressor.cancel() } catch (_: Throwable) { }
+                try { VideoToolsEngine.cancel() } catch (_: Throwable) { }
+                waitedAfterCancel += 1000
+                if (waitedAfterCancel >= 10_000) return false
+            }
+            if (isDestroyed || isFinishing) return false
+        }
+    }
+
+    private fun multiProcessItem(item: MultiItem) {
+        item.status = MultiStatus.COMPRESSING
+        item.progress = 0
+        item.etaSec = -1
+        runOnUiThread { multiUpdateRow(item); multiUpdateOverall() }
+        val quality = multiEffectiveQuality(item)
+        val codec = multiEffectiveCodec(item)
+        val res = multiEffectiveRes(item)
+        val ext = if (codec == VideoCompressor.Codec.H265) "mkv" else "mp4"
+        val outFile = File(cacheDir, "hakunaa_multi_${System.currentTimeMillis()}_${System.nanoTime() % 100000}.$ext")
+        val videoStartMs = System.currentTimeMillis()
+        var doneOk = false
+        var doneNote = ""
+        var leaveCancelSent = false
+        val onProgress: (Int) -> Unit = { p ->
+            // The user left the Multi screen (X) while this video
+            // was encoding: stop the encode now instead of letting
+            // the whole video finish unseen. The item goes back to
+            // WAITING below and the worker stops.
+            if (!leaveCancelSent && toolOverlay !== multiRoot) {
+                leaveCancelSent = true
+                try { VideoCompressor.cancel() } catch (_: Throwable) { }
+            }
+            val pct = p.coerceIn(0, 100)
+            item.progress = pct
+            val elapsedSec = (System.currentTimeMillis() - videoStartMs) / 1000.0
+            item.etaSec = if (pct > 2 && elapsedSec > 1) {
+                (elapsedSec * (100.0 - pct) / pct).toLong()
+            } else -1L
+            runOnUiThread {
+                multiUpdateRowProgress(item)
+                multiUpdateOverall()
+            }
+        }
+        // Hold the engine lock for the whole encode so a thumbnail
+        // extraction never runs during a compress.
+        multiEngineLock.lock()
+        try {
+            if (quality == "Smart") {
+                multiSmartCompress(item, outFile, codec, res, onProgress) { ok, note ->
+                    doneOk = ok
+                    doneNote = note
+                }
+            } else {
+                val latch = CountDownLatch(1)
+                VideoCompressor.compressBest(
+                    item.file.absolutePath, outFile.absolutePath, item.size,
+                    multiCrfFor(quality), codec, res,
+                    onProgress = onProgress,
+                    onDone = { ok, note ->
+                        doneOk = ok
+                        doneNote = note
+                        latch.countDown()
+                    }
+                )
+                multiAwaitLatch(latch)
+            }
+        } catch (t: Throwable) {
+            doneOk = false
+            doneNote = t.message ?: "Video engine failed to start"
+        } finally {
+            try { multiEngineLock.unlock() } catch (_: Throwable) { }
+        }
+        if (multiCancelled || toolOverlay !== multiRoot) {
+            // Interrupted by Cancel All, or the user left the Multi
+            // screen (X): back to Waiting so the user can Start
+            // again; the partial output is dropped.
+            try { outFile.delete() } catch (_: Throwable) { }
+            item.status = MultiStatus.WAITING
+            item.progress = 0
+            item.etaSec = -1
+            runOnUiThread { multiUpdateRow(item); multiUpdateOverall() }
+            return
+        }
+        if (doneOk && outFile.exists() && outFile.length() > 0) {
+            item.outFile = outFile
+            item.outSize = outFile.length()
+            item.alreadyOptimized = false
+            item.status = MultiStatus.DONE
+            item.progress = 100
+        } else if (!doneOk && doneNote.contains("already as small as it gets")) {
+            // compressBest could not shrink it at all: keep the
+            // ORIGINAL (never bigger) and show "Already optimized".
+            item.outFile = item.file
+            item.outSize = item.size
+            item.alreadyOptimized = true
+            item.status = MultiStatus.DONE
+            item.progress = 100
+        } else {
+            item.status = MultiStatus.FAILED
+            item.failReason = doneNote.ifEmpty { "Compress failed" }.take(120)
+            item.progress = 0
+        }
+        runOnUiThread { multiUpdateRow(item); multiUpdateOverall() }
+    }
+
+    /** Smart for one video: try CRF 23 -> 28 -> 33 (max 3
+     *  encodes) at the video's resolution and keep the SMALLEST
+     *  file that is smaller than the input. Progress is blended
+     *  across attempts. Never hands back a bigger file. */
+    private fun multiSmartCompress(
+        item: MultiItem,
+        outFile: File,
+        codec: VideoCompressor.Codec,
+        res: VideoCompressor.Resolution,
+        onProgress: (Int) -> Unit,
+        onDone: (Boolean, String) -> Unit
+    ) {
+        val crfs = listOf(23, 28, 33)
+        val ext = if (codec == VideoCompressor.Codec.H265) "mkv" else "mp4"
+        var bestFile: File? = null
+        var bestSize = Long.MAX_VALUE
+        var lastError = ""
+        for ((aIdx, crf) in crfs.withIndex()) {
+            if (multiCancelled) {
+                bestFile?.delete()
+                onDone(false, "Cancelled")
+                return
+            }
+            val attemptFile = File(cacheDir, "hakunaa_multi_smart_${System.currentTimeMillis()}_$aIdx.$ext")
+            val latch = CountDownLatch(1)
+            var attemptOk = false
+            var attemptNote = ""
+            VideoCompressor.compressWithResolution(
+                item.file.absolutePath, attemptFile.absolutePath, crf, codec, res,
+                onProgress = { p ->
+                    onProgress(((aIdx * 100 + p.coerceIn(0, 100)) / crfs.size).coerceIn(0, 100))
+                },
+                onDone = { ok, note ->
+                    attemptOk = ok
+                    attemptNote = note
+                    latch.countDown()
+                }
+            )
+            val awaited = multiAwaitLatch(latch)
+            if (!awaited || multiCancelled) {
+                try { attemptFile.delete() } catch (_: Throwable) { }
+                bestFile?.delete()
+                onDone(false, "Cancelled")
+                return
+            }
+            if (attemptOk && attemptFile.exists()) {
+                val sz = attemptFile.length()
+                if (sz in 1 until item.size && sz < bestSize) {
+                    try { bestFile?.delete() } catch (_: Throwable) { }
+                    bestFile = attemptFile
+                    bestSize = sz
+                } else {
+                    try { attemptFile.delete() } catch (_: Throwable) { }
+                }
+            } else {
+                try { attemptFile.delete() } catch (_: Throwable) { }
+                lastError = attemptNote
+            }
+        }
+        if (bestFile != null) {
+            try {
+                bestFile.copyTo(outFile, overwrite = true)
+                bestFile.delete()
+            } catch (_: Throwable) { }
+            onDone(true, "")
+        } else if (lastError.isNotEmpty()) {
+            onDone(false, lastError)
+        } else {
+            onDone(false, "This video is already as small as it gets — even the strongest settings couldn't shrink it")
+        }
+    }
+
+    private fun multiTogglePause() {
+        if (!multiWorkerAlive) {
+            // Worker is stopped and videos are waiting: Start.
+            if (multiSnapshot().any { !it.removed && it.status == MultiStatus.WAITING }) {
+                startMultiWorker()
+            }
+            return
+        }
+        multiPaused = !multiPaused
+        multiRefreshBottomBar()
+        MultiCompressService.update(
+            if (multiPaused) "Paused — tap Resume to continue" else "Resuming…",
+            multiOverallBar?.progress ?: 0
+        )
+        toast(if (multiPaused) "Paused — the current video finishes, then the queue waits" else "Resuming…")
+    }
+
+    private fun multiCancelAll() {
+        if (!multiWorkerAlive) return
+        multiCancelled = true
+        multiPaused = false
+        try { VideoCompressor.cancel() } catch (_: Throwable) { }
+        try { VideoToolsEngine.cancel() } catch (_: Throwable) { }
+        toast("Cancelling…")
+    }
+
+    private fun multiRetryItem(item: MultiItem) {
+        if (item.status != MultiStatus.FAILED) return
+        item.status = MultiStatus.WAITING
+        item.progress = 0
+        item.etaSec = -1
+        item.failReason = ""
+        runOnUiThread { multiUpdateRow(item); multiUpdateOverall() }
+        // The running worker's loop picks up WAITING items on its
+        // own; if it already finished, start it again.
+        if (!multiWorkerAlive) startMultiWorker()
+    }
+
+    // ---- Save (never auto-save: only on Save / Save All) ----
+
+    private fun multiOutputName(item: MultiItem, ext: String): String {
+        val base = item.name.substringBeforeLast('.', item.name)
+            .replace(Regex("[^A-Za-z0-9._-]+"), "_")
+            .takeIf { it.isNotEmpty() } ?: "video"
+        return "${base}_compressed.$ext"
+    }
+
+    private fun multiSaveItem(item: MultiItem) {
+        val out = item.outFile ?: return
+        if (item.status != MultiStatus.DONE || item.saved) return
+        val ext = if (multiEffectiveCodec(item) == VideoCompressor.Codec.H265) "mkv" else "mp4"
+        val mime = if (ext == "mkv") "video/x-matroska" else "video/mp4"
+        val displayName = multiOutputName(item, ext)
+        Thread {
+            val saved = try {
+                MediaStoreSaver.save(this, out, MediaStoreSaver.Kind.VIDEO, displayName, mime)
+            } catch (_: Throwable) { null }
+            runOnUiThread {
+                if (saved != null) {
+                    item.saved = true
+                    multiUpdateRow(item)
+                    multiUpdateOverall()
+                    toast("Saved to Movies/Hakunaa")
+                } else {
+                    toast("Couldn't save — please try again")
+                }
+            }
+        }.start()
+    }
+
+    /** Save All: saves every DONE, unsaved video. DUPLICATE
+     *  DETECTION — videos already saved individually (their own
+     *  Save button) are SKIPPED, never saved twice. */
+    private fun multiSaveAll() {
+        val pending = multiSnapshot().filter { !it.removed && it.status == MultiStatus.DONE && !it.saved && it.outFile != null }
+        if (pending.isEmpty()) {
+            toast("Nothing to save yet")
+            return
+        }
+        val already = multiSnapshot().count { !it.removed && it.status == MultiStatus.DONE && it.saved }
+        Thread {
+            var savedCount = 0
+            for (item in pending) {
+                val out = item.outFile ?: continue
+                val ext = if (multiEffectiveCodec(item) == VideoCompressor.Codec.H265) "mkv" else "mp4"
+                val mime = if (ext == "mkv") "video/x-matroska" else "video/mp4"
+                val saved = try {
+                    MediaStoreSaver.save(this, out, MediaStoreSaver.Kind.VIDEO, multiOutputName(item, ext), mime)
+                } catch (_: Throwable) { null }
+                if (saved != null) {
+                    item.saved = true
+                    savedCount++
+                    runOnUiThread { multiUpdateRow(item) }
+                }
+            }
+            runOnUiThread {
+                multiUpdateOverall()
+                multiRefreshBottomBar()
+                val extra = if (already > 0) " ($already already saved — skipped)" else ""
+                toast("Saved $savedCount video${if (savedCount == 1) "" else "s"} to Movies/Hakunaa$extra")
+            }
+        }.start()
+    }
+
+
 }

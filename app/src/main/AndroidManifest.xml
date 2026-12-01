@@ -5,6 +5,8 @@
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <application
@@ -33,6 +35,13 @@
         <activity android:name=".image.ImageEditActivity" android:exported="false" />
         <activity android:name=".video.VideoCompressActivity" android:exported="false" />
         <activity android:name=".video.VideoToolsActivity" android:exported="false" />
+        <!-- Multi Compress background service (v0.1.217): keeps a
+             queue running when the app is in the background, with
+             a progress + ETA notification. Tap returns to Video Tools. -->
+        <service
+            android:name=".video.MultiCompressService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProcessing" />
         <activity android:name=".whatsapp.WhatsAppOptimizeActivity" android:exported="false" />
         <activity android:name=".scanner.ScannerActivity" android:exported="false"
             android:screenOrientation="portrait" />
