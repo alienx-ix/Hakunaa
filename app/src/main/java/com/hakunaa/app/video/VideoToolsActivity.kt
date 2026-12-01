@@ -190,7 +190,8 @@ class VideoToolsActivity : AppCompatActivity() {
         var codec: VideoCompressor.Codec? = null, // null = use global
         var status: MultiStatus = MultiStatus.WAITING,
         var progress: Int = 0,
-        var etaSec: Long = -1L,
+        var attemptIdx: Int = 0, // v0.1.222: ladder attempt index (0-based)
+        var overallFrac: Float = 0f, // v0.1.222: scaled 0-1 for the overall bar (monotonic)
         var outFile: File? = null,
         var outSize: Long = -1L,
         var alreadyOptimized: Boolean = false,
@@ -225,33 +226,30 @@ class VideoToolsActivity : AppCompatActivity() {
     private var multiCodec = VideoCompressor.Codec.H264 // global
     // v0.1.220 (user 2026-12-01 17:27 IST): "ila ta option screen
     // la preset speed um veikalam" — a SPEED option on the Options
-    // screen (global, like Quality/Resolution). "Fast" (veryfast) is
-    // the default: Multi was "very very worst" slow (59-sec video =
-    // 5 min on the "medium" preset). "Best Quality" = "" (no -preset
-    // flag = libx264 "medium", the old behaviour). Multi ONLY —
+    // screen (global, like Quality/Resolution). Multi was "very very
+    // worst" slow (59-sec video = 5 min on the "medium" preset).
+    // v0.1.222: redesigned to 4 options (Ultra Fast, Fast, Balance,
+    // Ultra Slow) — see multiPresetFfmpeg below. Multi ONLY —
     // Quick, Advanced, Convert and WhatsApp never pass a preset, so
     // they are untouched.
-    private var multiPreset = "Fast" // global SPEED default
-    /** FFmpeg preset string for the SPEED option. "" = no -preset
-     *  flag (libx264 default "medium", best compression). */
+    private var multiPreset = "Balance" // global SPEED default (user 2026-12-01 20:00 IST: "Default aa Balance la irukanum")
+    /** FFmpeg preset string for the SPEED option (never "" now —
+     *  every option passes a -preset flag). */
+    // v0.1.222 (user 2026-12-01 19:58 IST): SPEED redesigned to
+    // 4 options — Ultra Fast, Fast, Balance, Ultra Slow. Balance
+    // ("fast" preset) is the default: faster than the old
+    // "medium", still good quality. Ultra Slow ("veryslow") is
+    // the new slowest/best-compression option.
     private fun multiPresetFfmpeg(): String = when (multiPreset) {
-        "Fastest" -> "ultrafast"
-        "Best Quality" -> ""
-        else -> "veryfast" // "Fast"
+        "Ultra Fast" -> "ultrafast"
+        "Fast" -> "veryfast"
+        "Balance" -> "fast"
+        "Ultra Slow" -> "veryslow"
+        else -> "fast" // "Balance" (default)
     }
     private var multiWorkerAlive = false
     private var multiCancelled = false
     private var multiRoot: View? = null // overlay root of the Compress screen
-    // v0.1.221: best ETA — the current encode's speed, for the
-    // overall ETA. multiCurrentSpeed = video-sec encoded per
-    // wall-sec (measured from the current video's raw progress);
-    // multiCurrentRawPct = the current video's CURRENT-attempt
-    // raw % (0–100). Set in multiProcessItem's onProgress, read
-    // in multiUpdateOverall. (Replaces the v0.1.218
-    // multiOverallEtaSamples frac-window, which assumed every
-    // remaining ladder attempt would run and overestimated 2–3x.)
-    private var multiCurrentRawPct = 0
-    private var multiCurrentSpeed = 0.0 // video-sec per wall-sec
     // Serialises ALL FFmpeg work (encode vs thumbnail) so a
     // thumbnail extraction never runs during a compress. A
     // ReentrantLock (not synchronized) so the thumbnail thread
@@ -7473,7 +7471,9 @@ class VideoToolsActivity : AppCompatActivity() {
             multiQualityRows.add(row)
             box.addView(row)
         }
-        box.addView(sectionLabel("RESOLUTION"))
+        box.addView(sectionLabel("RESOLUTION").apply {
+            (layoutParams as LinearLayout.LayoutParams).topMargin = dp(24)
+        })
         box.addView(chipRow(multiResolutions, multiResolutions.indexOf(multiResLabel(multiRes))) { idx ->
             multiRes = when (multiResolutions[idx]) {
                 "1080p" -> VideoCompressor.Resolution.P1080
@@ -7487,21 +7487,73 @@ class VideoToolsActivity : AppCompatActivity() {
         // Options screen (global, like Quality/Resolution). Fast is
         // the default (Multi was 5 min for a 59-sec video on
         // "medium"); Best Quality keeps the old "medium" behaviour.
-        box.addView(sectionLabel("SPEED"))
-        val multiPresetBoxes = listOf(
-            Triple("Fastest", "Ultrafast  •  quickest, lower quality", "Fastest"),
-            Triple("Fast", "Very fast  •  quick, good quality", "Fast"),
-            Triple("Best Quality", "Medium  •  best compression, slowest", "Best Quality")
-        )
-        val multiPresetRows = mutableListOf<LinearLayout>()
-        for ((name, detail, value) in multiPresetBoxes) {
-            val row = optionRow(name, detail, multiPreset == value) {
-                multiPreset = value
-                for ((i, r) in multiPresetRows.withIndex()) setOptionRowSelected(r, multiPresetBoxes[i].third == multiPreset)
-            }
-            multiPresetRows.add(row)
-            box.addView(row)
+        // v0.1.222 (user 2026-12-01 19:58 IST): SPEED redesigned —
+        // 2 rows x 4 buttons, professional: Ultra Fast, Fast,
+        // Balance, Ultra Slow. (Only SPEED changed here — Quality,
+        // Resolution, info text and Per Video are untouched, per
+        // user 2026-12-01 19:59 IST: "Speed a matu Matha sonnen".)
+        // Each chip takes half the row (weight 1) so the grid is
+        // even on all screen widths (global fit).
+        // v0.1.222 (user 2026-12-01 20:07 IST): "Slow = Best
+        // Result" hint right next to the SPEED heading (same line,
+        // left side) — professional, not below the chips and not
+        // right-aligned.
+        val speedHead = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(24) }
         }
+        speedHead.addView(TextView(this).apply {
+            text = "SPEED"
+            textSize = 12f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(getColor(R.color.hakunaa_text_secondary))
+        })
+        speedHead.addView(TextView(this).apply {
+            text = "•  Slow = Best Result"
+            textSize = 11f
+            setTextColor(getColor(R.color.hakunaa_text_secondary))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(8) }
+        })
+        box.addView(speedHead)
+        val multiPresetNames = listOf("Ultra Fast", "Fast", "Balance", "Ultra Slow")
+        val multiPresetChips = mutableListOf<TextView>()
+        val speedGrid = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        for (rowStart in multiPresetNames.indices step 2) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { if (rowStart > 0) topMargin = dp(8) }
+            }
+            for (i in rowStart until minOf(rowStart + 2, multiPresetNames.size)) {
+                val c = chip(multiPresetNames[i], multiPreset == multiPresetNames[i]) {
+                    multiPreset = multiPresetNames[i]
+                    for ((j, cc) in multiPresetChips.withIndex()) setChipSelected(cc, multiPresetNames[j] == multiPreset)
+                }
+                c.layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    1f
+                ).apply { if (i % 2 == 1) marginStart = dp(8) }
+                multiPresetChips.add(c)
+                row.addView(c)
+            }
+            speedGrid.addView(row)
+        }
+        box.addView(speedGrid)
         // Codec REMOVED from this screen (user 2026-12-01 16:04
         // IST: "Codec vendam inga"). Global codec stays H.264
         // (default). Codec is also removed from the Per Video
@@ -7514,7 +7566,7 @@ class VideoToolsActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(16) }
+            ).apply { topMargin = dp(24) }
         })
         // Per Video row — opens the per-video list (preview rows
         // with a Menu Button per video).
@@ -7531,7 +7583,7 @@ class VideoToolsActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(16) }
+            ).apply { topMargin = dp(24) }
             isClickable = true
             isFocusable = true
             setOnClickListener { showMultiPerVideoScreen() }
@@ -7716,33 +7768,39 @@ class VideoToolsActivity : AppCompatActivity() {
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         })
+        // v0.1.222: meta line under the name (duration • size • dimensions).
+        card.addView(TextView(this).apply {
+            text = multiMetaLine(item)
+            textSize = 13f
+            setTextColor(getColor(R.color.hakunaa_text_secondary))
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4) }
+        })
+        // v0.1.222 (user 2026-12-01 20:08 IST): divider under the
+        // name/meta — separates the header from the options.
+        card.addView(View(this).apply {
+            setBackgroundColor(0xFFE0E0E0.toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(1)
+            ).apply { topMargin = dp(16) }
+        })
         // Working copies — applied only on Done.
         var selQuality: String? = item.quality
         var selRes: VideoCompressor.Resolution? = item.resolution
-        // v0.1.218 (user 2026-12-01 16:08 IST, screenshot
-        // 37440_3_of92.jpg): Per Video popup redesigned
-        // professionally in the Quick style — Quality and
-        // Resolution are optionRow BOXES (not chips), Codec
-        // removed. 11 boxes need a scroll, so the options live in
-        // a ScrollView capped at 55% of the screen height, and the
-        // Cancel + Done buttons stay FIXED at the bottom.
-        val scroll = ScrollView(this).apply {
-            val maxH = (resources.displayMetrics.heightPixels * 0.55).toInt()
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, maxH
-            ).apply { topMargin = dp(8) }
-        }
-        val optBox = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-        scroll.addView(optBox)
-        card.addView(scroll)
-        // Quality boxes (Global = follow the Options screen).
-        val qualityBoxes = listOf(
+        // v0.1.222 (user 2026-12-01 20:00 IST): Per Video popup
+        // fully redesigned — simple + professional. Quality and
+        // Resolution are CHIPS now (not boxes), so the whole popup
+        // fits with NO scroll (the old 11 boxes needed a ScrollView
+        // capped at 55% height). The detail line shows the selected
+        // quality only. Codec stays removed. Cancel + Done are
+        // unchanged (fixed at the bottom).
+        // Quality chips (Global = follow the Options screen).
+        val qualityOpts = listOf(
             Triple("Global", "Use global setting", null as String?),
             Triple("High", "CRF 23  •  20–40% smaller", "High"),
             Triple("Balanced", "CRF 28  •  40–60% smaller", "Balanced"),
@@ -7750,33 +7808,93 @@ class VideoToolsActivity : AppCompatActivity() {
             Triple("Lowest", "CRF 38  •  75–90% smaller", "Lowest"),
             Triple("Smart", "Auto CRF  •  best size per video", "Smart")
         )
-        optBox.addView(sectionLabel("Quality"))
-        val qualityRows = mutableListOf<LinearLayout>()
-        for ((name, detail, value) in qualityBoxes) {
-            val row = optionRow(name, detail, selQuality == value) {
-                selQuality = value
-                for ((i, r) in qualityRows.withIndex()) setOptionRowSelected(r, qualityBoxes[i].third == selQuality)
+        card.addView(sectionLabel("Quality"))
+        val qualityDetail = TextView(this).apply {
+            textSize = 13f
+            setTextColor(getColor(R.color.hakunaa_text_secondary))
+            // v0.1.222: detail in a soft pink box — the selected
+            // quality's effect, highlighted professionally.
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(10).toFloat()
+                setColor(pinkCard)
             }
-            qualityRows.add(row)
-            optBox.addView(row)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
         }
-        // Resolution boxes (Global = follow the Options screen).
-        val resBoxes = listOf(
+        val qualityChips = mutableListOf<TextView>()
+        fun refreshQualityDetail() {
+            val idx = qualityOpts.indexOfFirst { it.third == selQuality }
+            val (qName, qDetail, _) = if (idx >= 0) qualityOpts[idx] else qualityOpts[0]
+            qualityDetail.text = "$qName  •  $qDetail"
+        }
+        for (rowStart in qualityOpts.indices step 3) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(8) }
+            }
+            for (i in rowStart until minOf(rowStart + 3, qualityOpts.size)) {
+                val (qName, _, qValue) = qualityOpts[i]
+                val c = chip(qName, selQuality == qValue) {
+                    selQuality = qValue
+                    for ((j, cc) in qualityChips.withIndex()) setChipSelected(cc, qualityOpts[j].third == selQuality)
+                    refreshQualityDetail()
+                }
+                // v0.1.222: equal-width chips (weight 1) — every row
+                // aligns, like the SPEED grid.
+                c.layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    1f
+                ).apply { if (i != rowStart) marginStart = dp(8) }
+                qualityChips.add(c)
+                row.addView(c)
+            }
+            card.addView(row)
+        }
+        card.addView(qualityDetail)
+        refreshQualityDetail()
+        // Resolution chips (Global = follow the Options screen).
+        val resOpts = listOf(
             Triple("Global", "Use global setting", null as VideoCompressor.Resolution?),
             Triple("Original", "No downscale", VideoCompressor.Resolution.ORIGINAL),
             Triple("1080p", "Full HD", VideoCompressor.Resolution.P1080),
             Triple("720p", "HD", VideoCompressor.Resolution.P720),
             Triple("480p", "Smaller file", VideoCompressor.Resolution.P480)
         )
-        optBox.addView(sectionLabel("Resolution"))
-        val resRows = mutableListOf<LinearLayout>()
-        for ((name, detail, value) in resBoxes) {
-            val row = optionRow(name, detail, selRes == value) {
-                selRes = value
-                for ((i, r) in resRows.withIndex()) setOptionRowSelected(r, resBoxes[i].third == selRes)
+        card.addView(sectionLabel("Resolution"))
+        val resChips = mutableListOf<TextView>()
+        for (rowStart in resOpts.indices step 3) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(8) }
             }
-            resRows.add(row)
-            optBox.addView(row)
+            for (i in rowStart until minOf(rowStart + 3, resOpts.size)) {
+                val (rName, _, rValue) = resOpts[i]
+                val c = chip(rName, selRes == rValue) {
+                    selRes = rValue
+                    for ((j, cc) in resChips.withIndex()) setChipSelected(cc, resOpts[j].third == selRes)
+                }
+                // v0.1.222: equal-width chips (weight 1) — every row
+                // aligns, like the SPEED grid.
+                c.layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    1f
+                ).apply { if (i != rowStart) marginStart = dp(8) }
+                resChips.add(c)
+                row.addView(c)
+            }
+            card.addView(row)
         }
         // Codec REMOVED from this popup (user 2026-12-01 16:08
         // IST: "Codec vendam"). This video uses the global codec
@@ -8207,27 +8325,15 @@ class VideoToolsActivity : AppCompatActivity() {
                     rv.statusText.setTextColor(getColor(R.color.hakunaa_text_secondary))
                 }
                 MultiStatus.COMPRESSING -> {
-                    // v0.1.219 (user 2026-12-01 16:33 IST, screenshot
-                    // 37444_6_uudq.jpg): "Fix after 10% ETA oduthu but
-                    // visible a ila.. Need professional fix on this
-                    // place." The ETA DID run after 10% but it was
-                    // NOT visible — the status line "Smart…
-                    // Compressing… • 2 min 34 sec left" is ~41 chars,
-                    // too long for the row's middle column, so it was
-                    // ellipsised to "Smart… Compressing… • 2…" and the
-                    // ETA value (the part the user wants) got cut off.
-                    // Fix: when the ETA is available, drop
-                    // "Compressing…" (the side button already shows
-                    // the live %, so it is obvious it is compressing)
-                    // and show the FULL ETA: "Smart… • 2 min 34 sec
-                    // left". When it is not yet available (< 10%),
-                    // keep "Compressing…".
+                    // v0.1.222 (user 2026-12-01 19:19 IST): ETA
+                    // REMOVED (last try failed — "ETA set aagala..
+                    // Remove panitalam"). The status is just
+                    // "Compressing…" again. When the ladder runs a
+                    // 2nd/3rd attempt, show it ("• Attempt 2") so a
+                    // % reset reads as a new pass, not a loop.
                     val smart = if (multiEffectiveQuality(item) == "Smart") "Smart… " else ""
-                    rv.statusText.text = if (item.etaSec > 0) {
-                        "${smart}• ${multiFormatEta(item.etaSec)}"
-                    } else {
-                        "${smart}Compressing…"
-                    }
+                    val attempt = if (item.attemptIdx > 0) " • Attempt ${item.attemptIdx + 1}" else ""
+                    rv.statusText.text = "${smart}Compressing…$attempt"
                     rv.statusText.setTextColor(pinkDark)
                 }
                 MultiStatus.FAILED -> {
@@ -8266,38 +8372,15 @@ class VideoToolsActivity : AppCompatActivity() {
         val total = items.size
         val processed = items.count { it.status == MultiStatus.DONE || it.status == MultiStatus.FAILED || it.status == MultiStatus.CANCELLED }
         val current = items.firstOrNull { it.status == MultiStatus.COMPRESSING }
-        val frac = ((processed.toDouble() + (current?.progress?.toDouble() ?: 0.0) / 100.0) / total.toDouble()).coerceIn(0.0, 1.0)
+        // v0.1.222: the overall bar uses item.overallFrac
+        // (scaled by ladder attempts, monotonic) — NOT the
+        // per-video raw %, which resets at a new attempt.
+        val frac = ((processed.toDouble() + (current?.overallFrac?.toDouble() ?: 0.0)) / total.toDouble()).coerceIn(0.0, 1.0)
         val pct = (frac * 100).toInt()
         multiOverallBar?.progress = pct
-        // Overall ETA — v0.1.221 (user 2026-12-01 18:37 IST):
-        // "ETA accurate a ila.. Best aa pana mudiyuma ila remove
-        // panitalama?" The old ETA used the overall frac (which
-        // spans ALL ladder attempts), so it assumed every remaining
-        // attempt would run — 2–3x too high when a video finished
-        // on attempt 1. Now: the current video's CURRENT-attempt
-        // remaining time + each WAITING video estimated at the
-        // measured speed (one attempt each — the common case). It
-        // self-corrects as work progresses: when a video finishes
-        // early, the remaining videos' estimates shrink; when the
-        // ladder continues, the current video's remaining is
-        // recomputed for the new attempt. Hidden until a speed is
-        // measured (no absurd early number). The speed comes from
-        // the current encode (multiCurrentSpeed, video-sec per
-        // wall-sec); a new video reuses the previous video's speed
-        // until its own first tick, which is the best estimate
-        // available.
-        val etaText = if (multiWorkerAlive && multiCurrentSpeed > 0) {
-            var remainSec = 0.0
-            if (current != null && current.durationMs > 0) {
-                val curDurSec = current.durationMs / 1000.0
-                remainSec += (1.0 - multiCurrentRawPct / 100.0) * curDurSec / multiCurrentSpeed
-            }
-            for (w in items.filter { it.status == MultiStatus.WAITING }) {
-                if (w.durationMs > 0) remainSec += (w.durationMs / 1000.0) / multiCurrentSpeed
-            }
-            if (remainSec > 0) " • ${multiFormatEta(remainSec.toLong())}" else ""
-        } else ""
-        multiOverallText?.text = "$processed of $total done • $pct%$etaText"
+        // v0.1.222: ETA REMOVED (user 2026-12-01 19:19 IST,
+        // "ETA set aagala.. Remove panitalam").
+        multiOverallText?.text = "$processed of $total done • $pct%"
         // Live summary: total in -> done out, saved % on done videos.
         val totalIn = items.sumOf { if (it.size > 0) it.size else 0L }
         val doneItems = items.filter { it.status == MultiStatus.DONE }
@@ -8319,7 +8402,7 @@ class VideoToolsActivity : AppCompatActivity() {
         val now = System.currentTimeMillis()
         if (multiWorkerAlive && now - multiLastServiceMs > 1000) {
             multiLastServiceMs = now
-            MultiCompressService.update("$processed of $total done • $pct%$etaText", pct)
+            MultiCompressService.update("$processed of $total done • $pct%", pct)
         }
     }
 
@@ -8356,14 +8439,6 @@ class VideoToolsActivity : AppCompatActivity() {
         }
     }
 
-    private fun multiFormatEta(sec: Long): String {
-        if (sec < 0) return ""
-        if (sec < 60) return "$sec sec left"
-        val m = sec / 60
-        val s = sec % 60
-        return if (s == 0L) "$m min left" else "$m min $s sec left"
-    }
-
     // ---- Worker (sequential, one by one — NO parallel) ----
 
     private fun startMultiWorker() {
@@ -8372,7 +8447,6 @@ class VideoToolsActivity : AppCompatActivity() {
         if (multiSnapshot().none { !it.removed && it.status == MultiStatus.WAITING }) return
         multiCancelled = false
         multiWorkerAlive = true
-        multiCurrentRawPct = 0 // v0.1.221: fresh ETA state per queue
         multiLastServiceMs = 0L
         MultiCompressService.start(this)
         runOnUiThread { multiRefreshBottomBar() }
@@ -8430,8 +8504,8 @@ class VideoToolsActivity : AppCompatActivity() {
     private fun multiProcessItem(item: MultiItem) {
         item.status = MultiStatus.COMPRESSING
         item.progress = 0
-        item.etaSec = -1
-        multiCurrentRawPct = 0 // v0.1.221: fresh ETA state per video
+        item.attemptIdx = 0
+        item.overallFrac = 0f
         runOnUiThread { multiUpdateRow(item); multiUpdateOverall() }
         val quality = multiEffectiveQuality(item)
         val codec = multiEffectiveCodec(item)
@@ -8441,16 +8515,8 @@ class VideoToolsActivity : AppCompatActivity() {
         var doneOk = false
         var doneNote = ""
         var leaveCancelSent = false
-        // v0.1.218: professional ETA — recent-speed window + hide
-        // until 10%. (user 2026-12-01 15:56 IST: "Okk professional
-        // fix on ETA".) The old formula (elapsed × (100-pct)/pct)
-        // divided by a tiny pct early on, so 2% after 5 min showed
-        // 245 min, and it assumed a constant speed (wrong: scenes
-        // vary, the phone throttles when hot). Now the speed is
-        // measured over the last 15 s only, so the ETA follows the
-        // CURRENT speed, and it stays hidden (etaSec = -1 → the row
-        // shows just "Compressing…") until 10%, so no absurd early
-        // number ever shows.
+        // v0.1.222: ETA REMOVED (user 2026-12-01 19:19 IST) — the
+        // v0.1.218 professional-ETA window is gone with it.
         // v0.1.220: the ladder's rung count, computed the same way
         // compressBest builds it (crf, then 33 if crf < 33, then 38
         // if crf < 38, deduped) — the progress lambda below needs
@@ -8462,7 +8528,6 @@ class VideoToolsActivity : AppCompatActivity() {
         if (crf < 33) ladderCrfs += 33
         if (crf < 38) ladderCrfs += 38
         val totalAttempts = ladderCrfs.distinct().size
-        val etaSamples = mutableListOf<Pair<Long, Int>>() // (timeMs, RAW pct — v0.1.221, current attempt only)
         var lastPct = 0 // v0.1.219: detect a ladder restart (below)
         var attemptIdx = 0 // v0.1.220: which ladder attempt is running
         val onProgress: (Int) -> Unit = { p ->
@@ -8475,58 +8540,27 @@ class VideoToolsActivity : AppCompatActivity() {
                 try { VideoCompressor.cancel() } catch (_: Throwable) { }
             }
             val pct = p.coerceIn(0, 100)
-            // v0.1.220 (user 2026-12-01 17:21 IST, screenshots
-            // 37455_9_n3vr.jpg 17:20 + 37456_8_jb9l.jpg 17:21):
-            // "Again Loop aguthu." The first video went 58% (17:20)
-            // then 22% (17:21) — and the overall bar 11% → 4%.
-            // That is the compressBest ladder: each attempt reports
-            // its own 0→100%, so when attempt 1 finishes and
-            // attempt 2 starts, the % drops back and it LOOKS like
-            // a loop (the v0.1.217 complaint all over again). The
-            // ladder's RESULTS are what the user asked for (Quick's
-            // function), but the DISPLAY must be one smooth job per
-            // video. So the attempts are scaled into ONE continuous
-            // 0–100% bar: attempt i fills the slice
-            // [i/totalAttempts, (i+1)/totalAttempts]. The displayed
-            // % — and the overall bar, which is built from it —
-            // never goes backwards now. The ETA, though, uses the
-            // RAW % (v0.1.221): the scaled % assumes every remaining
-            // attempt will run, so the ETA was 2–3x too high when a
-            // video finished on attempt 1 — that is why the user
-            // said "ETA accurate a ila". Now the per-video ETA is
-            // for the CURRENT attempt only, from the raw progress
-            // with a longer 20 s window — accurate for the encode
-            // actually running. When the ladder moves to a new
-            // attempt, the ETA resets for that attempt (the bar
-            // keeps climbing, so it does not look like a loop). The
-            // sharp-drop test still clears the old ETA samples (the
-            // v0.1.219 fix) — they belong to the finished attempt.
+            // v0.1.222 (user 2026-12-01 19:19 IST, screenshot
+            // 37493_11_hbbt.jpg): "Progress koota.. 100%
+            // varala.. 35% something laye Finish agitu." The
+            // v0.1.220 scaled bar divided the % by the ladder
+            // attempts, so a video finishing on attempt 1 only
+            // ever showed 33% — it NEVER showed 100%, it just
+            // flipped to "Save". Now the per-video % is the RAW %
+            // of the current encode (0→100% in one attempt, which
+            // is how most videos finish), so it climbs to 100%
+            // visibly. The overall bar keeps the SCALED value
+            // (item.overallFrac) so it never goes backwards. The
+            // sharp-drop test still detects a new attempt (for the
+            // overall frac and the "Attempt 2" label). The ETA is
+            // gone this version (removed, see above).
             if (pct < lastPct - 10) {
-                etaSamples.clear()
                 if (attemptIdx < totalAttempts - 1) attemptIdx++
             }
             lastPct = pct
-            val scaledPct = ((attemptIdx * 100 + pct) / totalAttempts).coerceIn(0, 100)
-            item.progress = scaledPct
-            multiCurrentRawPct = pct
-            val nowMs = System.currentTimeMillis()
-            etaSamples.add(nowMs to pct) // RAW pct (v0.1.221)
-            while (etaSamples.size > 1 && nowMs - etaSamples.first().first > 20_000) {
-                etaSamples.removeAt(0)
-            }
-            item.etaSec = if (pct >= 10 && etaSamples.size >= 2) {
-                val (t0, p0) = etaSamples.first()
-                val (t1, p1) = etaSamples.last()
-                val dtSec = (t1 - t0) / 1000.0
-                val dp = (p1 - p0).toDouble()
-                if (dtSec >= 3.0 && dp > 0) {
-                    // Speed in video-sec per wall-sec, for the
-                    // overall ETA (multiUpdateOverall).
-                    val durSec = (item.durationMs / 1000.0).coerceAtLeast(1.0)
-                    multiCurrentSpeed = (dp / 100.0 * durSec) / dtSec
-                    ((100.0 - pct) / (dp / dtSec)).toLong()
-                } else -1L
-            } else -1L
+            item.progress = pct
+            item.attemptIdx = attemptIdx
+            item.overallFrac = ((attemptIdx * 100f + pct) / totalAttempts / 100f).coerceIn(0f, 1f)
             runOnUiThread {
                 multiUpdateRowProgress(item)
                 multiUpdateOverall()
@@ -8581,7 +8615,7 @@ class VideoToolsActivity : AppCompatActivity() {
             try { outFile.delete() } catch (_: Throwable) { }
             item.status = MultiStatus.CANCELLED
             item.progress = 0
-            item.etaSec = -1
+            item.overallFrac = 0f
             runOnUiThread { multiUpdateRow(item); multiUpdateOverall() }
             return
         }
@@ -8593,7 +8627,7 @@ class VideoToolsActivity : AppCompatActivity() {
             try { outFile.delete() } catch (_: Throwable) { }
             item.status = MultiStatus.WAITING
             item.progress = 0
-            item.etaSec = -1
+            item.overallFrac = 0f
             runOnUiThread { multiUpdateRow(item); multiUpdateOverall() }
             return
         }
@@ -8603,6 +8637,7 @@ class VideoToolsActivity : AppCompatActivity() {
             item.alreadyOptimized = false
             item.status = MultiStatus.DONE
             item.progress = 100
+            item.overallFrac = 1f
         } else if (doneOk && outFile.exists() && outFile.length() > 0) {
             // Safety net: compressBest said OK but the output is
             // NOT smaller than the input (bigger or same size).
@@ -8614,6 +8649,7 @@ class VideoToolsActivity : AppCompatActivity() {
             item.alreadyOptimized = true
             item.status = MultiStatus.DONE
             item.progress = 100
+            item.overallFrac = 1f
         } else if (!doneOk && doneNote.contains("already as small as it gets")) {
             // compressBest could not shrink it at all: keep the
             // ORIGINAL (never bigger) and show "Already optimized".
@@ -8622,10 +8658,12 @@ class VideoToolsActivity : AppCompatActivity() {
             item.alreadyOptimized = true
             item.status = MultiStatus.DONE
             item.progress = 100
+            item.overallFrac = 1f
         } else {
             item.status = MultiStatus.FAILED
             item.failReason = doneNote.ifEmpty { "Compress failed" }.take(120)
             item.progress = 0
+            item.overallFrac = 0f
         }
         runOnUiThread { multiUpdateRow(item); multiUpdateOverall() }
     }
@@ -8661,7 +8699,7 @@ class VideoToolsActivity : AppCompatActivity() {
                     if (item.status == MultiStatus.CANCELLED) {
                         item.status = MultiStatus.WAITING
                         item.progress = 0
-                        item.etaSec = -1
+                        item.overallFrac = 0f
                         item.failReason = ""
                         runOnUiThread { multiUpdateRow(item) }
                     }
@@ -8692,7 +8730,7 @@ class VideoToolsActivity : AppCompatActivity() {
             if (!item.removed && item.status == MultiStatus.WAITING) {
                 item.status = MultiStatus.CANCELLED
                 item.progress = 0
-                item.etaSec = -1
+                item.overallFrac = 0f
                 runOnUiThread { multiUpdateRow(item) }
             }
         }
@@ -8707,7 +8745,7 @@ class VideoToolsActivity : AppCompatActivity() {
         if (item.status != MultiStatus.FAILED && item.status != MultiStatus.CANCELLED) return
         item.status = MultiStatus.WAITING
         item.progress = 0
-        item.etaSec = -1
+        item.overallFrac = 0f
         item.failReason = ""
         runOnUiThread { multiUpdateRow(item); multiUpdateOverall() }
         // The running worker's loop picks up WAITING items on its
