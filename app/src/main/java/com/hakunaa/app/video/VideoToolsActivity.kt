@@ -113,6 +113,13 @@ class VideoToolsActivity : AppCompatActivity() {
     private var advCrf = 28
     private var advUseBitrate = false
     private var advBitrateMbps = 8
+    // v0.1.213 (user 2026-12-01 07:11 IST): the Bitrate card showed
+    // "8 Mbps" by default, which is confusing — the user never
+    // entered 8. The card now shows "- Mbps" until the user actually
+    // enters a bitrate in the Bitrate popup; then it shows the
+    // entered value. advBitrateMbps = 8 stays the internal fallback
+    // for the encode; only the DISPLAY changes.
+    private var advBitrateEntered = false
     private var advRes = VideoCompressor.Resolution.ORIGINAL
     private var advFps = 0 // 0 = original
     private var advCodec = VideoCompressor.Codec.H264
@@ -1629,8 +1636,15 @@ class VideoToolsActivity : AppCompatActivity() {
         // 16dp -> 8dp.
         // v0.1.207 Advanced: fillViewport + a weight-1 spacer pin
         // the Compress button to the bottom (single screen, no
-        // scroll). Quick keeps the scrolling overlay.
-        val content = newToolOverlay("Compress Video", 8, fillViewport = compressTab != 0)
+        // scroll). v0.1.213 (user 2026-12-01 07:17 IST, screenshot
+        // 37388_23_p8qi.jpg): "Quick Compress laa.. Una yaru Scroll
+        // aa Matha sonna.. Na unta solave ila. It's a worst
+        // behavior." — Quick must NOT scroll either. Quick now uses
+        // fillViewport = true and the same weight-1 spacer, so it is
+        // a single screen like Advanced. The INSTRUCTIONS section
+        // is removed from Quick (buildQuickOptions) to save the
+        // ~90dp that pushed the content over the screen height.
+        val content = newToolOverlay("Compress Video", 8, fillViewport = true)
         // v0.1.204 Advanced redesign (user 2026-11-30): NO tabs
         // anywhere now. Quick lost them 2026-11-24, Smart lost
         // them in v0.1.198 Fix 5, Advanced loses them here — the
@@ -1659,15 +1673,15 @@ class VideoToolsActivity : AppCompatActivity() {
             )
         }
         content.addView(optionsBox)
-        if (compressTab != 0) {
-            // Advanced (v0.1.207): weight-1 spacer pushes the
-            // Compress button to the bottom of the screen.
-            content.addView(View(this).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
-                )
-            })
-        }
+        // v0.1.213: weight-1 spacer pushes the Compress button to
+        // the bottom of the screen — for BOTH Quick and Advanced
+        // now (Quick used to scroll; the user says that is the
+        // "worst behavior" and never asked for it).
+        content.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+        })
         content.addView(actionBox)
         val pv = addProgressViews(content)
         // No "Ready" status line — Quick (user 2026-11-24) and
@@ -1932,6 +1946,85 @@ class VideoToolsActivity : AppCompatActivity() {
         }
     }
 
+    /** Quick Resolution — compact single row (v0.1.213, user
+     *  2026-12-01 07:18 IST, clarified 07:21 IST): Original, 1080p,
+     *  720p, 480p + a "More" chip. Tapping "More" opens a POPUP
+     *  (showPickerPopup, the previous picker style) with 960p, 640p,
+     *  360p, 320p, 240p — user 07:21 IST: "Ila more tap pana..
+     *  Popup la varanum." (The earlier "Not a preview, Previous"
+     *  07:19 IST meant NOT an inline expansion — the More options
+     *  come in a popup, the previous picker style — so the inline
+     *  second row is NOT used.) If a "More" resolution is selected,
+     *  the More chip shows its label (e.g. "960p") and is
+     *  highlighted. No scroll, fixed layout, excellent space
+     *  management: the Resolution section is 1 row by default
+     *  instead of 3. Quick ONLY — Convert keeps the shared
+     *  resolutionChips (all 9 inline). */
+    private fun quickResolutionRow(selected: VideoCompressor.Resolution, onSelect: (VideoCompressor.Resolution) -> Unit): LinearLayout {
+        val mainOpts = listOf(
+            "Original" to VideoCompressor.Resolution.ORIGINAL,
+            "1080p" to VideoCompressor.Resolution.P1080,
+            "720p" to VideoCompressor.Resolution.P720,
+            "480p" to VideoCompressor.Resolution.P480
+        )
+        val moreOpts = listOf(
+            "960p" to VideoCompressor.Resolution.P960,
+            "640p" to VideoCompressor.Resolution.P640,
+            "360p" to VideoCompressor.Resolution.P360,
+            "320p" to VideoCompressor.Resolution.P320,
+            "240p" to VideoCompressor.Resolution.P240
+        )
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        var current = selected
+        val mainChips = mutableListOf<TextView>()
+        lateinit var moreChip: TextView
+        fun moreLabel(): String {
+            val hit = moreOpts.firstOrNull { it.second == current }
+            return hit?.first ?: "More"
+        }
+        fun refresh() {
+            for ((i, c) in mainChips.withIndex()) setChipSelected(c, mainOpts[i].second == current)
+            moreChip.text = moreLabel()
+            setChipSelected(moreChip, moreOpts.any { it.second == current })
+        }
+        for ((label, res) in mainOpts) {
+            val c = chip(label, res == current) {
+                current = res
+                onSelect(res)
+                refresh()
+            }
+            c.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(8) }
+            mainChips.add(c)
+            row.addView(c)
+        }
+        // "More" opens a POPUP with the remaining resolutions
+        // (v0.1.213, user 07:21 IST: "Popup la varanum").
+        moreChip = chip(moreLabel(), moreOpts.any { it.second == current }) {
+            val selMore = moreOpts.indexOfFirst { it.second == current }.coerceAtLeast(0)
+            showPickerPopup("Resolution", null, moreOpts.map { it.first }, selMore) { i ->
+                current = moreOpts[i].second
+                onSelect(current)
+                refresh()
+            }
+        }
+        moreChip.layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { marginEnd = dp(8) }
+        row.addView(moreChip)
+        refresh()
+        return row
+    }
+
     // ---- Quick ----
 
     private fun buildQuickOptions(
@@ -1957,11 +2050,21 @@ class VideoToolsActivity : AppCompatActivity() {
             optionsBox.addView(row)
         }
         optionsBox.addView(sectionLabel("RESOLUTION"))
-        optionsBox.addView(resolutionChips(quickRes) { quickRes = it })
+        // v0.1.213 (user 2026-12-01 07:18 IST): Quick uses the
+        // compact Resolution row (Original/1080/720/480 + More) —
+        // NOT the shared resolutionChips (all 9 inline, 3 rows).
+        // Convert keeps resolutionChips unchanged.
+        optionsBox.addView(quickResolutionRow(quickRes) { quickRes = it })
         optionsBox.addView(sectionLabel("CODEC"))
         optionsBox.addView(codecChips(quickCodec) { quickCodec = it })
-        // Instructions (user 2026-11-24) — SMALL and simple,
-        // above the Compress button, where the 4K note was.
+        // v0.1.213 fix REVERTED (user 2026-12-01 07:21 IST):
+        // "Please Don't touch other this, without my permission."
+        // The INSTRUCTIONS section is RESTORED — I removed it to
+        // save ~90dp for the no-scroll fix, but the user never
+        // gave permission to remove it (it was added 2026-11-24 on
+        // their request). The no-scroll fix now relies on the
+        // compact Resolution row (v0.1.213: 1 row + More instead of
+        // 3 rows) for the space saving, NOT on removing content.
         optionsBox.addView(sectionLabel("INSTRUCTIONS"))
         val lines = listOf(
             "Pick a quality, resolution and codec, then press Compress.",
@@ -2648,7 +2751,8 @@ class VideoToolsActivity : AppCompatActivity() {
             setTypeface(null, android.graphics.Typeface.BOLD)
         }
         val brValue = TextView(this).apply {
-            text = "$advBitrateMbps Mbps"
+            // v0.1.213: "- Mbps" until the user enters a bitrate.
+            text = if (advBitrateEntered) "$advBitrateMbps Mbps" else "- Mbps"
             textSize = 18f
             setTypeface(null, android.graphics.Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(
@@ -2723,7 +2827,8 @@ class VideoToolsActivity : AppCompatActivity() {
             brValue.setTextColor(if (advUseBitrate) onPink else getColor(R.color.hakunaa_text))
             brSub.setTextColor(if (advUseBitrate) subPink else getColor(R.color.hakunaa_text_secondary))
             crfValue.text = advCrf.toString()
-            brValue.text = "$advBitrateMbps Mbps"
+            // v0.1.213: "- Mbps" until the user enters a bitrate.
+            brValue.text = if (advBitrateEntered) "$advBitrateMbps Mbps" else "- Mbps"
         }
         refreshModeCards()
         crfCard.setOnClickListener { showCrfPopup { refreshModeCards() } }
@@ -2815,6 +2920,28 @@ class VideoToolsActivity : AppCompatActivity() {
 
         // ---------- AUDIO card (v0.1.206): split two-column popup pickers.
         val audioCard = advancedCard("AUDIO")
+        // v0.1.213 (user 2026-12-01 07:13 IST, screenshot
+        // 37387_22_5945.jpg): "Audio la No audio kotutha.. Format
+        // la audio format choose option vara kootathu" — when Audio
+        // is "No audio", the Audio Format picker must NOT appear
+        // (there is no audio to format). So Audio Format is HIDDEN
+        // (GONE — the Audio box expands to full width) when
+        // advAudioKeep is false, and shown again for Mono/Stereo.
+        // audioFmtBox is created FIRST so the Audio picker's onPick
+        // can toggle its visibility.
+        val audioFmtBox = pickerBox("Audio Format", audioFmtLabel()) { valueTv ->
+            val audioFmtOpts = listOf("AAC", "Opus")
+            // v0.1.207: clean small instruction per format (user
+            // 2026-11-30) — fills the popup, no confusion.
+            val audioFmtDescs = listOf(
+                "Works everywhere — the standard audio for MP4 videos.",
+                "Smaller file, same quality — best for voice and music."
+            )
+            showPickerPopup("Audio Format", null, audioFmtOpts, if (advAudioFormat == "opus") 1 else 0, descriptions = audioFmtDescs) { i ->
+                advAudioFormat = if (i == 1) "opus" else "aac"
+                valueTv.text = audioFmtLabel()
+            }
+        }
         val audioBox = pickerBox("Audio", audioLabel()) { valueTv ->
             val audioOpts = listOf("Mono", "Stereo", "No audio")
             // v0.1.207: explain each option (user 2026-11-30) —
@@ -2831,22 +2958,15 @@ class VideoToolsActivity : AppCompatActivity() {
                     1 -> { advAudioChannels = 2; advAudioKeep = true }
                     else -> { advAudioKeep = false }
                 }
+                // v0.1.213: No audio -> hide Audio Format; Mono/Stereo
+                // -> show it again.
+                audioFmtBox.visibility = if (advAudioKeep) View.VISIBLE else View.GONE
                 valueTv.text = audioLabel()
             }
         }
-        val audioFmtBox = pickerBox("Audio Format", audioFmtLabel()) { valueTv ->
-            val audioFmtOpts = listOf("AAC", "Opus")
-            // v0.1.207: clean small instruction per format (user
-            // 2026-11-30) — fills the popup, no confusion.
-            val audioFmtDescs = listOf(
-                "Works everywhere — the standard audio for MP4 videos.",
-                "Smaller file, same quality — best for voice and music."
-            )
-            showPickerPopup("Audio Format", null, audioFmtOpts, if (advAudioFormat == "opus") 1 else 0, descriptions = audioFmtDescs) { i ->
-                advAudioFormat = if (i == 1) "opus" else "aac"
-                valueTv.text = audioFmtLabel()
-            }
-        }
+        // v0.1.213: initial state — hide Audio Format if the video
+        // has no audio kept (advAudioKeep false).
+        audioFmtBox.visibility = if (advAudioKeep) View.VISIBLE else View.GONE
         audioCard.addView(pickerRow(audioBox, audioFmtBox))
         optionsBox.addView(audioCard)
 
@@ -3396,6 +3516,19 @@ class VideoToolsActivity : AppCompatActivity() {
                     })
                 }
             }
+            // v0.1.213 (user 2026-12-01 07:09 IST, screenshot
+            // 37385_20_38s9.jpg): "32 option scroll la hide" — the
+            // last option (CRF 32) was cut off at the bottom of the
+            // 320dp ScrollView. A small bottom spacer below the last
+            // option gives it room to be fully visible when scrolled
+            // to the bottom. Else-branch (ScrollView) ONLY — the
+            // expandable branch (Encoding Preset, Codec) does not
+            // scroll and is untouched.
+            listBox.addView(View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(8)
+                )
+            })
             val scroll = ScrollView(this).apply {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, dp(320)
@@ -3684,6 +3817,9 @@ class VideoToolsActivity : AppCompatActivity() {
                 return@popupPillButton
             }
             advBitrateMbps = v
+            // v0.1.213: the user has now entered a bitrate, so the
+            // Bitrate card shows the entered value from here on.
+            advBitrateEntered = true
             advUseBitrate = true
             advTwoPass = twoPassOn
             onDone()
@@ -4014,6 +4150,49 @@ class VideoToolsActivity : AppCompatActivity() {
         return card
     }
 
+    /** Convert Resolution — 8-button GridLayout (v0.1.213, user
+     *  2026-12-01 07:29 IST, screenshot 37389_24_8yd0.jpg): "Convert
+     *  layu, Resolution oda UI nala ila... Total aa resolution la 9
+     *  button irku, But 320p remove panitalam... So ipo 8 button..
+     *  So 8 button aa mela convert to la iruka mari Perfect align
+     *  and size la fit panitu... 2 row la super aa panitanum.. Same
+     *  as covert to mari." 320p (P320) is REMOVED from Convert's
+     *  Resolution ONLY — the shared resolutionOpts() and the Quick
+     *  More popup (which the user confirmed includes 320p) and the
+     *  Advanced Resolution popup keep all 9. The 8 remaining
+     *  (Original, 1080p, 960p, 720p, 640p, 480p, 360p, 240p) are
+     *  laid out in a GridLayout with columnCount = 4 and equal
+     *  weight (1f) per chip — the SAME layout as the CONVERT TO
+     *  grid above — so they form 2 perfect rows of 4, same size
+     *  and alignment as CONVERT TO. Convert ONLY. */
+    private fun convertResolutionGrid(selected: VideoCompressor.Resolution, onSelect: (VideoCompressor.Resolution) -> Unit): GridLayout {
+        val opts = resolutionOpts().filter { it.second != VideoCompressor.Resolution.P320 }
+        val grid = GridLayout(this).apply {
+            columnCount = 4
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        val chips = mutableListOf<TextView>()
+        for ((label, res) in opts) {
+            val c = chip(label, res == selected) {
+                onSelect(res)
+                for ((j, cc) in chips.withIndex()) setChipSelected(cc, opts[j].second == res)
+            }
+            val lp = GridLayout.LayoutParams().apply {
+                width = 0
+                height = GridLayout.LayoutParams.WRAP_CONTENT
+                columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
+                setMargins(dp(4), dp(4), dp(4), dp(4))
+            }
+            c.layoutParams = lp
+            chips.add(c)
+            grid.addView(c)
+        }
+        return grid
+    }
+
     private fun showConvertScreen() {
         val content = newToolOverlay("Convert Video")
         content.addView(convertHeaderCard())
@@ -4084,7 +4263,11 @@ class VideoToolsActivity : AppCompatActivity() {
         content.addView(grid)
         content.addView(detailsBox)
         content.addView(sectionLabel("RESOLUTION"))
-        content.addView(resolutionChips(convertRes) { convertRes = it })
+        // v0.1.213 (user 2026-12-01 07:29 IST): Convert uses the
+        // 8-button equal-width grid (320p removed, 2 rows of 4,
+        // same as CONVERT TO) — NOT the shared resolutionChips
+        // (uneven rows, 9 buttons).
+        content.addView(convertResolutionGrid(convertRes) { convertRes = it })
         // Convert button PINNED to the bottom (user 2026-11-25):
         // added to the overlay root, below the ScrollView, NOT to
         // the scroll content. The middle space stays empty for now.
@@ -4359,12 +4542,17 @@ class VideoToolsActivity : AppCompatActivity() {
     }
 
     // Professional Play/Pause button for the Video Cutter (user
-    // 2026-11-28): a 56dp LITE circle — white fill, thin pink
+    // 2026-11-28): a 56dp LITE circle — LIGHT PINK fill, thin pink
     // border, pink icon — with a crisp Canvas-drawn glyph: play
     // triangle when paused, two rounded pause bars when playing.
     // No text glyphs, so it renders the same on every phone.
     // (User 2026-11-28 19:03 IST: "Play button professional
     // lite" — the solid pink circle was too heavy.)
+    // v0.1.213 (user 2026-12-01 07:31 IST): the fill was pure
+    // WHITE, so the circle vanished against the white background
+    // and only a thin pink ring showed — "worst". Now a very
+    // light pink fill (pinkCard) so the circle reads clearly
+    // while staying lite (NOT the heavy solid pink).
     private inner class PlayPauseButton(context: Context) : View(context) {
         var playing = false
             set(value) {
@@ -4381,7 +4569,7 @@ class VideoToolsActivity : AppCompatActivity() {
             val cy = height / 2f
             val r = Math.min(width, height) / 2f
             val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
+                color = pinkCard
                 style = Paint.Style.FILL
             }
             canvas.drawCircle(cx, cy, r, bg)
@@ -5191,10 +5379,14 @@ class VideoToolsActivity : AppCompatActivity() {
 
     private fun showCutterScreen() {
         // v0.1.200: FIXED screen (no ScrollView) — everything on
-        // ONE screen: compact file card, 300dp preview, 96dp
-        // timeline, Start/Clip/End row, Cut Clip pinned to the
-        // bottom. The Split row was REMOVED (user 2026-11-28) —
-        // its space went to the taller preview (220dp -> 300dp).
+        // ONE screen: compact file card, FLEXIBLE preview (weight
+        // 1, fills the screen — v0.1.213, no empty space), 96dp
+        // timeline, Start/Clip/End row, Cut Clip right below the
+        // content. The Split row was REMOVED (user 2026-11-28).
+        // v0.1.213 (user 2026-12-01 07:37 IST): the weight-1
+        // spacer that pinned "Cut Clip" to the bottom is GONE —
+        // it was the empty space. The flexible preview now
+        // absorbs the space instead.
         val content = newFixedToolOverlay("Video Cutter")
         val card = fileInfoCard()
         (card.getChildAt(0) as? TextView)?.let {
@@ -5205,11 +5397,22 @@ class VideoToolsActivity : AppCompatActivity() {
         val durationMs = probeInfo?.durationMs ?: 0L
         cutStartMs = 0L
         cutEndMs = durationMs
-        // Preview 300dp — tap toggles play/pause in place.
+        // Preview — FLEXIBLE height (v0.1.213, user 2026-12-01
+        // 07:37 IST): "Space management crt aa panitu, Empty space
+        // a ilama." The preview was a fixed 300dp and a weight-1
+        // spacer below pushed "Cut Clip" to the bottom, leaving a
+        // big EMPTY gap between "Ready" and the button. Now the
+        // preview itself takes weight 1 and grows to fill the
+        // screen, so there is no empty space anywhere — Preview,
+        // a little space, Play/Reset, a little space, timeline,
+        // times, then Cut Clip right below. Minimum 240dp so it
+        // never collapses on short screens. Tap toggles
+        // play/pause in place.
         val preview = ExoVideoView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(300)
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
             ).apply { topMargin = dp(12) }
+            minimumHeight = dp(240)
         }
         inputUri?.let { preview.setVideoURI(it) }
         content.addView(preview)
@@ -5223,7 +5426,11 @@ class VideoToolsActivity : AppCompatActivity() {
         val playBtn = PlayPauseButton(this).apply {
             isClickable = true
             isFocusable = true
-            layoutParams = LinearLayout.LayoutParams(dp(56), dp(56))
+            // v0.1.213 (user 2026-12-01 07:33 IST): 56dp was too
+            // big ("Size perusa iruku... Need Perfect size and
+            // place"). Now 48dp — the standard touch target,
+            // compact and professional.
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
         }
         fun refreshPlayState() {
             try {
@@ -5231,6 +5438,14 @@ class VideoToolsActivity : AppCompatActivity() {
             } catch (_: Throwable) {
             }
         }
+        // v0.1.213 (user 2026-12-01 07:31 IST): Reset was a small
+        // pill (~34dp tall) next to the Play circle — the mismatch
+        // made the row look "worst". Now the Reset pill is the SAME
+        // height as Play with its text vertically centred, so the
+        // two controls sit perfectly aligned in one professional
+        // row. Reset is used ONLY here.
+        // v0.1.213 (user 2026-12-01 07:33 IST): 56dp was too big
+        // ("Size perusa iruku"). Both buttons are now 48dp.
         fun cutterPill(label: String, onClick: () -> Unit): TextView {
             return TextView(this).apply {
                 text = label
@@ -5240,17 +5455,17 @@ class VideoToolsActivity : AppCompatActivity() {
                 setTextColor(getColor(R.color.hakunaa_text))
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(18).toFloat()
+                    cornerRadius = dp(24).toFloat()
                     setColor(Color.WHITE)
                     setStroke(dp(1), Color.parseColor("#CFD8DC"))
                 }
-                setPadding(dp(14), dp(8), dp(14), dp(8))
+                setPadding(dp(20), dp(8), dp(20), dp(8))
                 isClickable = true
                 isFocusable = true
                 setOnClickListener { onClick() }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
+                    dp(48)
                 ).apply { marginStart = dp(8) }
             }
         }
@@ -5273,6 +5488,15 @@ class VideoToolsActivity : AppCompatActivity() {
             }
         }
         controlsRow.addView(playBtn)
+        // v0.1.213 (user 2026-12-01 07:35 IST): "Okk, play button
+        // Left end laa.. Reset button right end la place
+        // panitalam." A weight-1 spacer between Play and Reset
+        // pushes Reset to the RIGHT end while Play stays at the
+        // LEFT end. Both are 48dp (approved 07:35 IST).
+        val controlsSpacer = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 0, 1f)
+        }
+        controlsRow.addView(controlsSpacer)
         controlsRow.addView(resetBtn)
         content.addView(controlsRow)
         preview.setOnClickListener {
@@ -5385,14 +5609,12 @@ class VideoToolsActivity : AppCompatActivity() {
             }
         }.start()
         val pv = addProgressViews(content)
-        // v0.1.200: spacer pins "Cut Clip" to the bottom (the Split
-        // row was removed — its space went to the taller preview).
-        val spacer = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
-            )
-        }
-        content.addView(spacer)
+        // v0.1.213 (user 2026-12-01 07:37 IST): the weight-1
+        // spacer that pinned "Cut Clip" to the bottom is REMOVED
+        // — it WAS the empty space (a big white gap between
+        // "Ready" and the button). The flexible preview above now
+        // absorbs the space, so "Cut Clip" sits right below the
+        // content with no empty gap.
         val cutBtn = actionButton("Cut Clip") {
             if (cutEndMs <= cutStartMs) {
                 toast("End must be after Start")
