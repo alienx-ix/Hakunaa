@@ -7454,7 +7454,11 @@ class VideoToolsActivity : AppCompatActivity() {
         // "Smart": the worker picks ONE CRF per video from its
         // bitrate (multiSmartCrf, v0.1.219) and runs Quick's
         // compressBest once — no 3-encode Smart.
-        box.addView(sectionLabel("QUALITY"))
+        // v0.1.223: QUALITY label topMargin 8dp (not 16dp) — the
+        // screen must fit with NO scroll on ~800dp phones.
+        box.addView(sectionLabel("QUALITY").apply {
+            (layoutParams as LinearLayout.LayoutParams).topMargin = dp(8)
+        })
         val multiQualityBoxes = listOf(
             Triple("High", "CRF 23  •  20–40% smaller", "High"),
             Triple("Balanced", "CRF 28  •  40–60% smaller", "Balanced"),
@@ -7471,9 +7475,15 @@ class VideoToolsActivity : AppCompatActivity() {
             multiQualityRows.add(row)
             box.addView(row)
         }
-        box.addView(sectionLabel("RESOLUTION").apply {
-            (layoutParams as LinearLayout.LayoutParams).topMargin = dp(24)
-        })
+        // v0.1.223 (user 2026-12-01 20:42 IST, phone test): Options
+        // screen STILL scrolled — the 24dp section gaps (v0.1.222
+        // space management) made the content too tall. Gaps back to
+        // 16dp, bottom bar topMargin 8dp, QUALITY label topMargin
+        // 8dp, SPEED grid topMargin 4dp, Per Video row padding
+        // 10dp vertical — ~56dp saved in total, so the screen fits
+        // with NO scroll even on ~800dp phones. ONLY the Options
+        // screen changed.
+        box.addView(sectionLabel("RESOLUTION"))
         box.addView(chipRow(multiResolutions, multiResolutions.indexOf(multiResLabel(multiRes))) { idx ->
             multiRes = when (multiResolutions[idx]) {
                 "1080p" -> VideoCompressor.Resolution.P1080
@@ -7503,7 +7513,7 @@ class VideoToolsActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(24) }
+            ).apply { topMargin = dp(16) }
         }
         speedHead.addView(TextView(this).apply {
             text = "SPEED"
@@ -7528,7 +7538,7 @@ class VideoToolsActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
+            ).apply { topMargin = dp(4) }
         }
         for (rowStart in multiPresetNames.indices step 2) {
             val row = LinearLayout(this).apply {
@@ -7566,7 +7576,7 @@ class VideoToolsActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(24) }
+            ).apply { topMargin = dp(16) }
         })
         // Per Video row — opens the per-video list (preview rows
         // with a Menu Button per video).
@@ -7579,11 +7589,11 @@ class VideoToolsActivity : AppCompatActivity() {
                 setColor(Color.WHITE)
                 setStroke(dp(1), pinkBorder)
             }
-            setPadding(dp(14), dp(14), dp(14), dp(14))
+            setPadding(dp(14), dp(10), dp(14), dp(10))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(24) }
+            ).apply { topMargin = dp(16) }
             isClickable = true
             isFocusable = true
             setOnClickListener { showMultiPerVideoScreen() }
@@ -7608,7 +7618,7 @@ class VideoToolsActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(12) }
+            ).apply { topMargin = dp(8) }
         }
         bar.addView(popupPillButton("Back", false) {
             showMultiListScreen()
