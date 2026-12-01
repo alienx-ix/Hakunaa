@@ -378,12 +378,18 @@ class VideoToolsActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
             isClickable = true
             isFocusable = true
-            // v0.1.214 (user 2026-12-01 07:54 IST): padding 12dp ->
-            // 8dp vertical — saves 8dp per row x 4 QUALITY rows =
-            // 32dp, so Quick fits on ONE fixed screen with no
-            // scroll. optionRow is used ONLY by Quick's QUALITY
-            // rows (buildQuickOptions), so this touches nothing else.
-            setPadding(dp(14), dp(8), dp(14), dp(8))
+            // v0.1.215 (user 2026-12-01 08:15 IST, screenshot
+            // 37407_28_hzkx.jpg): "En mela Boxes size romba small
+            // pana medium a perfect a irukanum high medium low
+            // buttons lam." The v0.1.214 padding cut (12dp -> 8dp)
+            // made the QUALITY boxes TOO SMALL and left empty
+            // space at the bottom. Now 10dp vertical — MEDIUM
+            // (between the original 12dp and the too-small 8dp),
+            // perfect size, and the content fills the screen
+            // better so the bottom gap shrinks. optionRow is used
+            // ONLY by Quick's QUALITY rows, so this touches
+            // nothing else.
+            setPadding(dp(14), dp(10), dp(14), dp(10))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -2020,23 +2026,31 @@ class VideoToolsActivity : AppCompatActivity() {
             // 37404_26_734q.jpg): the "More" chip was DAMAGED —
             // its text wrapped to 2 lines ("Mor" / "e") because
             // the 5 chips (Original/1080/720/480/More) were ~1dp
-            // too wide for one row. Each chip now uses 8dp
-            // horizontal padding (was 14dp) and maxLines = 1, so
-            // all 5 fit on ONE line with no wrapping and perfect
-            // alignment. v0.1.214 GLOBAL (user 2026-12-01 07:59
-            // IST): "En Mobile ku matu ilaa.. Perfect aa global
-            // aa Ella Device kum, excellent a fit aaganum." The
-            // row is sized in dp (not hard-coded to the user's
-            // 411dp phone): 5 chips + gaps = ~304dp, so it fits
-            // every standard phone width (360dp+ content ~328dp)
-            // with room to spare, not just this phone. The gap
-            // is 6dp and the last chip has no end margin, so the
-            // row uses the full width evenly. Quick ONLY.
-            c.setPadding(dp(8), dp(10), dp(8), dp(10))
+            // too wide for one row. Each chip uses 8dp horizontal
+            // padding and maxLines = 1, so all 5 fit on ONE line
+            // with no wrapping. v0.1.214 GLOBAL (user 2026-12-01
+            // 07:59 IST): "En Mobile ku matu ilaa.. Perfect aa
+            // global aa Ella Device kum, excellent a fit aaganum."
+            // v0.1.215 (user 2026-12-01 08:15 IST, screenshot
+            // 37407_28_hzkx.jpg): "resolution options um inu
+            // perusa veikalam perfect size la, now romba small
+            // Extra empty spaces tha varuthu... right end vara
+            // options veikalam perfect size laa." The v0.1.214
+            // chips were TOO SMALL and stopped short of the right
+            // end. Now each chip keeps WRAP_CONTENT width PLUS
+            // weight 1f — LinearLayout first sizes it to its
+            // text, then shares the row's leftover space equally,
+            // so every chip grows wider AND the row fills to the
+            // right end in perfect size. Vertical padding is 12dp
+            // (taller, bigger chips). "Original" keeps its natural
+            // (longer) width, so it never squeezes or wraps.
+            // Quick ONLY.
+            c.setPadding(dp(8), dp(12), dp(8), dp(12))
             c.maxLines = 1
             c.layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f
             ).apply { marginEnd = dp(6) }
             mainChips.add(c)
             row.addView(c)
@@ -2053,11 +2067,14 @@ class VideoToolsActivity : AppCompatActivity() {
         }
         // v0.1.214: same anti-wrap fix as the main chips (8dp
         // padding, single line) — global fit, see above.
-        moreChip.setPadding(dp(8), dp(10), dp(8), dp(10))
+        // v0.1.215: same as the main chips — weight 1f so it grows
+        // with the row to the right end, 12dp vertical padding.
+        moreChip.setPadding(dp(8), dp(12), dp(8), dp(12))
         moreChip.maxLines = 1
         moreChip.layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            1f
         ).apply { marginEnd = dp(0) }
         row.addView(moreChip)
         refresh()
@@ -5586,7 +5603,7 @@ class VideoToolsActivity : AppCompatActivity() {
             tvEnd.text = "End  ${formatClock(cutEndMs)}"
         }
         // Range-play polling (v0.1.214): a Handler that checks the
-        // playback position every 100ms while the video plays and
+        // playback position every 33ms while the video plays and
         // auto-pauses at the cut end, moving the playhead as it
         // goes. Defined here (before the Reset listener) because
         // Reset calls stopPlayPoll(). The Runnable stops itself
@@ -5608,7 +5625,16 @@ class VideoToolsActivity : AppCompatActivity() {
                         return
                     }
                     trimView.playheadMs = pos
-                    playHandler.postDelayed(this, 100L)
+                    // v0.1.215 (user 2026-12-01 08:15 IST): "Split
+                    // tool la lag aaguthu, line move aaguthu but epo
+                    // aachu all time ila, perfect smooth aa mathanum
+                    // adha." The 100ms poll (10fps) made the
+                    // playhead jump in visible steps and sometimes
+                    // look frozen. Now 33ms (~30fps) — the line
+                    // travels perfectly smooth, like professional
+                    // apps. The playhead draw is a single rect, so
+                    // 30fps is cheap.
+                    playHandler.postDelayed(this, 33L)
                 } catch (_: Throwable) {
                 }
             }
@@ -5678,7 +5704,9 @@ class VideoToolsActivity : AppCompatActivity() {
                     preview.seekTo(cutStartMs.toInt())
                     trimView.playheadMs = cutStartMs
                     preview.start()
-                    playHandler.postDelayed(playPoll, 100L)
+                    // v0.1.215: 33ms poll for a smooth playhead
+                    // (see the note at the poll loop above).
+                    playHandler.postDelayed(playPoll, 33L)
                 }
                 refreshPlayState()
             } catch (_: Throwable) {
