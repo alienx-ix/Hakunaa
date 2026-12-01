@@ -220,21 +220,28 @@ object VideoCompressor {
         outputPath: String,
         crf: Int,
         codec: Codec = Codec.H264,
-        preset: String = Presets.VIDEO_PRESET,
+        preset: String = "",
         hasAudio: Boolean = true,
         resolution: Resolution = Resolution.ORIGINAL
     ): Array<String> {
         val args = mutableListOf<String>()
         args += "-i"; args += inputPath
         args += "-c:v"; args += codec.ffmpegName
-        // No "-preset" option. The reference app uses "-preset fast",
-        // but "fast" trades compression efficiency for speed — on an
+        // "-preset" ONLY when the caller passes one (v0.1.220:
+        // Multi's SPEED option). Empty preset = NO "-preset" flag,
+        // so libx264 uses its default "medium" — the current
+        // behaviour for every other tool (Quick, Advanced, Convert,
+        // WhatsApp). The reference app uses "-preset fast", but
+        // "fast" trades compression efficiency for speed — on an
         // already-compressed video it produced a BIGGER file (11.7 MB
-        // → 12.0 MB). libx264's default preset "medium" compresses
-        // better (smaller files) at the same CRF, so we leave the
-        // preset out and let libx264 use its default. The user asked
-        // for the BEST compression, not the fastest — so efficiency
-        // wins over speed here.
+        // → 12.0 MB). "medium" compresses better (smaller files) at
+        // the same CRF. Multi passes "veryfast"/"ultrafast" for
+        // speed; the ladder still guarantees the file is never
+        // bigger and saves >=10% when possible, so the speed
+        // tradeoff is safe there.
+        if (preset.isNotEmpty()) {
+            args += "-preset"; args += preset
+        }
         args += "-crf"; args += crf.toString()
         args += "-pix_fmt"; args += "yuv420p"
         // Resolution: only scale when the user picked one. ORIGINAL
@@ -395,7 +402,11 @@ object VideoCompressor {
     ) {
         try {
             executeCommand(
-                buildCommand(inputPath, outputPath, crf, codec, Presets.VIDEO_PRESET, true, resolution),
+                // v0.1.220: "" = no "-preset" flag (libx264 "medium"),
+                // the behaviour before the Multi SPEED option. Only
+                // Multi passes a preset; every other caller stays on
+                // "medium", untouched.
+                buildCommand(inputPath, outputPath, crf, codec, "", true, resolution),
                 onProgress, onDone
             )
         } catch (t: Throwable) {
@@ -425,7 +436,12 @@ object VideoCompressor {
         codec: Codec = Codec.H264,
         resolution: Resolution = Resolution.ORIGINAL,
         onProgress: (Int) -> Unit,
-        onDone: (Boolean, String) -> Unit
+        onDone: (Boolean, String) -> Unit,
+        // v0.1.220: FFmpeg preset, "" = no "-preset" flag (libx264
+        // "medium", the current behaviour). Only Multi passes one
+        // (its SPEED option); Quick and every other caller leave it
+        // "" and are untouched.
+        preset: String = ""
     ) {
         // Escalation ladder: each step compresses harder than the last,
         // but NEVER by dropping resolution on its own — resolution is
@@ -437,7 +453,7 @@ object VideoCompressor {
         if (crf < 38) attempts += 38 to resolution
         // De-duplicate (e.g. user already picked CRF 33).
         val uniqueAttempts = attempts.distinct()
-        runLadderAttempt(inputPath, outputPath, inputSize, codec, uniqueAttempts, 0, null, null, onProgress, onDone)
+        runLadderAttempt(inputPath, outputPath, inputSize, codec, uniqueAttempts, 0, null, null, onProgress, onDone, preset = preset)
     }
 
     /**
@@ -464,7 +480,8 @@ object VideoCompressor {
         targetBytes: Long?,
         bestFile: java.io.File?,
         onProgress: (Int) -> Unit,
-        onDone: (Boolean, String) -> Unit
+        onDone: (Boolean, String) -> Unit,
+        preset: String = ""
     ) {
         if (index >= attempts.size) {
             val best = bestFile
@@ -493,7 +510,7 @@ object VideoCompressor {
         val attemptFile = java.io.File("$outputPath.try$index.mp4")
         try {
             executeCommand(
-                buildCommand(inputPath, attemptFile.absolutePath, crf, codec, Presets.VIDEO_PRESET, true, resolution),
+                buildCommand(inputPath, attemptFile.absolutePath, crf, codec, preset, true, resolution),
                 onProgress
             ) { ok, message ->
                 if (!ok) {
@@ -526,12 +543,12 @@ object VideoCompressor {
                         } else {
                             try { attemptFile.delete() } catch (_: Throwable) { }
                         }
-                        runLadderAttempt(inputPath, outputPath, inputSize, codec, attempts, index + 1, targetBytes, newBest, onProgress, onDone)
+                        runLadderAttempt(inputPath, outputPath, inputSize, codec, attempts, index + 1, targetBytes, newBest, onProgress, onDone, preset = preset)
                     }
                     else -> {
                         // Not smaller — discard, try harder.
                         try { attemptFile.delete() } catch (_: Throwable) { }
-                        runLadderAttempt(inputPath, outputPath, inputSize, codec, attempts, index + 1, targetBytes, bestFile, onProgress, onDone)
+                        runLadderAttempt(inputPath, outputPath, inputSize, codec, attempts, index + 1, targetBytes, bestFile, onProgress, onDone, preset = preset)
                     }
                 }
             }

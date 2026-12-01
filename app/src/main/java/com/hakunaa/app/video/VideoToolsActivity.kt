@@ -223,6 +223,22 @@ class VideoToolsActivity : AppCompatActivity() {
     private var multiQuality = "Balanced" // global default (Quick default)
     private var multiRes = VideoCompressor.Resolution.ORIGINAL // global
     private var multiCodec = VideoCompressor.Codec.H264 // global
+    // v0.1.220 (user 2026-12-01 17:27 IST): "ila ta option screen
+    // la preset speed um veikalam" — a SPEED option on the Options
+    // screen (global, like Quality/Resolution). "Fast" (veryfast) is
+    // the default: Multi was "very very worst" slow (59-sec video =
+    // 5 min on the "medium" preset). "Best Quality" = "" (no -preset
+    // flag = libx264 "medium", the old behaviour). Multi ONLY —
+    // Quick, Advanced, Convert and WhatsApp never pass a preset, so
+    // they are untouched.
+    private var multiPreset = "Fast" // global SPEED default
+    /** FFmpeg preset string for the SPEED option. "" = no -preset
+     *  flag (libx264 default "medium", best compression). */
+    private fun multiPresetFfmpeg(): String = when (multiPreset) {
+        "Fastest" -> "ultrafast"
+        "Best Quality" -> ""
+        else -> "veryfast" // "Fast"
+    }
     private var multiWorkerAlive = false
     private var multiCancelled = false
     private var multiRoot: View? = null // overlay root of the Compress screen
@@ -7462,6 +7478,26 @@ class VideoToolsActivity : AppCompatActivity() {
                 else -> VideoCompressor.Resolution.ORIGINAL
             }
         })
+        // v0.1.220 (user 2026-12-01 17:27 IST): "ila ta option
+        // screen la preset speed um veikalam" — SPEED option on the
+        // Options screen (global, like Quality/Resolution). Fast is
+        // the default (Multi was 5 min for a 59-sec video on
+        // "medium"); Best Quality keeps the old "medium" behaviour.
+        box.addView(sectionLabel("SPEED"))
+        val multiPresetBoxes = listOf(
+            Triple("Fastest", "Ultrafast  •  quickest, lower quality", "Fastest"),
+            Triple("Fast", "Very fast  •  quick, good quality", "Fast"),
+            Triple("Best Quality", "Medium  •  best compression, slowest", "Best Quality")
+        )
+        val multiPresetRows = mutableListOf<LinearLayout>()
+        for ((name, detail, value) in multiPresetBoxes) {
+            val row = optionRow(name, detail, multiPreset == value) {
+                multiPreset = value
+                for ((i, r) in multiPresetRows.withIndex()) setOptionRowSelected(r, multiPresetBoxes[i].third == multiPreset)
+            }
+            multiPresetRows.add(row)
+            box.addView(row)
+        }
         // Codec REMOVED from this screen (user 2026-12-01 16:04
         // IST: "Codec vendam inga"). Global codec stays H.264
         // (default). Codec is also removed from the Per Video
@@ -8401,8 +8437,20 @@ class VideoToolsActivity : AppCompatActivity() {
         // CURRENT speed, and it stays hidden (etaSec = -1 → the row
         // shows just "Compressing…") until 10%, so no absurd early
         // number ever shows.
-        val etaSamples = mutableListOf<Pair<Long, Int>>() // (timeMs, pct)
+        // v0.1.220: the ladder's rung count, computed the same way
+        // compressBest builds it (crf, then 33 if crf < 33, then 38
+        // if crf < 38, deduped) — the progress lambda below needs
+        // it to scale the attempts into one bar. (crf is computed
+        // here, not below the lock: the lambda is created here, so
+        // it must see it.)
+        val crf = if (quality == "Smart") multiSmartCrf(item) else multiCrfFor(quality)
+        val ladderCrfs = mutableListOf(crf)
+        if (crf < 33) ladderCrfs += 33
+        if (crf < 38) ladderCrfs += 38
+        val totalAttempts = ladderCrfs.distinct().size
+        val etaSamples = mutableListOf<Pair<Long, Int>>() // (timeMs, scaled pct)
         var lastPct = 0 // v0.1.219: detect a ladder restart (below)
+        var attemptIdx = 0 // v0.1.220: which ladder attempt is running
         val onProgress: (Int) -> Unit = { p ->
             // The user left the Multi screen (X) while this video
             // was encoding: stop the encode now instead of letting
@@ -8413,30 +8461,45 @@ class VideoToolsActivity : AppCompatActivity() {
                 try { VideoCompressor.cancel() } catch (_: Throwable) { }
             }
             val pct = p.coerceIn(0, 100)
-            // v0.1.219 (verify pass, user 2026-12-01 16:42 IST:
-            // "Multi la mattu algorithm enanu once verify pani
-            // paru, Excellent a work aaganum"): the ladder
-            // (compressBest) restarts progress at 0% for each new
-            // attempt. When the progress drops sharply, the old ETA
-            // samples belong to the finished attempt — clear them
-            // so the ETA restarts cleanly with the new attempt
-            // instead of hiding for 15 s (the old samples would
-            // make the speed negative, so etaSec stayed -1 until
-            // they aged out).
-            if (pct < lastPct - 10) etaSamples.clear()
+            // v0.1.220 (user 2026-12-01 17:21 IST, screenshots
+            // 37455_9_n3vr.jpg 17:20 + 37456_8_jb9l.jpg 17:21):
+            // "Again Loop aguthu." The first video went 58% (17:20)
+            // then 22% (17:21) — and the overall bar 11% → 4%.
+            // That is the compressBest ladder: each attempt reports
+            // its own 0→100%, so when attempt 1 finishes and
+            // attempt 2 starts, the % drops back and it LOOKS like
+            // a loop (the v0.1.217 complaint all over again). The
+            // ladder's RESULTS are what the user asked for (Quick's
+            // function), but the DISPLAY must be one smooth job per
+            // video. So the attempts are scaled into ONE continuous
+            // 0–100% bar: attempt i fills the slice
+            // [i/totalAttempts, (i+1)/totalAttempts]. The displayed
+            // % — and the overall bar, which is built from it —
+            // never goes backwards now. The ETA samples use the
+            // scaled % too, so the ETA follows the displayed bar
+            // (worst-case: it assumes the remaining attempts also
+            // run, so a video that finishes on attempt 1 simply
+            // finishes earlier than the ETA — never later). The
+            // sharp-drop test still clears the old ETA samples (the
+            // v0.1.219 fix) — they belong to the finished attempt.
+            if (pct < lastPct - 10) {
+                etaSamples.clear()
+                if (attemptIdx < totalAttempts - 1) attemptIdx++
+            }
             lastPct = pct
-            item.progress = pct
+            val scaledPct = ((attemptIdx * 100 + pct) / totalAttempts).coerceIn(0, 100)
+            item.progress = scaledPct
             val nowMs = System.currentTimeMillis()
-            etaSamples.add(nowMs to pct)
+            etaSamples.add(nowMs to scaledPct)
             while (etaSamples.size > 1 && nowMs - etaSamples.first().first > 15_000) {
                 etaSamples.removeAt(0)
             }
-            item.etaSec = if (pct >= 10 && etaSamples.size >= 2) {
+            item.etaSec = if (scaledPct >= 10 && etaSamples.size >= 2) {
                 val (t0, p0) = etaSamples.first()
                 val (t1, p1) = etaSamples.last()
                 val dtSec = (t1 - t0) / 1000.0
                 val dp = (p1 - p0).toDouble()
-                if (dtSec >= 3.0 && dp > 0) ((100.0 - pct) / (dp / dtSec)).toLong() else -1L
+                if (dtSec >= 3.0 && dp > 0) ((100.0 - scaledPct) / (dp / dtSec)).toLong() else -1L
             } else -1L
             runOnUiThread {
                 multiUpdateRowProgress(item)
@@ -8462,11 +8525,13 @@ class VideoToolsActivity : AppCompatActivity() {
             // multiSmartCompress (3 encodes: 23/28/33, keep
             // smallest) is gone. The ladder stops at the first
             // rung that saves >=10%, so it is usually 1 encode.
-            val crf = if (quality == "Smart") multiSmartCrf(item) else multiCrfFor(quality)
+            // (crf is computed above onProgress — v0.1.220 moved it
+            // up so the progress lambda can count the ladder rungs.)
             val latch = CountDownLatch(1)
             VideoCompressor.compressBest(
                 item.file.absolutePath, outFile.absolutePath, item.size,
                 crf, codec, res,
+                preset = multiPresetFfmpeg(),
                 onProgress = onProgress,
                 onDone = { ok, note ->
                     doneOk = ok
