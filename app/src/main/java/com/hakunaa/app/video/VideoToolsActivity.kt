@@ -2481,8 +2481,19 @@ class VideoToolsActivity : AppCompatActivity() {
         if (!engineGuard()) return
         resultBox.removeAllViews()
         val out = File(cacheDir, "hakunaa_quick_${System.currentTimeMillis()}.mp4")
+        // v0.1.248 (user 2026-12-02 19:13 IST): Cancel button in
+        // the Quick popup — same pattern as Convert (v0.1.199) and
+        // Advanced (v0.1.236). Stops the encode + closes the popup;
+        // onDone returns silently (a cancel is not a failure).
+        var cancelled = false
         val loading = showCompressLoadingDialog(
-            "CRF $quickCrf  •  ${quickCodec.name}  •  ${quickRes.label}"
+            "CRF $quickCrf  •  ${quickCodec.name}  •  ${quickRes.label}",
+            showCancel = true,
+            onCancel = {
+                cancelled = true
+                VideoCompressor.cancel()
+                VideoToolsEngine.cancel()
+            }
         )
         // v0.1.245: notification during Quick compress (user
         // 2026-12-02 18:47 IST: "Ella place layu Fix paniyachaa?"
@@ -2507,6 +2518,9 @@ class VideoToolsActivity : AppCompatActivity() {
                     } catch (_: Throwable) {
                     }
                     hideSingleCompressNotification()
+                    // v0.1.248: user-cancelled — back to the Quick
+                    // screen, silently (a cancel is not a failure).
+                    if (cancelled) return@runOnUiThread
                     if (ok) {
                         // No direct save — result screen first.
                         showQuickResult(out)
@@ -2693,6 +2707,24 @@ class VideoToolsActivity : AppCompatActivity() {
             ).apply { topMargin = dp(8) }
         }
         smartCard.addView(smartPct)
+        // v0.1.248 (user 2026-12-02 19:13 IST): Cancel button in
+        // the Smart popup — same pattern as Advanced (v0.1.236).
+        // Stops the current encode + closes the popup; the runOne
+        // chain checks smartCancelled and stops (no next version,
+        // no results — a cancel is not a failure).
+        var smartCancelled = false
+        val smartCancelBtn = popupPillButton("Cancel", false) {
+            smartCancelled = true
+            try { smartDialog.dismiss() } catch (_: Throwable) { }
+            hideSingleCompressNotification()
+            VideoCompressor.cancel()
+            VideoToolsEngine.cancel()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(48)
+            ).apply { topMargin = dp(16) }
+        }
+        smartCard.addView(smartCancelBtn)
         smartOuter.addView(smartCard)
         smartDialog.setContentView(smartOuter)
         smartDialog.window?.setLayout(
@@ -2854,6 +2886,14 @@ class VideoToolsActivity : AppCompatActivity() {
             onResults?.invoke()
         }
         fun runOne(index: Int) {
+            // v0.1.248: user cancelled via the Smart popup Cancel
+            // button — stop the chain (no next version, no results).
+            // The popup is already dismissed and the notification
+            // hidden by the Cancel button.
+            if (smartCancelled) {
+                smartRunning = false
+                return
+            }
             if (index >= specs.size) {
                 finalizeResults()
                 return
@@ -2877,6 +2917,13 @@ class VideoToolsActivity : AppCompatActivity() {
                 { p -> runOnUiThread { pv.progress.progress = p; smartBar.progress = p; smartPct.text = "$p%" } },
                 { ok, _ ->
                     runOnUiThread {
+                        // v0.1.248: user cancelled — stop here (no
+                        // partial result, no next version). runOne's
+                        // top check also guards the chain.
+                        if (smartCancelled) {
+                            smartRunning = false
+                            return@runOnUiThread
+                        }
                         if (ok && out.exists() && out.length() > 0) {
                             if (inputSize <= 0 || out.length() < inputSize) {
                                 made.add(Triple(label, out, out.length()))
@@ -5480,7 +5527,20 @@ class VideoToolsActivity : AppCompatActivity() {
         }
         val out = File(cacheDir, "hakunaa_rotate_${System.currentTimeMillis()}.mp4")
         val label = rotateTransformLabel()
-        val loading = showCompressLoadingDialog(label, "Rotating…")
+        // v0.1.248 (user 2026-12-02 19:13 IST): Cancel button in
+        // the Rotate popup — same pattern as Convert (v0.1.199) and
+        // Advanced (v0.1.236). Stops the encode + closes the popup;
+        // onDone returns silently (a cancel is not a failure).
+        var cancelled = false
+        val loading = showCompressLoadingDialog(
+            label, "Rotating…",
+            showCancel = true,
+            onCancel = {
+                cancelled = true
+                VideoCompressor.cancel()
+                VideoToolsEngine.cancel()
+            }
+        )
         // v0.1.245: notification during Rotate (user 2026-12-02
         // 18:47 IST: notification in ALL tools).
         showSingleCompressNotification("Rotating video…")
@@ -5491,6 +5551,9 @@ class VideoToolsActivity : AppCompatActivity() {
                 } catch (_: Throwable) {
                 }
                 hideSingleCompressNotification()
+                // v0.1.248: user-cancelled — back to the Rotate
+                // screen, silently (a cancel is not a failure).
+                if (cancelled) return@runOnUiThread
                 if (ok && out.exists() && out.length() > 0) {
                     // v0.1.199: NO direct save — result screen first.
                     showRotateResult(out)
@@ -9150,7 +9213,13 @@ class VideoToolsActivity : AppCompatActivity() {
      *  actually shows. No-op on older Android or when already
      *  granted. The result is ignored — the foreground-service
      *  notification posts either way. */
-    private fun requestMultiNotifPermission() {
+    // v0.1.247 (user 2026-12-02 19:11 IST): renamed from
+    // requestMultiNotifPermission — the permission was ONLY asked
+    // in Multi, so opening Quick / Smart / Advanced FIRST never
+    // asked and no notification appeared. Now called from
+    // showSingleCompressNotification, so the FIRST compress in ANY
+    // tool asks for it (no-op once granted).
+    private fun requestCompressNotifPermission() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
         if (ContextCompat.checkSelfPermission(
                 this, Manifest.permission.POST_NOTIFICATIONS
@@ -9174,6 +9243,13 @@ class VideoToolsActivity : AppCompatActivity() {
     // enough. Cancelled when the encode finishes / is cancelled /
     // the Activity is destroyed, so no stale notification stays.
     private fun showSingleCompressNotification(text: String) {
+        // v0.1.247 (user 2026-12-02 19:11 IST): ask for the
+        // permission HERE — the user found it was only asked in
+        // Multi, so opening Quick / Smart / Advanced first never
+        // asked and no notification appeared. Requesting here covers
+        // every tool that shows a notification (no-op once granted,
+        // and a no-op on Android < 13).
+        requestCompressNotifPermission()
         try {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -9219,8 +9295,9 @@ class VideoToolsActivity : AppCompatActivity() {
         // v0.1.228: ask for the notification permission (Android
         // 13+) so the "compress is running" notification actually
         // shows. Only asked once — if already granted (or on older
-        // Android) this does nothing.
-        requestMultiNotifPermission()
+        // Android) this does nothing. (v0.1.247: renamed to
+        // requestCompressNotifPermission.)
+        requestCompressNotifPermission()
         MultiCompressService.start(this)
         runOnUiThread { multiRefreshBottomBar() }
         Thread {
