@@ -16,6 +16,7 @@ import android.graphics.drawable.ColorDrawable
 import android.content.ClipData
 import android.graphics.Outline
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -4260,6 +4261,24 @@ class VideoToolsActivity : AppCompatActivity() {
             ).apply { topMargin = dp(8) }
         }
         progCard.addView(progPct)
+        // v0.1.236 (user 2026-12-02 14:46 IST): "compress stop with
+        // close popup" — the Advanced progress popup had NO close
+        // option (setCancelable(false), no button). Add a Cancel
+        // button (same style as Convert's, v0.1.199): stops the
+        // encode + closes the popup. onDone returns silently on a
+        // cancel (not a failure).
+        var advCancelled = false
+        val advCancelBtn = popupPillButton("Cancel", false) {
+            advCancelled = true
+            try { progDialog.dismiss() } catch (_: Throwable) { }
+            try { VideoCompressor.cancel() } catch (_: Throwable) { }
+            try { VideoToolsEngine.cancel() } catch (_: Throwable) { }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(48)
+            ).apply { topMargin = dp(16) }
+        }
+        progCard.addView(advCancelBtn)
         progOuter.addView(progCard)
         progDialog.setContentView(progOuter)
         progDialog.window?.setLayout(
@@ -4270,9 +4289,35 @@ class VideoToolsActivity : AppCompatActivity() {
         pv.status.text = "Compressing… $modeText, ${advCodec.name}, ${advRes.label}, ${advFormat.uppercase()}"
         pv.result.text = ""
         resultBox.removeAllViews()
+        // v0.1.235 (user 2026-12-02 14:19 IST): Advanced auto-switch
+        // — SAME rule as Multi (v0.1.231), SILENT (user confirmed
+        // 14:19 IST: "silent a than"). If the user picked Ultra Slow
+        // ("veryslow") but the video is low-bitrate (Smart CRF 38,
+        // <500 kbps), Ultra Slow is useless — same size, much longer
+        // time. So at ENCODE time, silently switch the preset to
+        // "veryfast" (long video, >3 min) or "fast" (short video),
+        // whichever is best. High-bitrate videos keep veryslow. The
+        // UI still shows "Ultra Slow" as selected. The CRF/bitrate
+        // the user set is UNTOUCHED — only the preset is switched
+        // (no CRF +2 here, unlike Multi v0.1.229: Advanced users set
+        // their CRF deliberately).
+        val effAdvPreset: String = run {
+            if (advPreset != "veryslow") return@run advPreset
+            val durMs = probeInfo?.durationMs ?: 0L
+            val durSec = (durMs / 1000.0).coerceAtLeast(1.0)
+            val bitrateKbps = (inputSize * 8.0 / 1000.0) / durSec
+            val smartCrf = when {
+                bitrateKbps >= 3000 -> 23
+                bitrateKbps >= 1200 -> 28
+                bitrateKbps >= 500 -> 33
+                else -> 38
+            }
+            if (smartCrf < 38) return@run "veryslow"
+            if (durMs > 180000L) "veryfast" else "fast"
+        }
         val opts = VideoToolsEngine.AdvancedOptions(
             advCrf, advUseBitrate, advBitrateMbps, advRes, advFps, advCodec,
-            advAudioKeep, advAudioBitrate, advTwoPass, advFormat, advPreset,
+            advAudioKeep, advAudioBitrate, advTwoPass, advFormat, effAdvPreset,
             advDenoise, advSharpen, advAudioFormat, advAudioChannels
         )
         val ext = advFormat.lowercase()
@@ -4283,6 +4328,9 @@ class VideoToolsActivity : AppCompatActivity() {
             { ok, msg ->
                 runOnUiThread {
                     progDialog.dismiss()
+                    // v0.1.236: user-cancelled — back to the Advanced
+                    // screen, silently (a cancel is not a failure).
+                    if (advCancelled) return@runOnUiThread
                     if (ok && out.exists() && out.length() > 0) {
                         val after = out.length()
                         pv.status.text = "Done — see the preview"
@@ -5744,7 +5792,7 @@ class VideoToolsActivity : AppCompatActivity() {
         }
         // (The Play / preview tap listeners are set AFTER trimView
         // is created below — v0.1.214 range-play needs trimView for
-        // the playhead, and trimView is declared later.)
+        // the cut range, and trimView is declared later.)
         controlsRow.addView(playBtn)
         // v0.1.213 (user 2026-12-01 07:35 IST): "Okk, play button
         // Left end laa.. Reset button right end la place
@@ -5769,45 +5817,22 @@ class VideoToolsActivity : AppCompatActivity() {
             startMs = 0L
             endMs = durationMs
         }
-        // v0.1.216 (user 2026-12-01 11:09 IST, screenshot
-        // 37414_2_q8ud.jpg): "Cutter la Line perfect a work
-        // aagala.. Fix pananum, also smooth um ila... Full lag
-        // and freeze ellam.. Need to best smooth functioning."
-        // The v0.1.214 playhead was drawn INSIDE VideoTrimView, so
-        // every 33ms update called invalidate() and redrew ALL 8
-        // thumbnails + dim + border + handles — 30 full redraws a
-        // second on the main thread, which LAGGED and FROZE the
-        // whole Cutter while the video played. The playhead is now
-        // a SEPARATE thin white View layered over the timeline in
-        // a FrameLayout. Moving it is a GPU translationX — it
-        // never redraws the thumbnails, so it is perfectly smooth
-        // with zero lag or freeze, like professional apps.
-        val playheadView = View(this).apply {
-            setBackgroundColor(android.graphics.Color.WHITE)
-            layoutParams = android.widget.FrameLayout.LayoutParams(dp(4), android.widget.FrameLayout.LayoutParams.MATCH_PARENT)
-        }
+        // v0.1.237 (user 2026-12-02 15:44 IST): "Video Cutter Tool
+        // la antha Moving timeline white bar work yae aagala...
+        // Better remove that and ensure smooth play." The white
+        // playhead bar is REMOVED entirely (it never moved on the
+        // phone, despite the v0.1.214/215/216 fixes). Play stays
+        // smooth: range-play still plays only the selected portion
+        // and auto-pauses at the cut end (playPoll below, no
+        // playhead updates). The timeline keeps its thumbnails +
+        // dim + handles only.
         val trimWrap = android.widget.FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(96)
             ).apply { topMargin = dp(8) }
         }
         trimWrap.addView(trimView)
-        trimWrap.addView(playheadView)
         content.addView(trimWrap)
-        // Move the playhead overlay to a time (ms). The line is
-        // 4dp wide and centred on the position, so it sits exactly
-        // on the playback point. If the timeline is not laid out
-        // yet (width 0) the move is skipped — the next update
-        // positions it.
-        fun movePlayhead(ms: Long) {
-            try {
-                val w = trimView.width
-                if (w <= 0 || durationMs <= 0) return
-                val x = (ms.toFloat() / durationMs.toFloat()) * w.toFloat()
-                playheadView.translationX = x - dp(2).toFloat()
-            } catch (_: Throwable) {
-            }
-        }
         val timeRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -5849,10 +5874,12 @@ class VideoToolsActivity : AppCompatActivity() {
         }
         // Range-play polling (v0.1.214): a Handler that checks the
         // playback position every 33ms while the video plays and
-        // auto-pauses at the cut end, moving the playhead as it
-        // goes. Defined here (before the Reset listener) because
-        // Reset calls stopPlayPoll(). The Runnable stops itself
-        // when playback pauses, so no leak if the screen closes.
+        // auto-pauses at the cut end. v0.1.237: the playhead is
+        // REMOVED (user 2026-12-02) — the poll now only watches
+        // for the cut end, so it is cheap and causes no lag.
+        // Defined here (before the Reset listener) because Reset
+        // calls stopPlayPoll(). The Runnable stops itself when
+        // playback pauses, so no leak if the screen closes.
         val playHandler = android.os.Handler(android.os.Looper.getMainLooper())
         val playPoll = object : Runnable {
             override fun run() {
@@ -5865,22 +5892,9 @@ class VideoToolsActivity : AppCompatActivity() {
                         // next Play starts from the cut start again.
                         preview.pause()
                         preview.seekTo(cutStartMs.toInt())
-                        movePlayhead(cutStartMs)
                         refreshPlayState()
                         return
                     }
-                    movePlayhead(pos)
-                    // v0.1.215 (user 2026-12-01 08:15 IST): "Split
-                    // tool la lag aaguthu, line move aaguthu but epo
-                    // aachu all time ila, perfect smooth aa mathanum
-                    // adha." The 100ms poll (10fps) made the
-                    // playhead jump in visible steps and sometimes
-                    // look frozen. Now 33ms (~30fps) — the line
-                    // travels perfectly smooth, like professional
-                    // apps. v0.1.216: the playhead is now a separate
-                    // overlay View moved by translationX (no
-                    // redraw), so 30fps is cheap and causes NO lag
-                    // or freeze.
                     playHandler.postDelayed(this, 33L)
                 } catch (_: Throwable) {
                 }
@@ -5894,8 +5908,7 @@ class VideoToolsActivity : AppCompatActivity() {
         }
         // Reset (control row): full video again — handles back to
         // the ends, preview back to 0, times refreshed.
-        // v0.1.214: also stops range-play polling and puts the
-        // playhead back at 0.
+        // v0.1.214: also stops range-play polling.
         resetBtn.setOnClickListener {
             try {
                 stopPlayPoll()
@@ -5906,7 +5919,6 @@ class VideoToolsActivity : AppCompatActivity() {
                 cutEndMs = durationMs
                 refreshTimes()
                 preview.seekTo(0)
-                movePlayhead(0L)
                 refreshPlayState()
             } catch (_: Throwable) {
             }
@@ -5919,21 +5931,17 @@ class VideoToolsActivity : AppCompatActivity() {
                 preview.seekTo(s.toInt())
             } catch (_: Throwable) {
             }
-            // v0.1.214: the playhead follows the seek — it sits at
-            // the new cut start (where playback will begin).
-            movePlayhead(s)
         }
-        // ---- Range-play + travelling playhead (v0.1.214, user
-        // 2026-12-01 07:56 IST, screenshot 37405_27_eost.jpg) ----
+        // ---- Range-play (v0.1.214, user 2026-12-01 07:56 IST,
+        // screenshot 37405_27_eost.jpg) ----
         // "Play la issue video play pana auto va full video um play
         // aaguthu, it's too poor, Time line la Entha portion choose
-        // pani irukomo adhu matu tha play aagaanum crt aa.. And
-        // also oru play apo oru line travel aaganum laa.. Kindly
+        // pani irukomo adhu matu tha play aagaanum crt aa.. Kindly
         // refer professional apps." So Play now plays ONLY the
         // selected portion (cutStartMs..cutEndMs) and auto-pauses
-        // at the end; a white playhead line travels across the
-        // timeline while it plays (like CapCut). The preview tap
-        // does the same as the Play button.
+        // at the end. v0.1.237: the travelling white playhead line
+        // is REMOVED (user 2026-12-02 — it never moved on the
+        // phone). The preview tap does the same as the Play button.
         // (playHandler / playPoll / stopPlayPoll are defined ABOVE
         // the Reset listener — the Reset listener calls
         // stopPlayPoll, so it must be declared first. togglePlay
@@ -5949,10 +5957,9 @@ class VideoToolsActivity : AppCompatActivity() {
                     // the video happens to be) and play only to
                     // the cut end.
                     preview.seekTo(cutStartMs.toInt())
-                    movePlayhead(cutStartMs)
                     preview.start()
-                    // v0.1.215: 33ms poll for a smooth playhead
-                    // (see the note at the poll loop above).
+                    // 33ms poll watches for the cut end so Play
+                    // auto-pauses there (see the poll loop above).
                     playHandler.postDelayed(playPoll, 33L)
                 }
                 refreshPlayState()
@@ -5961,10 +5968,6 @@ class VideoToolsActivity : AppCompatActivity() {
         }
         playBtn.setOnClickListener { togglePlay() }
         preview.setOnClickListener { togglePlay() }
-        // Playhead starts at the cut start (0) so the user sees
-        // where playback will begin. Posted after layout, because
-        // movePlayhead needs the timeline's measured width.
-        trimWrap.post { movePlayhead(cutStartMs) }
         // Timeline thumbnails — extracted in the background; the
         // timeline stays usable (grey strip) until they arrive.
         Thread {
@@ -7015,34 +7018,72 @@ class VideoToolsActivity : AppCompatActivity() {
     private var multiThumbThread: Thread? = null
     private var multiThumbAlive = false
 
+    // v0.1.232: thumbnail via Android's built-in
+    // MediaMetadataRetriever — no FFmpeg, no engine lock, so it
+    // runs IN PARALLEL with an encode. The old thread slept while
+    // the worker was alive, so videos added via + Add mid-compress
+    // showed a grey placeholder until the whole queue finished.
+    // Returns a ~170px-wide downsampled bitmap, or null if the
+    // retriever cannot read this video (caller falls back to
+    // FFmpeg extractFrame).
+    private fun multiThumbViaRetriever(file: File, atMs: Long): Bitmap? {
+        var r: MediaMetadataRetriever? = null
+        return try {
+            r = MediaMetadataRetriever()
+            r.setDataSource(file.absolutePath)
+            val bmp = r.getFrameAtTime(atMs * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: return null
+            val w = bmp.width
+            val h = bmp.height
+            if (w <= 0 || h <= 0) return null
+            var sample = 1
+            while (w / sample > 170 || h / sample > 128) sample *= 2
+            if (sample == 1) bmp else Bitmap.createScaledBitmap(bmp, w / sample, h / sample, true)
+        } catch (_: Throwable) { null }
+        finally { try { r?.release() } catch (_: Throwable) { } }
+    }
+
     private fun multiStartThumbThread() {
         if (multiThumbAlive) return
         multiThumbAlive = true
         multiThumbThread = Thread {
             try {
                 while (true) {
-                    if (multiWorkerAlive) {
-                        Thread.sleep(500)
-                        continue
-                    }
+                    // v0.1.232: NO more "sleep while the worker is
+                    // alive" — thumbnails must load DURING a
+                    // compress, not after. The retriever path
+                    // below needs no engine lock, so it runs in
+                    // parallel with the encode. Only the FFmpeg
+                    // fallback path waits for the lock.
                     val item = synchronized(multiItems) {
                         multiItems.firstOrNull { !it.removed && it.thumb == null && !it.thumbFailed }
                     } ?: break
                     try {
                         val atMs = if (item.durationMs > 0) item.durationMs / 4 else 1000L
-                        val jpg = File(cacheDir, "multi_thumb_${System.currentTimeMillis()}.jpg")
-                        val latch = CountDownLatch(1)
-                        // tryLock: if an encode holds the lock, skip
-                        // this thumbnail for now (it is retried later).
-                        if (!multiEngineLock.tryLock(2, TimeUnit.SECONDS)) continue
-                        try {
-                            VideoToolsEngine.extractFrame(item.file.absolutePath, jpg.absolutePath, atMs) { _, _ -> latch.countDown() }
-                            latch.await(20, TimeUnit.SECONDS)
-                        } finally {
-                            multiEngineLock.unlock()
+                        // v0.1.232: try the built-in retriever
+                        // first (no lock, works during an encode).
+                        var bmp = multiThumbViaRetriever(item.file, atMs)
+                        if (bmp == null) {
+                            // Fallback: FFmpeg extractFrame, for
+                            // formats the retriever cannot read.
+                            // tryLock: if an encode holds the lock,
+                            // wait a bit and retry this video later
+                            // (do not spin, do not mark it failed).
+                            val jpg = File(cacheDir, "multi_thumb_${System.currentTimeMillis()}.jpg")
+                            val latch = CountDownLatch(1)
+                            if (!multiEngineLock.tryLock(2, TimeUnit.SECONDS)) {
+                                Thread.sleep(1000)
+                                continue
+                            }
+                            try {
+                                VideoToolsEngine.extractFrame(item.file.absolutePath, jpg.absolutePath, atMs) { _, _ -> latch.countDown() }
+                                latch.await(20, TimeUnit.SECONDS)
+                            } finally {
+                                multiEngineLock.unlock()
+                            }
+                            bmp = multiDecodeThumb(jpg)
+                            try { jpg.delete() } catch (_: Throwable) { }
                         }
-                        val bmp = multiDecodeThumb(jpg)
-                        try { jpg.delete() } catch (_: Throwable) { }
                         if (bmp != null) {
                             item.thumb = bmp
                             runOnUiThread {
@@ -7946,16 +7987,29 @@ class VideoToolsActivity : AppCompatActivity() {
         // popup (user 2026-12-01 16:08 IST), so every Multi video
         // uses H.264 unless the code sets it otherwise.
         box.addView(TextView(this).apply {
+            // v0.1.234 (user 2026-12-02 13:26 IST): "Antha
+            // instructions um lite aa Buttom move" — move the
+            // info text a little bit DOWN too. topMargin 16 → 24
+            // (8dp down). ONLY this text — nothing else touched.
             text = "These settings apply to all videos. To give one video its own settings, use Per Video below."
             textSize = 13f
             setTextColor(getColor(R.color.hakunaa_text_secondary))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(16) }
+            ).apply { topMargin = dp(24) }
         })
         // Per Video row — opens the per-video list (preview rows
         // with a Menu Button per video).
+        // v0.1.234 (user 2026-12-02 13:29 IST): "Noo, Epayu Pola
+        // Buttom mela Instructions same place la.. 2um sethu lite
+        // aa bottom move" — NO separate extra gap. The Instructions
+        // stay in their usual place just above the Per Video
+        // button, and BOTH move down TOGETHER a little bit (8dp).
+        // So this row keeps topMargin 16 (gap unchanged); it moves
+        // down 8dp automatically because the info text above it
+        // moved down 8dp. The earlier 32dp (16dp extra gap) is
+        // REVERTED.
         val perVideoRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -8338,7 +8392,13 @@ class VideoToolsActivity : AppCompatActivity() {
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     private fun showMultiCompressScreen() {
-        val content = newFixedToolOverlay("Multi Compress")
+        // v0.1.233 (user 2026-12-02 13:16 IST, screenshot):
+        // "Top Heading um X um lite aa mela move panitu" — move
+        // the heading + X a little bit up. topExtraDp 16 → 8
+        // (8dp up). ONLY this screen — the shared overlay
+        // function is untouched, List/Options/other screens keep
+        // their spacing ("Matha thu lam don't touch").
+        val content = newFixedToolOverlay("Multi Compress", 8)
         multiRoot = toolOverlay
         multiCancelled = false
         // Overall progress in a BOX (v0.1.219, user 2026-12-01

@@ -10,9 +10,23 @@
      v0.1.175: Image menu bg shade B #EFF8F4 (user picked from
      green-shades-menu.png, 2026-11-24 — a little lighter than
      the current phone #E0F2F1). Border stays teal #00BFA5.
+     v0.1.238: bg #E2F2E9 (user 2026-12-02 15:47 IST, "Near
+     white la") — a touch more green than #EFF8F4, still near
+     white. Border stays teal #00BFA5.
+     v0.1.239: bg #D3EBDB (user 2026-12-02 15:48 IST, "But inu
+     light green color needed") — A #E2F2E9 was too pale; B is
+     a little more light green, still light. Border teal #00BFA5.
+     v0.1.240: bg BACK to #E2F2E9 (user 2026-12-02 15:48 IST,
+     "I mean less green.. No dark I say light") — B #D3EBDB was
+     too green/dark; user wants LESS green, LIGHT. A (near
+     white, light green) is the shade they picked first.
+     Border teal #00BFA5.
+     v0.1.241: shade change CANCELLED (user 2026-12-02 16:20 IST,
+     "Vendam vitu.. Irukatum") — leave it as it was. bg back to
+     the original #EFF8F4. Border teal #00BFA5.
      v0.1.174: PDF <-> Image UI colours interchanged
      (user 2026-11-24) — Image takes PDF's teal.
-     Card #E0F2F1, stroke #00BFA5 2dp. Icons untouched.
+     Card #EFF8F4, stroke #00BFA5 2dp. Icons untouched.
      v0.1.171: cardElevation 0dp (Video card is flat, no shadow).
      v0.1.170: EXACT Video Tools card measurements (buildCard):
      corner radius 16dp, inner padding 6dp, title marginTop 6dp,
