@@ -190,8 +190,7 @@ class VideoToolsActivity : AppCompatActivity() {
         var codec: VideoCompressor.Codec? = null, // null = use global
         var status: MultiStatus = MultiStatus.WAITING,
         var progress: Int = 0,
-        var attemptIdx: Int = 0, // v0.1.222: ladder attempt index (0-based)
-        var overallFrac: Float = 0f, // v0.1.222: scaled 0-1 for the overall bar (monotonic)
+        var overallFrac: Float = 0f, // v0.1.224: pct/100 for the current video (one encode, no ladder)
         var outFile: File? = null,
         var outSize: Long = -1L,
         var alreadyOptimized: Boolean = false,
@@ -199,6 +198,7 @@ class VideoToolsActivity : AppCompatActivity() {
         var saved: Boolean = false,
         var removed: Boolean = false,
         var thumb: Bitmap? = null,
+        var thumbFailed: Boolean = false, // v0.1.225: thumbnail could not be made — skip it (never retry forever)
         var rowViews: MultiRowViews? = null
     )
 
@@ -6868,7 +6868,7 @@ class VideoToolsActivity : AppCompatActivity() {
     /** Smart CRF for one video (v0.1.219, user 2026-12-01 16:39
      *  IST): "Smart ku.... Based on video, Edha oru value eduthu
      *  pananum, no need 3 times run." Pick ONE CRF based on the
-     *  video's input bitrate, then run once (Quick's compressBest).
+     *  video's input bitrate, then run once (one encode, v0.1.224).
      *  A high-bitrate video has plenty to save at a moderate CRF;
      *  a low-bitrate video is already compressed, so it needs a
      *  stronger CRF to save anything meaningful. */
@@ -7022,7 +7022,7 @@ class VideoToolsActivity : AppCompatActivity() {
                         continue
                     }
                     val item = synchronized(multiItems) {
-                        multiItems.firstOrNull { !it.removed && it.thumb == null }
+                        multiItems.firstOrNull { !it.removed && it.thumb == null && !it.thumbFailed }
                     } ?: break
                     try {
                         val atMs = if (item.durationMs > 0) item.durationMs / 4 else 1000L
@@ -7049,8 +7049,18 @@ class VideoToolsActivity : AppCompatActivity() {
                                     rv.playBadge.visibility = View.GONE
                                 }
                             }
+                        } else {
+                            // v0.1.225 (Multi audit, HIGH): this video
+                            // cannot make a thumbnail — mark it failed
+                            // so the thread moves on to the next video
+                            // instead of retrying this one forever and
+                            // stalling every later thumbnail.
+                            item.thumbFailed = true
                         }
                     } catch (_: Throwable) {
+                        // v0.1.225: same as above — a failing video
+                        // must not block the rest of the queue.
+                        item.thumbFailed = true
                     }
                 }
             } catch (_: Throwable) {
@@ -7452,8 +7462,8 @@ class VideoToolsActivity : AppCompatActivity() {
         // boxes + a Smart box (optionRow, same as Quick), Codec
         // removed from this screen. Smart sets multiQuality =
         // "Smart": the worker picks ONE CRF per video from its
-        // bitrate (multiSmartCrf, v0.1.219) and runs Quick's
-        // compressBest once — no 3-encode Smart.
+        // bitrate (multiSmartCrf, v0.1.219) and runs one encode
+        // (v0.1.224, no ladder) — no 3-encode Smart.
         // v0.1.223: QUALITY label topMargin 8dp (not 16dp) — the
         // screen must fit with NO scroll on ~800dp phones.
         box.addView(sectionLabel("QUALITY").apply {
@@ -8335,15 +8345,11 @@ class VideoToolsActivity : AppCompatActivity() {
                     rv.statusText.setTextColor(getColor(R.color.hakunaa_text_secondary))
                 }
                 MultiStatus.COMPRESSING -> {
-                    // v0.1.222 (user 2026-12-01 19:19 IST): ETA
-                    // REMOVED (last try failed — "ETA set aagala..
-                    // Remove panitalam"). The status is just
-                    // "Compressing…" again. When the ladder runs a
-                    // 2nd/3rd attempt, show it ("• Attempt 2") so a
-                    // % reset reads as a new pass, not a loop.
+                    // v0.1.224 (user 2026-12-02): ONE attempt per
+                    // video — no ladder, no "Attempt 2" label. The
+                    // status is just "Compressing…" again.
                     val smart = if (multiEffectiveQuality(item) == "Smart") "Smart… " else ""
-                    val attempt = if (item.attemptIdx > 0) " • Attempt ${item.attemptIdx + 1}" else ""
-                    rv.statusText.text = "${smart}Compressing…$attempt"
+                    rv.statusText.text = "${smart}Compressing…"
                     rv.statusText.setTextColor(pinkDark)
                 }
                 MultiStatus.FAILED -> {
@@ -8437,9 +8443,14 @@ class VideoToolsActivity : AppCompatActivity() {
                     btn.alpha = 1f
                 }
                 else -> {
+                    // v0.1.225 (Multi audit, HIGH): Back stays ENABLED
+                    // even when the queue is finished — the user must
+                    // always be able to go back to Options. (It was
+                    // disabled here, trapping the user on the Compress
+                    // screen with only X, which discards the queue.)
                     btn.text = "Back"
-                    btn.isEnabled = false
-                    btn.alpha = 0.5f
+                    btn.isEnabled = true
+                    btn.alpha = 1f
                 }
             }
         }
@@ -8514,7 +8525,6 @@ class VideoToolsActivity : AppCompatActivity() {
     private fun multiProcessItem(item: MultiItem) {
         item.status = MultiStatus.COMPRESSING
         item.progress = 0
-        item.attemptIdx = 0
         item.overallFrac = 0f
         runOnUiThread { multiUpdateRow(item); multiUpdateOverall() }
         val quality = multiEffectiveQuality(item)
@@ -8525,21 +8535,15 @@ class VideoToolsActivity : AppCompatActivity() {
         var doneOk = false
         var doneNote = ""
         var leaveCancelSent = false
-        // v0.1.222: ETA REMOVED (user 2026-12-01 19:19 IST) — the
-        // v0.1.218 professional-ETA window is gone with it.
-        // v0.1.220: the ladder's rung count, computed the same way
-        // compressBest builds it (crf, then 33 if crf < 33, then 38
-        // if crf < 38, deduped) — the progress lambda below needs
-        // it to scale the attempts into one bar. (crf is computed
-        // here, not below the lock: the lambda is created here, so
-        // it must see it.)
-        val crf = if (quality == "Smart") multiSmartCrf(item) else multiCrfFor(quality)
-        val ladderCrfs = mutableListOf(crf)
-        if (crf < 33) ladderCrfs += 33
-        if (crf < 38) ladderCrfs += 38
-        val totalAttempts = ladderCrfs.distinct().size
-        var lastPct = 0 // v0.1.219: detect a ladder restart (below)
-        var attemptIdx = 0 // v0.1.220: which ladder attempt is running
+        // v0.1.224 (user 2026-12-02): ONE attempt per video —
+        // multiple attempts irritate users ("Attempt 2" + progress
+        // reset). The single CRF is the stronger of the user's
+        // quality and the bitrate-based Smart CRF, so ONE encode
+        // saves meaningfully even for already-compressed
+        // (low-bitrate) videos. For high-bitrate videos the user's
+        // CRF wins (quality as chosen). No ladder, no attempts.
+        val baseCrf = if (quality == "Smart") multiSmartCrf(item) else multiCrfFor(quality)
+        val crf = maxOf(baseCrf, multiSmartCrf(item))
         val onProgress: (Int) -> Unit = { p ->
             // The user left the Multi screen (X) while this video
             // was encoding: stop the encode now instead of letting
@@ -8550,27 +8554,11 @@ class VideoToolsActivity : AppCompatActivity() {
                 try { VideoCompressor.cancel() } catch (_: Throwable) { }
             }
             val pct = p.coerceIn(0, 100)
-            // v0.1.222 (user 2026-12-01 19:19 IST, screenshot
-            // 37493_11_hbbt.jpg): "Progress koota.. 100%
-            // varala.. 35% something laye Finish agitu." The
-            // v0.1.220 scaled bar divided the % by the ladder
-            // attempts, so a video finishing on attempt 1 only
-            // ever showed 33% — it NEVER showed 100%, it just
-            // flipped to "Save". Now the per-video % is the RAW %
-            // of the current encode (0→100% in one attempt, which
-            // is how most videos finish), so it climbs to 100%
-            // visibly. The overall bar keeps the SCALED value
-            // (item.overallFrac) so it never goes backwards. The
-            // sharp-drop test still detects a new attempt (for the
-            // overall frac and the "Attempt 2" label). The ETA is
-            // gone this version (removed, see above).
-            if (pct < lastPct - 10) {
-                if (attemptIdx < totalAttempts - 1) attemptIdx++
-            }
-            lastPct = pct
+            // v0.1.224: ONE encode, so the % is just the raw %
+            // (0→100%) and the overall frac is pct/100 — no ladder
+            // scaling, no sharp-drop detection, no "Attempt 2".
             item.progress = pct
-            item.attemptIdx = attemptIdx
-            item.overallFrac = ((attemptIdx * 100f + pct) / totalAttempts / 100f).coerceIn(0f, 1f)
+            item.overallFrac = (pct / 100f).coerceIn(0f, 1f)
             runOnUiThread {
                 multiUpdateRowProgress(item)
                 multiUpdateOverall()
@@ -8580,26 +8568,18 @@ class VideoToolsActivity : AppCompatActivity() {
         // extraction never runs during a compress.
         multiEngineLock.lock()
         try {
-            // v0.1.219 (user 2026-12-01 16:38 IST): "Quick la ena
-            // function oo adha apdiyae inga pananum avlo than..
-            // Based on Vidoe and options." + (user 2026-12-01
-            // 16:39 IST): "Smart ku.... Based on video, Edha oru
-            // value eduthu pananum, no need 3 times run."
-            // Multi now uses Quick's function (compressBest, the
-            // ladder) for EVERY video, exactly like Quick — the
-            // v0.1.218 single encode (compressWithResolution) is
-            // gone: it gave worse results than Quick's ladder,
-            // which is why the user was "not satisfied" with the
-            // results. Smart picks ONE CRF based on the video's
-            // bitrate (multiSmartCrf) and runs once — the old
-            // multiSmartCompress (3 encodes: 23/28/33, keep
-            // smallest) is gone. The ladder stops at the first
-            // rung that saves >=10%, so it is usually 1 encode.
-            // (crf is computed above onProgress — v0.1.220 moved it
-            // up so the progress lambda can count the ladder rungs.)
+            // v0.1.224 (user 2026-12-02): ONE encode per video —
+            // the ladder (compressBest) is gone because multiple
+            // attempts irritate users. compressWithResolution does
+            // exactly one encode at the single smart CRF computed
+            // above (max of the user's quality and the bitrate-based
+            // Smart CRF), with the Multi SPEED preset threaded
+            // through. If the one encode does not save, the
+            // post-encode branches below mark it "Already
+            // optimized" — no retry, no second attempt.
             val latch = CountDownLatch(1)
-            VideoCompressor.compressBest(
-                item.file.absolutePath, outFile.absolutePath, item.size,
+            VideoCompressor.compressWithResolution(
+                item.file.absolutePath, outFile.absolutePath,
                 crf, codec, res,
                 preset = multiPresetFfmpeg(),
                 onProgress = onProgress,
@@ -8649,7 +8629,7 @@ class VideoToolsActivity : AppCompatActivity() {
             item.progress = 100
             item.overallFrac = 1f
         } else if (doneOk && outFile.exists() && outFile.length() > 0) {
-            // Safety net: compressBest said OK but the output is
+            // Safety net: the encode said OK but the output is
             // NOT smaller than the input (bigger or same size).
             // Never hand back a bigger file — keep the ORIGINAL and
             // show "Already optimized".
@@ -8661,7 +8641,7 @@ class VideoToolsActivity : AppCompatActivity() {
             item.progress = 100
             item.overallFrac = 1f
         } else if (!doneOk && doneNote.contains("already as small as it gets")) {
-            // compressBest could not shrink it at all: keep the
+            // The single encode could not shrink it at all: keep the
             // ORIGINAL (never bigger) and show "Already optimized".
             item.outFile = item.file
             item.outSize = item.size
@@ -8715,7 +8695,13 @@ class VideoToolsActivity : AppCompatActivity() {
                     }
                 }
                 startMultiWorker()
+                return
             }
+            // v0.1.225 (Multi audit, HIGH): nothing to (re)start —
+            // the queue is finished. Back goes to the Options screen
+            // (it used to do nothing here, which is why the button
+            // was disabled and the user was trapped).
+            showMultiOptionsScreen()
             return
         }
         // Back: go to the Options screen (previous page) to change

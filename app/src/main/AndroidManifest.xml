@@ -34,7 +34,13 @@
         <activity android:name=".image.ImageToPdfActivity" android:exported="false" />
         <activity android:name=".image.ImageEditActivity" android:exported="false" />
         <activity android:name=".video.VideoCompressActivity" android:exported="false" />
-        <activity android:name=".video.VideoToolsActivity" android:exported="false" />
+        <activity android:name=".video.VideoToolsActivity" android:exported="false"
+            android:screenOrientation="portrait" />
+        <!-- v0.1.225: portrait lock (Multi audit, CRITICAL) — rotation
+             destroyed the activity (no onSaveInstanceState) and
+             onDestroy cancels the worker, losing the whole picked
+             queue + unsaved DONE results. Locking portrait keeps
+             the queue alive; the Video Tools UI is portrait-only. -->
         <!-- Multi Compress background service (v0.1.217): keeps a
              queue running when the app is in the background, with
              a progress + ETA notification. Tap returns to Video Tools. -->

@@ -398,7 +398,11 @@ object VideoCompressor {
         codec: Codec = Codec.H264,
         resolution: Resolution = Resolution.ORIGINAL,
         onProgress: (Int) -> Unit,
-        onDone: (Boolean, String) -> Unit
+        onDone: (Boolean, String) -> Unit,
+        // v0.1.224: FFmpeg preset, "" = no "-preset" flag (libx264
+        // "medium"). Only Multi passes one (its SPEED option);
+        // every other caller leaves it "" and is untouched.
+        preset: String = ""
     ) {
         try {
             executeCommand(
@@ -406,7 +410,7 @@ object VideoCompressor {
                 // the behaviour before the Multi SPEED option. Only
                 // Multi passes a preset; every other caller stays on
                 // "medium", untouched.
-                buildCommand(inputPath, outputPath, crf, codec, "", true, resolution),
+                buildCommand(inputPath, outputPath, crf, codec, preset, true, resolution),
                 onProgress, onDone
             )
         } catch (t: Throwable) {
