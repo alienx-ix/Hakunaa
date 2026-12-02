@@ -2,6 +2,9 @@ package com.hakunaa.app.video
 
 import android.Manifest
 import android.app.Dialog
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -45,6 +48,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.AppCompatTextView
+import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.widget.TextViewCompat
 import androidx.media3.common.MediaItem
@@ -665,15 +669,75 @@ class VideoToolsActivity : AppCompatActivity() {
     // cards + pink border, premium gradient-square vector icons.
     // ------------------------------------------------------------------
 
+    // v0.1.244 (user 2026-12-02 18:43 IST): tool settings reset to
+    // defaults on MENU entry. The user noticed that changing a
+    // setting (e.g. Advanced preset Medium -> Slow), leaving, and
+    // re-entering kept the changed value instead of the default —
+    // in ALL tools. Same pattern as Multi (v0.1.218, which clears
+    // the queue in the menu onClick): reset in the menu onClick,
+    // BEFORE pickVideoThen. In-flow Back from a result screen calls
+    // the show function directly, so going back inside the flow
+    // keeps the settings (for adjustment + re-compress). Cutter
+    // needs no reset here — showCutterScreen already sets
+    // cutStartMs = 0 / cutEndMs = duration on entry.
+    private fun resetQuickDefaults() {
+        quickCrf = 28
+        quickRes = VideoCompressor.Resolution.ORIGINAL
+        quickCodec = VideoCompressor.Codec.H264
+    }
+    private fun resetSmartDefaults() { smartPriority = 1 }
+    private fun resetAdvancedDefaults() {
+        advCrf = 28
+        advUseBitrate = false
+        advBitrateMbps = 8.0
+        advBitrateEntered = false
+        advRes = VideoCompressor.Resolution.ORIGINAL
+        advFps = 0
+        advCodec = VideoCompressor.Codec.H264
+        advAudioKeep = true
+        advAudioBitrate = "128k"
+        advAudioFormat = "aac"
+        advAudioChannels = 2
+        advTwoPass = false
+        advFormat = "mp4"
+        advPreset = "medium"
+        advDenoise = false
+        advSharpen = false
+    }
+    private fun resetMultiDefaults() {
+        multiQuality = "Balanced"
+        multiRes = VideoCompressor.Resolution.ORIGINAL
+        multiCodec = VideoCompressor.Codec.H264
+        multiPreset = "Balance"
+    }
+    private fun resetConvertDefaults() { convertFormat = VideoToolsEngine.ConvertFormat.MP4 }
+    private fun resetRotateDefaults() {
+        rotateBase90 = 0
+        rotateFine = 0f
+        rotateFlipH = false
+        rotateFlipV = false
+    }
+    private fun resetAudioDefaults() { audioFormat = VideoToolsEngine.AudioFormat.MP3 }
+    private fun resetThumbDefaults() {
+        thumbFrameFile = null
+        thumbFrameMs = 1000L
+    }
+    private fun resetCropDefaults() {
+        cropPresetIdx = 0
+        cropRect = intArrayOf(0, 0, 0, 0)
+    }
+
     private fun buildMenu() {
         val area = findViewById<LinearLayout>(R.id.contentArea)
         val tools = listOf(
             Tool("Quick Compress", "Pick quality", VideoIconView.Kind.QUICK,
                 "• Pick a video, pick a quality\n• High / Balanced / Low / Lowest\n• Smaller file, same look") {
+                resetQuickDefaults()
                 pickVideoThen { showCompressScreen(0) }
             },
             Tool("Smart Compress", "Auto best size", VideoIconView.Kind.SMART,
                 "• Automatic — best size for your video\n• Up to 4 results at one time\n• Real sizes, pick the best one") {
+                resetSmartDefaults()
                 pickVideoThen { showCompressScreen(1) }
             },
             // v0.1.195: Multi Compress (UI only — functions come
@@ -694,22 +758,27 @@ class VideoToolsActivity : AppCompatActivity() {
             Tool("Multi Compress", "Compress many at once", VideoIconView.Kind.MULTI,
                 "• Pick many videos at once\n• One quality for all of them\n• Compress all, save all") {
                 synchronized(multiItems) { multiItems.clear() }
+                resetMultiDefaults()
                 pickMultiThen { showMultiListScreen() }
             },
             Tool("Advanced Compress", "Full manual control", VideoIconView.Kind.ADVANCED,
                 "• CRF slider or exact bitrate\n• Two-pass, preset, denoise, sharpen\n• Every setting in one place") {
+                resetAdvancedDefaults()
                 pickVideoThen { showCompressScreen(2) }
             },
             Tool("Convert", "12 formats", VideoIconView.Kind.CONVERT,
                 "• MP4, MKV, MOV, WebM, AVI, WMV\n• FLV, MPG, 3GP, M4V, TS, GIF") {
+                resetConvertDefaults()
                 pickVideoThen { showConvertScreen() }
             },
             Tool("Rotate", "Rotate video", VideoIconView.Kind.ROTATE,
                 "• 90° clockwise or counter-clockwise\n• 180°, flip horizontal / vertical\n• Audio stays untouched") {
+                resetRotateDefaults()
                 pickVideoThen { showRotateScreen() }
             },
             Tool("Video to Audio", "Video to MP3", VideoIconView.Kind.AUDIO,
                 "• Pull the audio out of a video\n• MP3, M4A, WAV, OGG, FLAC\n• Saved to Music/Hakunaa") {
+                resetAudioDefaults()
                 pickVideoThen { showAudioScreen() }
             },
             Tool("Video Cutter", "Cut & Split", VideoIconView.Kind.CUTTER,
@@ -718,10 +787,12 @@ class VideoToolsActivity : AppCompatActivity() {
             },
             Tool("Custom Thumbnail", "Set video cover", VideoIconView.Kind.THUMB,
                 "• Pick any frame of your video\n• Set it as the video cover\n• Shows in your gallery") {
+                resetThumbDefaults()
                 pickVideoThen { showThumbnailScreen() }
             },
             Tool("Video Crop", "Crop frame", VideoIconView.Kind.CROP,
                 "• Crop the video frame\n• 16:9, 1:1, 9:16, 4:3\n• Centered, keeps the audio") {
+                resetCropDefaults()
                 pickVideoThen { showCropScreen() }
             }
         )
@@ -1767,6 +1838,9 @@ class VideoToolsActivity : AppCompatActivity() {
         releaseAudioResultPlayer()
         VideoCompressor.cancel()
         VideoToolsEngine.cancel()
+        // v0.1.245: hide the single-compress notification so no
+        // stale notification stays if the app is killed mid-compress.
+        hideSingleCompressNotification()
         // v0.1.217: a Multi queue may still be running — stop its
         // foreground service (the worker sees multiCancelled /
         // isDestroyed and exits on its own).
@@ -2410,6 +2484,10 @@ class VideoToolsActivity : AppCompatActivity() {
         val loading = showCompressLoadingDialog(
             "CRF $quickCrf  •  ${quickCodec.name}  •  ${quickRes.label}"
         )
+        // v0.1.245: notification during Quick compress (user
+        // 2026-12-02 18:47 IST: "Ella place layu Fix paniyachaa?"
+        // — notification in ALL tools, not just Advanced + Smart).
+        showSingleCompressNotification("Compressing video…")
         // compressBest: the existing ladder — tries the user's
         // settings first, escalates only if the result is not
         // smaller. Never hands back a bigger file.
@@ -2428,6 +2506,7 @@ class VideoToolsActivity : AppCompatActivity() {
                         loading.dialog.dismiss()
                     } catch (_: Throwable) {
                     }
+                    hideSingleCompressNotification()
                     if (ok) {
                         // No direct save — result screen first.
                         showQuickResult(out)
@@ -2543,9 +2622,85 @@ class VideoToolsActivity : AppCompatActivity() {
         smartResults.clear()
         smartSelected = -1
         resultBox.removeAllViews()
-        pv.progress.visibility = View.VISIBLE
-        pv.progress.progress = 0
         pv.result.text = ""
+        // v0.1.245 (user 2026-12-02 18:45 IST): Smart progress in a
+        // POPUP (not inline) + notification during compress. Same
+        // popup style as Advanced (v0.1.206): white card, title,
+        // progress bar, percentage, status. No Cancel button —
+        // Smart has no cancel mechanism (user did not ask for one).
+        // The inline pv.progress stays HIDDEN (the popup shows the
+        // progress); pv.status still updates (it shows "Done" after
+        // the popup dismisses). Notification is hidden in
+        // finalizeResults, in every path.
+        val smartDialog = Dialog(this)
+        smartDialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        smartDialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        smartDialog.setCancelable(false)
+        val smartOuter = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), 0, dp(20), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val smartCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 20f * resources.displayMetrics.density
+                setColor(Color.WHITE)
+            }
+            setPadding(dp(24), dp(24), dp(24), dp(20))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        smartCard.addView(TextView(this).apply {
+            text = "Smart Compressing…"
+            textSize = 18f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(getColor(R.color.hakunaa_text))
+        })
+        val smartStatus = TextView(this).apply {
+            text = "Starting…"
+            textSize = 14f
+            setTextColor(getColor(R.color.hakunaa_text_secondary))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        smartCard.addView(smartStatus)
+        val smartBar = LinearProgressIndicator(this).apply {
+            progress = 0
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(16) }
+        }
+        smartCard.addView(smartBar)
+        val smartPct = TextView(this).apply {
+            text = "0%"
+            textSize = 14f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(pinkDark)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        smartCard.addView(smartPct)
+        smartOuter.addView(smartCard)
+        smartDialog.setContentView(smartOuter)
+        smartDialog.window?.setLayout(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        smartDialog.show()
+        showSingleCompressNotification("Compressing video… (Smart)")
         val durationMs = probeInfo?.durationMs ?: 0L
         val hasAudio = probeInfo?.hasAudio ?: true
         // DYNAMIC Smart (user 2026-11-28): up to 4 results, NO
@@ -2612,6 +2767,10 @@ class VideoToolsActivity : AppCompatActivity() {
         var anyTooBig = false
         fun finalizeResults() {
             smartRunning = false
+            // v0.1.245: dismiss the Smart popup + hide the
+            // notification (every path — results, empty, or fail).
+            try { smartDialog.dismiss() } catch (_: Throwable) { }
+            hideSingleCompressNotification()
             pv.progress.visibility = View.GONE
             for ((label, file, size) in made) {
                 val savedPct = if (inputSize > 0) ((1.0 - size.toDouble() / inputSize.toDouble()) * 100.0).toInt() else 0
@@ -2704,6 +2863,10 @@ class VideoToolsActivity : AppCompatActivity() {
             val crf = spec.second
             val res = spec.third
             pv.status.text = "Making $label version… (${index + 1}/${specs.size})"
+            // v0.1.245: also update the Smart popup status.
+            smartStatus.text = "Making $label version… (${index + 1}/${specs.size})"
+            smartBar.progress = 0
+            smartPct.text = "0%"
             val out = File(cacheDir, "hakunaa_smart_${label}_${System.currentTimeMillis()}.mp4")
             val argv = VideoCompressor.buildCommand(
                 input.absolutePath, out.absolutePath, crf,
@@ -2711,7 +2874,7 @@ class VideoToolsActivity : AppCompatActivity() {
             )
             VideoToolsEngine.runSession(
                 argv, durationMs,
-                { p -> runOnUiThread { pv.progress.progress = p } },
+                { p -> runOnUiThread { pv.progress.progress = p; smartBar.progress = p; smartPct.text = "$p%" } },
                 { ok, _ ->
                     runOnUiThread {
                         if (ok && out.exists() && out.length() > 0) {
@@ -4286,6 +4449,10 @@ class VideoToolsActivity : AppCompatActivity() {
             ViewGroup.LayoutParams.WRAP_CONTENT
         )
         progDialog.show()
+        // v0.1.245: notification during Advanced compress (user
+        // 2026-12-02 18:45 IST). Hidden in onDone below, in every
+        // path (success / failure / cancel).
+        showSingleCompressNotification("Compressing video…")
         pv.status.text = "Compressing… $modeText, ${advCodec.name}, ${advRes.label}, ${advFormat.uppercase()}"
         pv.result.text = ""
         resultBox.removeAllViews()
@@ -4359,7 +4526,20 @@ class VideoToolsActivity : AppCompatActivity() {
             { p -> runOnUiThread { progBar.progress = p; progPct.text = "$p%" } },
             { ok, msg ->
                 runOnUiThread {
-                    progDialog.dismiss()
+                    // v0.1.246 CRASH FIX (user 2026-12-02 18:49 IST,
+                    // screenshot 37635_2_t7mk.jpg): IllegalArgument-
+                    // Exception "View not attached to window manager"
+                    // at Dialog.dismiss() — the Advanced encode
+                    // finished AFTER the Activity's window was gone
+                    // (user left the app / phone locked during a
+                    // long encode) and the unprotected dismiss()
+                    // crashed the app. Quick / Convert / Rotate
+                    // already wrap their dismiss in try/catch —
+                    // Advanced was the only encode path missing it.
+                    try { progDialog.dismiss() } catch (_: Throwable) { }
+                    // v0.1.245: hide the notification in every path
+                    // (success / failure / cancel).
+                    hideSingleCompressNotification()
                     // v0.1.236: user-cancelled — back to the Advanced
                     // screen, silently (a cancel is not a failure).
                     if (advCancelled) return@runOnUiThread
@@ -4634,6 +4814,9 @@ class VideoToolsActivity : AppCompatActivity() {
                 VideoToolsEngine.cancel()
             }
         )
+        // v0.1.245: notification during Convert (user 2026-12-02
+        // 18:47 IST: notification in ALL tools).
+        showSingleCompressNotification("Converting video…")
         VideoToolsEngine.convert12(
             input.absolutePath, out.absolutePath, fmt, convertRes,
             { p -> runOnUiThread { loading.progress.progress = p; loading.percent.text = "$p%" } },
@@ -4643,6 +4826,7 @@ class VideoToolsActivity : AppCompatActivity() {
                         loading.dialog.dismiss()
                     } catch (_: Throwable) {
                     }
+                    hideSingleCompressNotification()
                     // User-cancelled: back to the Convert screen,
                     // silently — a cancel is not a failure.
                     if (cancelled) return@runOnUiThread
@@ -5297,12 +5481,16 @@ class VideoToolsActivity : AppCompatActivity() {
         val out = File(cacheDir, "hakunaa_rotate_${System.currentTimeMillis()}.mp4")
         val label = rotateTransformLabel()
         val loading = showCompressLoadingDialog(label, "Rotating…")
+        // v0.1.245: notification during Rotate (user 2026-12-02
+        // 18:47 IST: notification in ALL tools).
+        showSingleCompressNotification("Rotating video…")
         val onDone: (Boolean, String) -> Unit = { ok, msg ->
             runOnUiThread {
                 try {
                     loading.dialog.dismiss()
                 } catch (_: Throwable) {
                 }
+                hideSingleCompressNotification()
                 if (ok && out.exists() && out.length() > 0) {
                     // v0.1.199: NO direct save — result screen first.
                     showRotateResult(out)
@@ -5462,6 +5650,9 @@ class VideoToolsActivity : AppCompatActivity() {
         pv.progress.progress = 0
         pv.status.text = "Extracting ${audioFormat.label} audio…"
         pv.result.text = ""
+        // v0.1.245: notification during audio extract (user
+        // 2026-12-02 18:47 IST: notification in ALL tools).
+        showSingleCompressNotification("Extracting audio…")
         val fmt = audioFormat
         val out = File(cacheDir, "hakunaa_audio_${System.currentTimeMillis()}.${fmt.extension}")
         VideoToolsEngine.extractAudio(
@@ -5470,6 +5661,7 @@ class VideoToolsActivity : AppCompatActivity() {
             { ok, msg ->
                 runOnUiThread {
                     pv.progress.visibility = View.GONE
+                    hideSingleCompressNotification()
                     if (ok && out.exists() && out.length() > 0) {
                         // v0.1.199: NO direct save — result screen
                         // first (preview + Save), like Convert.
@@ -6744,6 +6936,9 @@ class VideoToolsActivity : AppCompatActivity() {
             "Cropping to ${preset.name} (${r[2]}×${r[3]})…"
         }
         pv.result.text = ""
+        // v0.1.245: notification during Crop (user 2026-12-02
+        // 18:47 IST: notification in ALL tools).
+        showSingleCompressNotification("Cropping video…")
         val out = File(cacheDir, "hakunaa_crop_${System.currentTimeMillis()}.mp4")
         VideoToolsEngine.crop(
             input.absolutePath, out.absolutePath, r[2], r[3], r[0], r[1],
@@ -6751,6 +6946,7 @@ class VideoToolsActivity : AppCompatActivity() {
             { ok, msg ->
                 runOnUiThread {
                     pv.progress.visibility = View.GONE
+                    hideSingleCompressNotification()
                     if (ok && out.exists() && out.length() > 0) {
                         pv.status.text = "Done — saved to Movies/Hakunaa"
                         pv.result.text = "Cropped: ${FileUtils.formatSize(out.length())}"
@@ -8962,6 +9158,54 @@ class VideoToolsActivity : AppCompatActivity() {
         ) return
         try {
             multiNotifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } catch (_: Throwable) {
+        }
+    }
+
+    // v0.1.245 (user 2026-12-02 18:45 IST): simple notification for
+    // single-video compress (Advanced + Smart) — "During Compress
+    // apo.. Notification venum". Uses NotificationManager directly
+    // (NOT a foreground service): the encode runs in the Activity,
+    // so this is just so the user sees the compress running when
+    // they switch apps — same idea as Multi's simple notification
+    // (v0.1.228). POST_NOTIFICATIONS is already granted (asked at
+    // Multi compress start, user confirmed the notification works).
+    // Static text, no progress bar — "compress is running" is
+    // enough. Cancelled when the encode finishes / is cancelled /
+    // the Activity is destroyed, so no stale notification stays.
+    private fun showSingleCompressNotification(text: String) {
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val channel = NotificationChannel(
+                    "hakunaa_compress", "Compress",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                )
+                nm.createNotificationChannel(channel)
+            }
+            val intent = Intent(this, VideoToolsActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pi = PendingIntent.getActivity(
+                this, 0, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val notif = NotificationCompat.Builder(this, "hakunaa_compress")
+                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setContentTitle("Hakunaa — Compress Video")
+                .setContentText(text)
+                .setContentIntent(pi)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .build()
+            nm.notify(4102, notif)
+        } catch (_: Throwable) {
+        }
+    }
+    private fun hideSingleCompressNotification() {
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(4102)
         } catch (_: Throwable) {
         }
     }
