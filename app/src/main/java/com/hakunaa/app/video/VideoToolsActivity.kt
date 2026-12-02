@@ -4295,28 +4295,60 @@ class VideoToolsActivity : AppCompatActivity() {
         // ("veryslow") but the video is low-bitrate (Smart CRF 38,
         // <500 kbps), Ultra Slow is useless — same size, much longer
         // time. So at ENCODE time, silently switch the preset to
-        // "veryfast" (long video, >3 min) or "fast" (short video),
-        // whichever is best. High-bitrate videos keep veryslow. The
-        // UI still shows "Ultra Slow" as selected. The CRF/bitrate
-        // the user set is UNTOUCHED — only the preset is switched
-        // (no CRF +2 here, unlike Multi v0.1.229: Advanced users set
-        // their CRF deliberately).
-        val effAdvPreset: String = run {
-            if (advPreset != "veryslow") return@run advPreset
+        // "medium" (user 2026-12-02 17:50 IST: "Medium la
+        // veikanum" — Fast/veryfast is too different from Ultra
+        // Slow). High-bitrate videos keep veryslow. The UI still
+        // shows "Ultra Slow" as selected.
+        // v0.1.242 (user 2026-12-02 17:46 IST, picked option A):
+        // the preset switch alone does NOT fix the size — the user's
+        // CRF can still be too low for a low-bitrate video and the
+        // output comes out BIGGER (31.2 → 32.5 MB at CRF 28, phone
+        // test 17:44 IST). So for low-bitrate videos, ALSO raise
+        // the CRF to the Smart CRF — maxOf(user CRF, Smart CRF),
+        // same rule as Multi. CRF mode only (not bitrate mode).
+        // SILENT, like the preset — the UI still shows the user's
+        // CRF / "Ultra Slow".
+        // v0.1.243 (user 2026-12-02 17:52 IST: "logic aa patha nee
+        // tha fixes sollanum" — be intelligent, don't just wait for
+        // input): the CRF problem is NOT Ultra-Slow-only. ANY preset
+        // with a too-low CRF on a low-bitrate video makes a bigger
+        // file — the CRF decides size, not the preset. So the Smart
+        // CRF floor now applies to ALL presets for low-bitrate
+        // videos (Smart CRF 38), not just Ultra Slow. High-bitrate
+        // videos are untouched — a low CRF there is a real quality
+        // choice, the input has detail worth keeping.
+        // User 2026-12-02 17:55 IST: "No Already Optimize nu Epayu
+        // vara kootathu.. As possible Pani kotukanum.. But -ve values
+        // vara kootathu, Compress perfect a handle pananum." — the
+        // "Already optimized" message must NEVER appear, the app
+        // must compress as much as possible and give the result, and
+        // negative values must never show. So NO "Already optimized"
+        // safety net on the result screen — the CRF floor above is
+        // the fix that makes the file smaller, so the message and
+        // the negative values never arise in the first place.
+        val advSmartCrf: Int = run {
             val durMs = probeInfo?.durationMs ?: 0L
             val durSec = (durMs / 1000.0).coerceAtLeast(1.0)
             val bitrateKbps = (inputSize * 8.0 / 1000.0) / durSec
-            val smartCrf = when {
+            when {
                 bitrateKbps >= 3000 -> 23
                 bitrateKbps >= 1200 -> 28
                 bitrateKbps >= 500 -> 33
                 else -> 38
             }
-            if (smartCrf < 38) return@run "veryslow"
-            if (durMs > 180000L) "veryfast" else "fast"
+        }
+        val effAdvPreset: String = run {
+            if (advPreset != "veryslow") return@run advPreset
+            if (advSmartCrf < 38) return@run "veryslow"
+            "medium"
+        }
+        val effAdvCrf: Int = run {
+            if (advUseBitrate) return@run advCrf
+            if (advSmartCrf < 38) return@run advCrf
+            maxOf(advCrf, advSmartCrf)
         }
         val opts = VideoToolsEngine.AdvancedOptions(
-            advCrf, advUseBitrate, advBitrateMbps, advRes, advFps, advCodec,
+            effAdvCrf, advUseBitrate, advBitrateMbps, advRes, advFps, advCodec,
             advAudioKeep, advAudioBitrate, advTwoPass, advFormat, effAdvPreset,
             advDenoise, advSharpen, advAudioFormat, advAudioChannels
         )
