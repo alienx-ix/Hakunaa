@@ -15,8 +15,21 @@ import androidx.core.app.NotificationCompat
  * Foreground service for Multi Compress (v0.1.217, user Build
  * 2026-12-01 14:04 IST). Keeps the app process alive while a
  * Multi Compress queue runs, so compression continues when the
- * user switches to another app. The notification shows live
- * progress + ETA; tapping it returns to Video Tools.
+ * user switches to another app. The notification is SIMPLE
+ * (v0.1.228, user 2026-12-02 11:54 IST): NO progress bar, just
+ * "Compressing videos…" — enough to say the compress is
+ * running. Tapping it returns to Video Tools.
+ *
+ * v0.1.228 fix: the notification NEVER appeared on the user's
+ * phone. Two causes: (1) the app never declared/requested the
+ * POST_NOTIFICATIONS permission (Android 13+), (2) the channel
+ * was IMPORTANCE_LOW, so it sat in the collapsed "silent"
+ * section. Now the permission is declared + requested when
+ * compress starts, and the channel is IMPORTANCE_DEFAULT
+ * (visible in the shade + status-bar icon). The old LOW
+ * channel is deleted first so existing installs pick up the
+ * new importance (createNotificationChannel never updates an
+ * existing channel).
  *
  * The service is a keep-alive + notification only: the actual
  * sequential worker thread lives in VideoToolsActivity (it owns
@@ -41,10 +54,6 @@ class MultiCompressService : Service() {
             }
         }
 
-        fun update(text: String, percent: Int) {
-            instance?.showProgress(text, percent)
-        }
-
         fun stop(context: Context) {
             try {
                 context.stopService(Intent(context, MultiCompressService::class.java))
@@ -56,21 +65,25 @@ class MultiCompressService : Service() {
     override fun onCreate() {
         super.onCreate()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            // v0.1.228: drop the old IMPORTANCE_LOW channel so the
+            // new DEFAULT channel is actually created (an existing
+            // channel's importance can never be changed in place).
+            try { nm.deleteNotificationChannel(CHANNEL_ID) } catch (_: Throwable) { }
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "Multi Compress",
-                NotificationManager.IMPORTANCE_LOW
+                NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = "Shows Multi Compress progress while videos compress in the background"
+                description = "Shows that Multi Compress is running while videos compress in the background"
             }
-            (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
-                .createNotificationChannel(channel)
+            nm.createNotificationChannel(channel)
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         instance = this
-        startForeground(NOTIF_ID, buildNotification("Multi Compress starting…", 0))
+        startForeground(NOTIF_ID, buildNotification("Compressing videos…"))
         return START_NOT_STICKY
     }
 
@@ -81,7 +94,7 @@ class MultiCompressService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun buildNotification(text: String, percent: Int): Notification {
+    private fun buildNotification(text: String): Notification {
         val openIntent = Intent(this, VideoToolsActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -96,15 +109,6 @@ class MultiCompressService : Service() {
             .setContentIntent(pending)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setProgress(100, percent.coerceIn(0, 100), false)
             .build()
-    }
-
-    private fun showProgress(text: String, percent: Int) {
-        try {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.notify(NOTIF_ID, buildNotification(text, percent))
-        } catch (_: Throwable) {
-        }
     }
 }

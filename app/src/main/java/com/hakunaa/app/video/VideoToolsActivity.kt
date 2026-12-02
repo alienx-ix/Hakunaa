@@ -1,8 +1,10 @@
 package com.hakunaa.app.video
 
+import android.Manifest
 import android.app.Dialog
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -15,6 +17,7 @@ import android.content.ClipData
 import android.graphics.Outline
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -38,14 +41,15 @@ import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.AppCompatTextView
+import androidx.core.content.ContextCompat
+import androidx.core.widget.TextViewCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AppCompatActivity
-import androidx.appcompat.widget.AppCompatTextView
-import androidx.core.widget.TextViewCompat
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.hakunaa.app.R
 import com.hakunaa.app.core.FileUtils
@@ -7439,6 +7443,360 @@ class VideoToolsActivity : AppCompatActivity() {
 
     private val multiResolutions = listOf("Original", "1080p", "720p", "480p")
 
+    /** Slow-preset warning (v0.1.226, user 2026-12-02 11:05 IST,
+     *  narrowed 11:10 IST): tapping "Ultra Slow" ONLY shows a
+     *  Warning popup with clear bullet points + an OK button.
+     *  Balance does NOT show it (user: "Ila balance ku vendama,
+     *  Ultra Slow ku matu Popup"). It does NOT change the
+     *  selection — the chip stays selected; OK just dismisses
+     *  the popup. */
+    /** Slow-preset warning (v0.1.226, user 2026-12-02 11:05 IST,
+     *  narrowed 11:10 IST, professional redesign 11:11 IST, extra
+     *  time made clear 11:12 IST): tapping "Ultra Slow" ONLY shows
+     *  a Warning popup. Header is CENTERED at the top (amber "!"
+     *  symbol + "Warning"), the preset is a centered pink pill, a
+     *  thin divider separates the header from the bullets, bullets
+     *  have a proper hanging indent, and the "extra time" bullet is
+     *  BOLD + deep amber so it stands out clearly. An OK button
+     *  dismisses it. Balance does NOT show it. It does NOT change
+     *  the selection — the chip stays selected. */
+    /** Slow-preset warning (v0.1.226, user 2026-12-02 11:05 IST,
+     *  narrowed 11:10 IST, FULL REDESIGN 11:14 IST, worth-it made
+     *  clear 11:15 IST): tapping "Ultra Slow" ONLY shows a
+     *  Warning popup. Fully redesigned: a hero icon (soft amber
+     *  halo + amber "!" circle) centered at the top, "Warning"
+     *  title centered below it, the preset as a centered pink
+     *  pill, then the extra-time message in a highlighted
+     *  soft-amber callout box (bold deep amber), then the
+     *  worth-it point in a soft-pink callout box (bold pink —
+     *  best compression, smallest file size), then the remaining
+     *  bullet, then OK. Balance does NOT show it. It does NOT
+     *  change the selection — the chip stays selected. */
+    private fun showMultiSpeedWarning(presetName: String) {
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.setCancelable(true)
+        val outer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), 0, dp(20), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(20).toFloat()
+                setColor(Color.WHITE)
+            }
+            setPadding(dp(20), dp(20), dp(20), dp(16))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        // Hero icon, CENTERED: soft amber halo + amber "!" circle.
+        val heroRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val halo = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#FFF3E0"))
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(64), dp(64))
+        }
+        val icon = TextView(this).apply {
+            text = "!"
+            textSize = 26f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#FFA000"))
+            }
+            layoutParams = FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER)
+        }
+        halo.addView(icon)
+        heroRow.addView(halo)
+        card.addView(heroRow)
+        // Title, CENTERED.
+        card.addView(TextView(this).apply {
+            text = "Warning"
+            textSize = 18f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setTextColor(getColor(R.color.hakunaa_text))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        })
+        // Preset pill, CENTERED: pink outline, pink text.
+        val pillRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        pillRow.addView(TextView(this).apply {
+            text = presetName
+            textSize = 12f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setTextColor(pinkDark)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(15).toFloat()
+                setColor(Color.WHITE)
+                setStroke(dp(1), pinkDark)
+            }
+            setPadding(dp(14), dp(5), dp(14), dp(5))
+        })
+        card.addView(pillRow)
+        // Extra-time callout: soft amber box, bold deep-amber text.
+        val callout = TextView(this).apply {
+            text = "Takes extra time — much slower than Fast & Ultra Fast"
+            textSize = 14f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor("#E65100"))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(12).toFloat()
+                setColor(Color.parseColor("#FFF3E0"))
+            }
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(16) }
+        }
+        card.addView(callout)
+        // Worth-it callout: soft pink box, bold pink text — the
+        // "it's worth it" point made clear (v0.1.226, user
+        // 11:15–11:16 IST): you'll get the BEST result.
+        val worthCallout = TextView(this).apply {
+            text = "But it's worth it — you'll get the best result"
+            textSize = 14f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(pinkDark)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(12).toFloat()
+                setColor(Color.parseColor("#FCE4EC"))
+            }
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+        card.addView(worthCallout)
+        // Remaining bullets (hanging indent: dot column + text
+        // column, so a wrapped line aligns under the text).
+        val bullets = listOf(
+            "Best compression — smallest file size",
+            "Don't worry — start it and do other work, it keeps running in the background"
+        )
+        for (b in bullets) {
+            val brow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(10) }
+            }
+            brow.addView(TextView(this).apply {
+                text = "•"
+                textSize = 14f
+                setTextColor(pinkDark)
+                layoutParams = LinearLayout.LayoutParams(dp(22), LinearLayout.LayoutParams.WRAP_CONTENT)
+            })
+            brow.addView(TextView(this).apply {
+                text = b
+                textSize = 14f
+                setTextColor(getColor(R.color.hakunaa_text))
+                layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    1f
+                )
+            })
+            card.addView(brow)
+        }
+        val okBtn = popupPillButton("OK", true) { dialog.dismiss() }
+        okBtn.layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(16) }
+        okBtn.setPadding(0, dp(12), 0, dp(12))
+        card.addView(okBtn)
+        outer.addView(card)
+        dialog.setContentView(outer)
+        dialog.show()
+    }
+
+    /** Back warning (v0.1.227, user 2026-12-02 11:25 IST, revised
+     *  11:31 IST, professional redesign 11:32 IST): when the
+     *  queue is RUNNING and the user taps Back, show a
+     *  PROFESSIONAL warning (same style as the Ultra Slow
+     *  warning): hero icon (soft amber halo + amber "!" circle),
+     *  "Are you sure?" title, an amber callout (going back stops
+     *  the running compression), and — only when completed
+     *  (DONE) videos are NOT saved yet — a pink callout
+     *  reminding the user to save them before leaving. Then two
+     *  buttons side by side: "Leave" (goes to the Options
+     *  screen; the queue stops, videos go back to Waiting) on
+     *  the LEFT, "Stay" (keeps compressing) on the RIGHT (user
+     *  11:33 IST). Only shown while the worker is alive; when
+     *  nothing is running, Back proceeds directly
+     *  (multiBackStart). */
+    private fun showMultiBackWarning() {
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.setCancelable(true)
+        val outer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), 0, dp(20), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(20).toFloat()
+                setColor(Color.WHITE)
+            }
+            setPadding(dp(20), dp(20), dp(20), dp(16))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        // Hero icon, CENTERED: soft amber halo + amber "!" circle.
+        val heroRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val halo = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#FFF3E0"))
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(64), dp(64))
+        }
+        val icon = TextView(this).apply {
+            text = "!"
+            textSize = 26f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#FFA000"))
+            }
+            layoutParams = FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER)
+        }
+        halo.addView(icon)
+        heroRow.addView(halo)
+        card.addView(heroRow)
+        // Title, CENTERED.
+        card.addView(TextView(this).apply {
+            text = "Are you sure?"
+            textSize = 18f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setTextColor(getColor(R.color.hakunaa_text))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        })
+        // Amber callout: going back stops the running compression.
+        val stopCallout = TextView(this).apply {
+            text = "Going back will stop the running compression."
+            textSize = 14f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor("#E65100"))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(12).toFloat()
+                setColor(Color.parseColor("#FFF3E0"))
+            }
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(16) }
+        }
+        card.addView(stopCallout)
+        // Pink callout, ONLY when completed videos are not saved
+        // yet: remind the user to save them before leaving.
+        val hasUnsavedDone = multiItems.any { !it.removed && it.status == MultiStatus.DONE && !it.saved }
+        if (hasUnsavedDone) {
+            val saveCallout = TextView(this).apply {
+                text = "Completed videos not saved yet — save them before leaving."
+                textSize = 14f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                setTextColor(pinkDark)
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(12).toFloat()
+                    setColor(Color.parseColor("#FCE4EC"))
+                }
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(12) }
+            }
+            card.addView(saveCallout)
+        }
+        // Two buttons side by side: Leave (goes back, queue
+        // stops) on the LEFT, Stay (keeps compressing) on the
+        // RIGHT (user 2026-12-02 11:33 IST: "Stay button right
+        // la varanum").
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(20) }
+        }
+        btnRow.addView(popupPillButton("Leave", false) {
+            dialog.dismiss()
+            multiBackStart()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f).apply { marginEnd = dp(6) }
+        })
+        btnRow.addView(popupPillButton("Stay", true) { dialog.dismiss() }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f).apply { marginStart = dp(6) }
+        })
+        card.addView(btnRow)
+        outer.addView(card)
+        dialog.setContentView(outer)
+        dialog.show()
+    }
+
     private fun showMultiOptionsScreen() {
         val content = newFixedToolOverlay("Options")
         multiRoot = null
@@ -7562,6 +7920,14 @@ class VideoToolsActivity : AppCompatActivity() {
                 val c = chip(multiPresetNames[i], multiPreset == multiPresetNames[i]) {
                     multiPreset = multiPresetNames[i]
                     for ((j, cc) in multiPresetChips.withIndex()) setChipSelected(cc, multiPresetNames[j] == multiPreset)
+                    // v0.1.226 (user 2026-12-02 11:10 IST): Ultra
+                    // Slow ONLY shows a Warning popup (bullet points
+                    // + OK). Balance does NOT (user: "Ila balance ku
+                    // vendama, Ultra Slow ku matu Popup"). The
+                    // selection stays; OK just dismisses the popup.
+                    if (multiPreset == "Ultra Slow") {
+                        showMultiSpeedWarning(multiPreset)
+                    }
                 }
                 c.layoutParams = LinearLayout.LayoutParams(
                     0,
@@ -7961,9 +8327,15 @@ class VideoToolsActivity : AppCompatActivity() {
     private var multiOverallText: TextView? = null
     private var multiSummaryText: TextView? = null
     private var multiBackBtn: TextView? = null
-    private var multiCancelBtn: TextView? = null
     private var multiSaveAllBtn: TextView? = null
-    private var multiLastServiceMs = 0L
+    // v0.1.228: notification permission launcher (Android 13+).
+    // The Multi Compress notification never appeared on the user's
+    // phone because the app never asked for POST_NOTIFICATIONS.
+    // Asked when compress starts; the answer is ignored — the
+    // foreground-service notification shows either way, the
+    // permission just makes it fully visible.
+    private val multiNotifPermLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     private fun showMultiCompressScreen() {
         val content = newFixedToolOverlay("Multi Compress")
@@ -8060,7 +8432,13 @@ class VideoToolsActivity : AppCompatActivity() {
             item.rowViews = null
             listBox.addView(multiCompressRow(item))
         }
-        // Bottom bar — FIXED: Back/Start + Cancel + Save All.
+        // Bottom bar — FIXED: Back/Start + Add + Save All.
+        // v0.1.227 (user 2026-12-02 11:28 IST): Cancel is GONE —
+        // Back already stops the running queue (same function), so
+        // its place is now Add: pick more videos into this queue.
+        // New videos join as WAITING; a running worker picks them
+        // up on its own, and if the worker is stopped, Back
+        // becomes Start to run them.
         val bottomBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -8077,10 +8455,16 @@ class VideoToolsActivity : AppCompatActivity() {
         // Waiting, and Apply To All restarts them with the new
         // settings) while the worker is alive, and Start when it
         // is stopped and there are videos to (re)start.
-        val backBtn = popupPillButton("Back", false) { multiBackStart() }.apply {
+        val backBtn = popupPillButton("Back", false) { if (multiWorkerAlive) showMultiBackWarning() else multiBackStart() }.apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f).apply { marginEnd = dp(4) }
         }
-        val cancelBtn = popupPillButton("Cancel", false) { multiCancelAll() }.apply {
+        val addBtn = popupPillButton("+ Add", false) {
+            if (multiItems.count { !it.removed } >= multiMaxBatch) {
+                toast("Batch is full — max $multiMaxBatch videos")
+            } else {
+                pickMultiThen { multiRefreshCompressList() }
+            }
+        }.apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f).apply {
                 marginStart = dp(4)
                 marginEnd = dp(4)
@@ -8090,11 +8474,10 @@ class VideoToolsActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, dp(52), 2f).apply { marginStart = dp(4) }
         }
         bottomBar.addView(backBtn)
-        bottomBar.addView(cancelBtn)
+        bottomBar.addView(addBtn)
         bottomBar.addView(saveAllBtn)
         content.addView(bottomBar)
         multiBackBtn = backBtn
-        multiCancelBtn = cancelBtn
         multiSaveAllBtn = saveAllBtn
         multiUpdateOverall()
         multiRefreshBottomBar()
@@ -8108,6 +8491,21 @@ class VideoToolsActivity : AppCompatActivity() {
     /** One Compress-screen row: thumbnail (tap = Play result or
      *  original) + name / meta / status + side button (progress
      *  fill / Save / Retry) + X for waiting items. */
+    /** v0.1.227 (user 2026-12-02 11:29 IST): after adding videos
+     *  from the Compress screen's Add button, append rows for the
+     *  new items (they have rowViews == null — existing rows are
+     *  untouched, so a running encode is never disturbed) and
+     *  refresh the overall + bottom bar. A running worker picks
+     *  up new WAITING videos on its own; if it is stopped, Back
+     *  becomes Start (via multiRefreshBottomBar). */
+    private fun multiRefreshCompressList() {
+        for (item in multiSnapshot().filter { !it.removed && it.rowViews == null }) {
+            multiCompressListBox?.addView(multiCompressRow(item))
+        }
+        multiUpdateOverall()
+        multiRefreshBottomBar()
+    }
+
     private fun multiCompressRow(item: MultiItem): LinearLayout {
         val (row, _) = multiRowCard()
         val (thumbBox, thumbImg, playBadge) = multiThumbBox(item) {
@@ -8414,12 +8812,9 @@ class VideoToolsActivity : AppCompatActivity() {
             btn.isEnabled = canSave
             btn.alpha = if (canSave) 1f else 0.5f
         }
-        // Notification (throttled to ~1/sec).
-        val now = System.currentTimeMillis()
-        if (multiWorkerAlive && now - multiLastServiceMs > 1000) {
-            multiLastServiceMs = now
-            MultiCompressService.update("$processed of $total done • $pct%", pct)
-        }
+        // v0.1.228: the notification is a static "Compressing
+        // videos…" (no progress bar, no per-second updates), so
+        // there is nothing to update here any more.
     }
 
     private fun multiRefreshBottomBar() {
@@ -8454,13 +8849,30 @@ class VideoToolsActivity : AppCompatActivity() {
                 }
             }
         }
-        multiCancelBtn?.let { btn ->
-            btn.isEnabled = multiWorkerAlive
-            btn.alpha = if (multiWorkerAlive) 1f else 0.5f
-        }
+        // v0.1.227: Cancel is gone (Back already stops the
+        // running queue) — its place is the Add button, which
+        // stays enabled; the full-batch case is caught in its
+        // onClick with a toast.
     }
 
     // ---- Worker (sequential, one by one — NO parallel) ----
+
+    /** v0.1.228: ask for POST_NOTIFICATIONS (Android 13+) when
+     *  compress starts, so the "compress is running" notification
+     *  actually shows. No-op on older Android or when already
+     *  granted. The result is ignored — the foreground-service
+     *  notification posts either way. */
+    private fun requestMultiNotifPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (ContextCompat.checkSelfPermission(
+                this, Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        ) return
+        try {
+            multiNotifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } catch (_: Throwable) {
+        }
+    }
 
     private fun startMultiWorker() {
         if (multiWorkerAlive) return
@@ -8468,7 +8880,11 @@ class VideoToolsActivity : AppCompatActivity() {
         if (multiSnapshot().none { !it.removed && it.status == MultiStatus.WAITING }) return
         multiCancelled = false
         multiWorkerAlive = true
-        multiLastServiceMs = 0L
+        // v0.1.228: ask for the notification permission (Android
+        // 13+) so the "compress is running" notification actually
+        // shows. Only asked once — if already granted (or on older
+        // Android) this does nothing.
+        requestMultiNotifPermission()
         MultiCompressService.start(this)
         runOnUiThread { multiRefreshBottomBar() }
         Thread {
@@ -8543,7 +8959,37 @@ class VideoToolsActivity : AppCompatActivity() {
         // (low-bitrate) videos. For high-bitrate videos the user's
         // CRF wins (quality as chosen). No ladder, no attempts.
         val baseCrf = if (quality == "Smart") multiSmartCrf(item) else multiCrfFor(quality)
-        val crf = maxOf(baseCrf, multiSmartCrf(item))
+        var crf = maxOf(baseCrf, multiSmartCrf(item))
+        // v0.1.231 (user 2026-12-02 12:24 IST, revised 12:28 IST:
+        // "Auto va fast ila.. Balance or fast Edhunalu best edhuvo
+        // adhu"): if the user picked Ultra Slow but the video is
+        // low-bitrate (Smart CRF 38, <500 kbps), Ultra Slow is
+        // USELESS — the preset barely changes the size, but takes
+        // 7x longer (phone test: same size in 45 min vs 6 min).
+        // So at PROCESS time, the app automatically uses Balance
+        // or Fast — whichever is BEST for THIS video. Long videos
+        // (>3 min): Fast (veryfast) — the time saving is big and
+        // the size difference vs Balance is negligible. Short
+        // videos: Balance (fast) — the time difference is small,
+        // and Balance gives a slightly smaller file. NOT
+        // hardcoded to Fast — the app picks the best one. Only
+        // low-bitrate videos are switched; high-bitrate videos
+        // still use veryslow (where Ultra Slow actually helps).
+        // No warning popup, no asking — the app just does what's
+        // best.
+        val effectivePreset: String = when {
+            multiPreset != "Ultra Slow" -> multiPresetFfmpeg()
+            multiSmartCrf(item) < 38 -> "veryslow"
+            item.durationMs > 180000L -> "veryfast"
+            else -> "fast"
+        }
+        // v0.1.229: Ultra Slow CRF +2 — only when ACTUALLY using
+        // veryslow. When auto-switched to Fast/Balance (above),
+        // the CRF stays at the v0.1.224 max() value (no +2),
+        // because we're not using veryslow any more.
+        if (effectivePreset == "veryslow" && multiPreset == "Ultra Slow") crf = minOf(crf + 2, 40)
+        // Effective FFmpeg preset for this video (see above).
+        val ffmpegPreset = effectivePreset
         val onProgress: (Int) -> Unit = { p ->
             // The user left the Multi screen (X) while this video
             // was encoding: stop the encode now instead of letting
@@ -8581,7 +9027,7 @@ class VideoToolsActivity : AppCompatActivity() {
             VideoCompressor.compressWithResolution(
                 item.file.absolutePath, outFile.absolutePath,
                 crf, codec, res,
-                preset = multiPresetFfmpeg(),
+                preset = ffmpegPreset,
                 onProgress = onProgress,
                 onDone = { ok, note ->
                     doneOk = ok
@@ -8599,9 +9045,10 @@ class VideoToolsActivity : AppCompatActivity() {
         if (multiCancelled) {
             // v0.1.218: FULL Cancel — this video is CANCELLED
             // (grey "Cancelled" state, Retry on its side button),
-            // not Waiting. The remaining WAITING videos are marked
-            // CANCELLED in multiCancelAll. The partial output is
-            // dropped.
+            // not Waiting. (v0.1.227: the Cancel button is gone —
+            // multiCancelled is now set only by onDestroy — but
+            // this branch stays as the safe path.) The partial
+            // output is dropped.
             try { outFile.delete() } catch (_: Throwable) { }
             item.status = MultiStatus.CANCELLED
             item.progress = 0
@@ -8710,29 +9157,11 @@ class VideoToolsActivity : AppCompatActivity() {
         showMultiOptionsScreen()
     }
 
-    private fun multiCancelAll() {
-        if (!multiWorkerAlive) return
-        multiCancelled = true
-        try { VideoCompressor.cancel() } catch (_: Throwable) { }
-        try { VideoToolsEngine.cancel() } catch (_: Throwable) { }
-        // v0.1.218: FULL Cancel — every remaining WAITING video
-        // becomes CANCELLED too (grey "Cancelled" state, Retry on
-        // its side button), so the whole batch shows it was
-        // cancelled. (The video being encoded right now is marked
-        // CANCELLED in multiProcessItem.) (user 2026-12-01 16:10
-        // IST: "Bottom pause cancel button lam full function
-        // add panu.")
-        for (item in multiSnapshot()) {
-            if (!item.removed && item.status == MultiStatus.WAITING) {
-                item.status = MultiStatus.CANCELLED
-                item.progress = 0
-                item.overallFrac = 0f
-                runOnUiThread { multiUpdateRow(item) }
-            }
-        }
-        runOnUiThread { multiUpdateOverall() }
-        toast("Cancelling…")
-    }
+    // v0.1.227 (user 2026-12-02 11:28 IST): multiCancelAll is
+    // GONE — Cancel was the same function as Back (both stop the
+    // running queue), so the button was replaced by Add. The
+    // multiCancelled flag + its checks stay (onDestroy still
+    // sets it), and CANCELLED videos can still be retried.
 
     private fun multiRetryItem(item: MultiItem) {
         // v0.1.218: Retry works for CANCELLED too (not just
