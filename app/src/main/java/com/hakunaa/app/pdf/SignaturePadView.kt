@@ -30,6 +30,17 @@ class SignaturePadView @JvmOverloads constructor(
     context: Context, attrs: AttributeSet? = null
 ) : View(context, attrs) {
 
+    init {
+        // v0.1.257: SOFTWARE layer — the Eraser paints with
+        // PorterDuff.Mode.CLEAR, which does NOT work on a
+        // hardware-accelerated View canvas: instead of erasing,
+        // the eraser stroke drew as a thick black stroke (the
+        // user: "Eraser press pani draw pana erase aagama..
+        // Bold drag aagthuu"). A software layer makes CLEAR
+        // behave correctly on this canvas.
+        setLayerType(LAYER_TYPE_SOFTWARE, null)
+    }
+
     private data class Stroke(
         val path: Path,
         val color: Int,

@@ -734,7 +734,10 @@ class FilesActivity : AppCompatActivity() {
                 setDataAndType(f.uri, f.mime)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            startActivity(Intent.createChooser(intent, "Open with"))
+            // v0.1.257: same as viewFile — no createChooser, so a
+            // tap opens straight in the default app instead of
+            // forcing the "Open with" list every time.
+            startActivity(intent)
         } catch (_: Throwable) {
             toast("No app can open this file")
         }
@@ -1192,7 +1195,15 @@ class FilesActivity : AppCompatActivity() {
                 setDataAndType(uri, CacheManager.mimeFor(file))
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            startActivity(Intent.createChooser(intent, "Open with"))
+            // v0.1.257 (user 2026-12-03 20:27 IST: "Cache la video
+            // tap pana Open aagama... Open with pothu yen...
+            // Epayu Pola open agalam laa"): do NOT wrap in
+            // createChooser — it FORCES the "Open with" app list
+            // every tap, even when the user already has a default
+            // player. startActivity(intent) opens straight in the
+            // default app (and only shows a chooser when no
+            // default is set, where the user can pick "Always").
+            startActivity(intent)
         } catch (_: Throwable) {
             toast("No app can open this file")
         }

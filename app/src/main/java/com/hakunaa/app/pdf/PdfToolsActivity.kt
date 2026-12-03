@@ -91,6 +91,14 @@ class PdfToolsActivity : AppCompatActivity() {
     // dismiss so big PDFs never leak memory.
     private var genericOverlay: View? = null
     private var genericOverlayBitmaps = mutableListOf<Bitmap>()
+    // v0.1.257 (user 2026-12-03 20:23 IST: "Global aa fix panu..
+    // Entha file unsave nale.. Cache ku varanum.. Save na.
+    // Device la save agitu, Files la katanum"): the result file
+    // currently shown on the generic result screen
+    // (showPdfResultScreen). dismissGenericOverlay moves it to
+    // Cache when it was NOT saved, so no unsaved PDF result is
+    // ever lost or stranded in the pdf/ subdir.
+    private var genericResultFile: File? = null
 
     // Sign screen state (v0.1.153, Fix #23).
     private var signInput: File? = null
@@ -287,6 +295,11 @@ class PdfToolsActivity : AppCompatActivity() {
         root.addView(header)
         findViewById<ViewGroup>(android.R.id.content).addView(root)
         genericOverlay = root
+        // v0.1.257: a fresh overlay has no result yet — clear any
+        // stale genericResultFile so dismissGenericOverlay never
+        // moves a previous tool's file again. showPdfResultScreen
+        // sets it to its own outFile right after this call.
+        genericResultFile = null
         return root
     }
 
@@ -299,6 +312,17 @@ class PdfToolsActivity : AppCompatActivity() {
             findViewById<ViewGroup>(android.R.id.content).removeView(overlay)
         } catch (_: Throwable) { }
         genericOverlay = null
+        // v0.1.257 (global unsaved -> Cache rule): if the result
+        // on this screen was NOT saved (not in publishedUris),
+        // move it to Cache instead of stranding it in the pdf/
+        // subdir where nothing lists it. A saved file stays put
+        // — it lives in Files via MediaStore.
+        genericResultFile?.let { f ->
+            if (!publishedUris.containsKey(f)) {
+                moveUnsavedToCache(f)
+            }
+        }
+        genericResultFile = null
         for (bmp in genericOverlayBitmaps) {
             try { bmp.recycle() } catch (_: Throwable) { }
         }
@@ -1160,6 +1184,31 @@ class PdfToolsActivity : AppCompatActivity() {
     }
 
     /**
+     * GLOBAL unsaved-result rule (v0.1.257, user 2026-12-03
+     * 20:23 IST: "Entha file unsave nale.. Cache ku varanum"):
+     * move an UNSAVED result file to cacheDir root with a
+     * hakunaa_ name — that is what CacheManager lists, so the
+     * file shows in the Cache tab (name, size, expiry) and can
+     * be Restored later. The pdf/ subdir is never listed, so a
+     * file left there is invisible. A fresh timestamp restarts
+     * the 5-min auto-clear from when it enters Cache. Callers
+     * must check publishedUris FIRST — a saved file lives in
+     * Files (MediaStore) and must NOT be moved to Cache.
+     */
+    private fun moveUnsavedToCache(f: File) {
+        if (!f.exists()) return
+        val dest = File(cacheDir, "hakunaa_${f.nameWithoutExtension}_${System.currentTimeMillis()}.pdf")
+        val moved = try { f.renameTo(dest) } catch (_: Throwable) { false }
+        if (!moved) {
+            try {
+                f.copyTo(dest, overwrite = true)
+                f.delete()
+            } catch (_: Throwable) { }
+        }
+        try { dest.setLastModified(System.currentTimeMillis()) } catch (_: Throwable) { }
+    }
+
+    /**
      * v0.1.193: shared PREVIEW/result screen — NO direct save.
      * Every tool action builds its result to a cache file, then
      * shows this screen (first-page preview + pages + size +
@@ -1169,6 +1218,10 @@ class PdfToolsActivity : AppCompatActivity() {
      */
     private fun showPdfResultScreen(title: String, outFile: File, pageCount: Int, detailLine: String = "") {
         val root = newToolOverlay(title)
+        // v0.1.257: track this result so dismissGenericOverlay
+        // can move it to Cache when the user leaves WITHOUT
+        // saving (the global unsaved -> Cache rule).
+        genericResultFile = outFile
         root.addView(toolFileLine("${outFile.name} • ${FileUtils.formatSize(outFile.length())}"))
         val preview = toolPreviewBox()
         root.addView(preview)
@@ -2080,8 +2133,10 @@ class PdfToolsActivity : AppCompatActivity() {
         mergeAdapter = null
         mergeTouchHelper = null
         for (f in mergeResultFiles) {
+            // v0.1.257 (global unsaved -> Cache rule): an unsaved
+            // merged result goes to Cache, it is NOT deleted.
             if (!publishedUris.containsKey(f)) {
-                try { f.delete() } catch (_: Throwable) { }
+                moveUnsavedToCache(f)
             }
         }
         mergeResultFiles = mutableListOf()
@@ -2123,10 +2178,13 @@ class PdfToolsActivity : AppCompatActivity() {
      * matching the app's professional style.
      */
     private fun showSplitOptions(input: File, total: Int) {
-        // Going back from results: drop the old result files.
+        // Going back from results: unsaved old results go to
+        // Cache (v0.1.257 global rule) — they are NOT dropped.
         for (f in splitResultFiles) {
+            // v0.1.257 (global unsaved -> Cache rule): an unsaved
+            // split result goes to Cache, it is NOT deleted.
             if (!publishedUris.containsKey(f)) {
-                try { f.delete() } catch (_: Throwable) { }
+                moveUnsavedToCache(f)
             }
         }
         splitResultFiles = mutableListOf()
@@ -2755,8 +2813,10 @@ class PdfToolsActivity : AppCompatActivity() {
         findViewById<ViewGroup>(android.R.id.content).removeView(overlay)
         splitOverlay = null
         for (f in splitResultFiles) {
+            // v0.1.257 (global unsaved -> Cache rule): an unsaved
+            // split result goes to Cache, it is NOT deleted.
             if (!publishedUris.containsKey(f)) {
-                try { f.delete() } catch (_: Throwable) { }
+                moveUnsavedToCache(f)
             }
         }
         splitResultFiles = mutableListOf()
@@ -3099,8 +3159,10 @@ class PdfToolsActivity : AppCompatActivity() {
         losslessPreviewBitmap?.recycle()
         losslessPreviewBitmap = null
         losslessResultFile?.let { f ->
+            // v0.1.257 (global unsaved -> Cache rule): an unsaved
+            // Lossless result goes to Cache, it is NOT deleted.
             if (!publishedUris.containsKey(f)) {
-                try { f.delete() } catch (_: Throwable) { }
+                moveUnsavedToCache(f)
             }
         }
         losslessResultFile = null
@@ -5966,8 +6028,22 @@ private fun deletePagesPdf() {
         smartPreviewBitmap?.recycle()
         smartPreviewBitmap = null
         ivSmartPreview = null
-        for (f in smartLevelFiles) try { f.delete() } catch (_: Throwable) { }
-        smartCustomFile?.let { try { it.delete() } catch (_: Throwable) { } }
+        // v0.1.257 (global unsaved -> Cache rule, user
+        // 2026-12-03 20:23 IST): unsaved Smart levels go to the
+        // Cache tab so the user can come back to them — NOT
+        // deleted. Uses the shared moveUnsavedToCache helper.
+        // The saved level (in publishedUris) is NOT moved — it
+        // lives in Files.
+        for (f in smartLevelFiles) {
+            if (!publishedUris.containsKey(f)) {
+                moveUnsavedToCache(f)
+            }
+        }
+        smartCustomFile?.let { f ->
+            if (!publishedUris.containsKey(f)) {
+                moveUnsavedToCache(f)
+            }
+        }
         smartLevelFiles = mutableListOf()
         smartRows = mutableListOf()
         smartRowFiles = mutableListOf()
@@ -6667,7 +6743,20 @@ private fun deletePagesPdf() {
             ).apply { topMargin = dp(12) }
         }
         val colorDots = mutableListOf<TextView>()
-        val penColors = listOf(0xFF111827.toInt(), 0xFF1E88E5.toInt(), 0xFF9AA0A6.toInt())
+        // v0.1.257 (user 2026-12-03 20:16 IST: "Bottom colors
+        // Red and Green, Inu Most used colors add pananum") —
+        // 3 -> 7 dots: the most-used pen colours. Dots stay 32dp
+        // — the "Archive your signature" checkbox was removed
+        // (user 20:20 IST) so all 7 fit on the full row.
+        val penColors = listOf(
+            0xFF111827.toInt(), // Black
+            0xFF1E88E5.toInt(), // Blue
+            0xFFD32F2F.toInt(), // Red
+            0xFF2E7D32.toInt(), // Green
+            0xFF9AA0A6.toInt(), // Grey
+            0xFF7B1FA2.toInt(), // Purple
+            0xFFF57C00.toInt()  // Orange
+        )
         fun paintDots() {
             for (i in colorDots.indices) {
                 colorDots[i].background = GradientDrawable().apply {
@@ -6697,21 +6786,13 @@ private fun deletePagesPdf() {
             padRow.addView(dot)
         }
         paintDots()
-        val tvArchive = TextView(this).apply {
-            text = "☐  Archive your signature"
-            textSize = 13f
-            setTextColor(getColor(R.color.hakunaa_text_secondary))
-            layoutParams = LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
-            ).apply { marginStart = dp(8) }
-            isClickable = true
-            isFocusable = true
-        }
-        tvArchive.setOnClickListener {
-            signArchive = !signArchive
-            tvArchive.text = if (signArchive) "☑  Archive your signature" else "☐  Archive your signature"
-        }
-        padRow.addView(tvArchive)
+        // v0.1.257 (user 2026-12-03 20:20 IST: "7 colors um epdi
+        // space irukatu laa.. So antha Archive sign a remove
+        // panita space kidaikum..") — the "Archive your signature"
+        // checkbox is REMOVED so the 7 colour dots get the full
+        // row. signArchive stays false (nothing sets it now), so
+        // nothing is archived; a previously archived signature
+        // can still be reused via "Use saved signature".
         padBox.addView(padRow)
         val padBottom = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
