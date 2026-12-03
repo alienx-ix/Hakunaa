@@ -78,6 +78,28 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
     private var fullScreenPlayer: ExoVideoView? = null
     private val playerHandler = Handler(Looper.getMainLooper())
 
+    // v0.1.255: two-screen flow — Pick screen vs Detail screen.
+    // Picking a file goes to the Detail screen (no scrolling to
+    // find the file below the pick cards).
+    private var showingDetail = false
+
+    /** Pick screen: pick cards + limits; header shows X (closes). */
+    private fun showPickScreen() {
+        showingDetail = false
+        findViewById<View>(R.id.pickScroll).visibility = View.VISIBLE
+        findViewById<View>(R.id.detailScroll).visibility = View.GONE
+        findViewById<TextView>(R.id.btnClose).text = "✕"
+    }
+
+    /** Detail screen: file card + Optimize + result; header shows
+     *  a back arrow (returns to the Pick screen). */
+    private fun showDetailScreen() {
+        showingDetail = true
+        findViewById<View>(R.id.pickScroll).visibility = View.GONE
+        findViewById<View>(R.id.detailScroll).visibility = View.VISIBLE
+        findViewById<TextView>(R.id.btnClose).text = "‹"
+    }
+
     private val pickVideo = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         uri?.let { onPicked(it, Kind.VIDEO) }
     }
@@ -94,7 +116,12 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         // Status bar (v0.1.97): keep it visible, no overlap.
         StatusBar.setup(this, true)
         // v0.1.253 redesign: custom X header (no MaterialToolbar).
-        findViewById<View>(R.id.btnClose).setOnClickListener { finish() }
+        // v0.1.255: the header icon is dynamic — X on the Pick
+        // screen (closes), back arrow on the Detail screen
+        // (returns to Pick).
+        findViewById<View>(R.id.btnClose).setOnClickListener {
+            if (showingDetail) showPickScreen() else finish()
+        }
 
         findViewById<View>(R.id.rowPickVideo).setOnClickListener { if (!optimizing) pickVideo.launch("video/*") }
         findViewById<View>(R.id.rowPickImage).setOnClickListener { if (!optimizing) pickImage.launch("image/*") }
@@ -117,7 +144,11 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (fullScreenRoot != null) closeFullScreenPlayer() else finish()
+                // v0.1.255: back on the Detail screen returns to the
+                // Pick screen (does not exit the tool).
+                if (fullScreenRoot != null) closeFullScreenPlayer()
+                else if (showingDetail) showPickScreen()
+                else finish()
             }
         })
     }
@@ -152,6 +183,9 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         showDetails(file, kind, name)
         findViewById<Button>(R.id.btnOptimize).visibility = View.VISIBLE
         setStatus("Ready — tap Optimize for WhatsApp to start.")
+        // v0.1.255: go to the Detail (next) screen — the file no
+        // longer appears below the pick cards by scrolling.
+        showDetailScreen()
     }
 
     private fun showDetails(file: File, kind: Kind, name: String) {

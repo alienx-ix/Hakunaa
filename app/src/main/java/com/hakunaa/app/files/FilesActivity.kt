@@ -422,6 +422,45 @@ class FilesActivity : AppCompatActivity() {
         }
     }
 
+    /** The 64dp tile icon for a file type. Audio uses the proper
+     *  vector music note (v0.1.255, user: "Audio ku lam Perfect aa
+     *  Icon venum" + "Romba small a iruku") — the "♪" text glyph at
+     *  18sp was far too small in the 64dp tile. The vector is
+     *  36dp (64dp tile minus 14dp padding each side), white, on
+     *  the orange tile. Other types keep their text glyph. */
+    private fun typeIconView(mime: String, color: Int): View {
+        val bg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(10).toFloat()
+            setColor(color)
+        }
+        val params = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        )
+        return if (mime.startsWith("audio/")) {
+            ImageView(this).apply {
+                setImageResource(R.drawable.ic_audio)
+                setColorFilter(Color.WHITE)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setPadding(dp(14), dp(14), dp(14), dp(14))
+                background = bg
+                layoutParams = params
+            }
+        } else {
+            val (icon, _) = typeIcon(mime)
+            TextView(this).apply {
+                text = icon
+                textSize = 18f
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setTextColor(Color.WHITE)
+                background = bg
+                layoutParams = params
+            }
+        }
+    }
+
     private fun savedRow(f: SavedFile): LinearLayout {
         val (icon, color) = typeIcon(f.mime)
         val row = LinearLayout(this).apply {
@@ -445,22 +484,7 @@ class FilesActivity : AppCompatActivity() {
         val thumbBox = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(64), dp(64))
         }
-        thumbBox.addView(TextView(this).apply {
-            text = icon
-            textSize = 18f
-            setTypeface(null, Typeface.BOLD)
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(10).toFloat()
-                setColor(color)
-            }
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
-        })
+        thumbBox.addView(typeIconView(f.mime, color))
         val thumbView = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             visibility = View.GONE
@@ -653,6 +677,7 @@ class FilesActivity : AppCompatActivity() {
         popup.menu.add("Share")
         popup.menu.add("Download")
         popup.menu.add("Save As")
+        popup.menu.add("Delete")
         popup.setOnMenuItemClickListener { item ->
             when (item.title.toString()) {
                 "Open" -> viewSaved(f)
@@ -660,10 +685,36 @@ class FilesActivity : AppCompatActivity() {
                 "Share" -> shareFile(f)
                 "Download" -> downloadFile(f)
                 "Save As" -> saveAsFile(f)
+                "Delete" -> deleteSavedFile(f)
             }
             true
         }
         popup.show()
+    }
+
+    /** Delete a saved file (v0.1.255, user: "Menu last aa Delete um
+     *  add pananum"). Asks once before deleting — Files are the
+     *  user's permanent saves, not expiring cache. MediaStore
+     *  delete via the file's own URI (app-owned, so allowed). */
+    private fun deleteSavedFile(f: SavedFile) {
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Delete file?")
+            .setMessage("Delete \"${f.name}\" permanently?")
+            .setPositiveButton("Delete") { _, _ ->
+                try {
+                    val rows = contentResolver.delete(f.uri, null, null)
+                    if (rows > 0) {
+                        toast("Deleted")
+                        refreshFilesTab()
+                    } else {
+                        toast("Delete failed — please try again")
+                    }
+                } catch (_: Throwable) {
+                    toast("Delete failed — please try again")
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     /** Rename a saved file (v0.1.252, user: "Files Section la 3 Dot
@@ -857,10 +908,12 @@ class FilesActivity : AppCompatActivity() {
         cacheBox.addView(cacheListBox)
     }
 
-    /** Tap the timer button → the 7 times appear, current one checked. */
+    /** Tap the timer button → the 7 times appear, current one checked.
+     *  v0.1.255 (user 2026-12-03 18:10 IST): the menu opens on the
+     *  RIGHT side (Gravity.END) — it used to open on the left. */
     private fun showTimerMenu(anchor: View) {
         val current = CacheManager.getDurationMinutes(this)
-        val popup = PopupMenu(this, anchor)
+        val popup = PopupMenu(this, anchor, Gravity.END)
         for (mins in CacheManager.DURATIONS_MINUTES) {
             val label = CacheManager.durationLabel(mins)
             popup.menu.add(if (mins == current) "✓ $label" else label)
@@ -928,22 +981,7 @@ class FilesActivity : AppCompatActivity() {
         val thumbBox = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(64), dp(64))
         }
-        thumbBox.addView(TextView(this).apply {
-            text = icon
-            textSize = 18f
-            setTypeface(null, Typeface.BOLD)
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(10).toFloat()
-                setColor(color)
-            }
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
-        })
+        thumbBox.addView(typeIconView(mime, color))
         val thumbView = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             visibility = View.GONE

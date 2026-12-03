@@ -2346,6 +2346,15 @@ class VideoToolsActivity : AppCompatActivity() {
         })
         outer.addView(card)
         dialog.setContentView(outer)
+        // v0.1.255 (user 2026-12-03 18:12 IST): the popup was BROKEN
+        // — narrow, title wrapping ("everyw here"), body and buttons
+        // cut off. Root cause: no window width was set, so the
+        // Dialog wrapped to a narrow width. Every other dialog in
+        // this file sets MATCH_PARENT width — this one was missing it.
+        dialog.window?.setLayout(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
         dialog.show()
     }
 
@@ -3177,11 +3186,13 @@ class VideoToolsActivity : AppCompatActivity() {
             }
             bottom.addView(saved)
             bottom.addView(play)
-            // Spacer balancing the "% smaller" text, so the Play
-            // button sits exactly in the center (v0.1.252).
-            bottom.addView(View(this).apply {
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            })
+            // v0.1.254 (user 2026-12-03 17:59 IST): NO centering
+            // spacer — the user only ever asked to remove the tick.
+            // "Antha place laye Top Buttom la center okk" — the Play
+            // button stays at the RIGHT end, vertically centered in
+            // the row (top-bottom center), exactly as before. The
+            // v0.1.252 spacer that pushed it to the horizontal
+            // center was a misread of "Center" and is reverted here.
             row.addView(bottom)
             row.setOnClickListener {
                 smartSelected = i
