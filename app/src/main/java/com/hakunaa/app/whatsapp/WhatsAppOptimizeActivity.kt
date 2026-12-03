@@ -23,7 +23,6 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
-import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.card.MaterialCardView
 import com.hakunaa.app.R
 import com.hakunaa.app.core.FileUtils
@@ -94,7 +93,8 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         setContentView(R.layout.activity_whatsapp_optimize)
         // Status bar (v0.1.97): keep it visible, no overlap.
         StatusBar.setup(this, true)
-        findViewById<MaterialToolbar>(R.id.toolbar).setNavigationOnClickListener { finish() }
+        // v0.1.253 redesign: custom X header (no MaterialToolbar).
+        findViewById<View>(R.id.btnClose).setOnClickListener { finish() }
 
         findViewById<View>(R.id.rowPickVideo).setOnClickListener { if (!optimizing) pickVideo.launch("video/*") }
         findViewById<View>(R.id.rowPickImage).setOnClickListener { if (!optimizing) pickImage.launch("image/*") }

@@ -682,8 +682,8 @@ class ImageToolActivity : AppCompatActivity() {
             if (subtitle.isNotEmpty()) {
                 val tvSub = TextView(this).apply {
                     // A second line (after "\n") is the "Works on"
-                    // compatibility line — teal, so it reads as
-                    // useful info, not grey filler.
+                    // compatibility line — DARK teal (v0.1.253): the
+                    // bright teal was unreadable at 12–13sp on white.
                     text = if (subtitle.contains("\n")) {
                         val parts = subtitle.split("\n", limit = 2)
                         android.text.SpannableStringBuilder().apply {
@@ -693,7 +693,7 @@ class ImageToolActivity : AppCompatActivity() {
                             append(parts[1])
                             setSpan(
                                 android.text.style.ForegroundColorSpan(
-                                    getColor(R.color.hakunaa_teal)
+                                    getColor(R.color.hakunaa_teal_dark)
                                 ),
                                 start, length,
                                 android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
@@ -970,7 +970,8 @@ class ImageToolActivity : AppCompatActivity() {
         }
 
     /** Convert: premium format cards. Each card says what the
-     *  format IS, then a teal "Works on" line — clearly where it
+     *  format IS, then a dark-teal "Works on" line (v0.1.253 —
+     *  the bright teal was unreadable) — clearly where it
      *  works/plays, including the honest limits (TIFF does NOT
      *  open in Android Gallery — desktop viewers only; WebP/AVIF
      *  are NOT for Govt forms). Includes GIF (FFmpeg, new in

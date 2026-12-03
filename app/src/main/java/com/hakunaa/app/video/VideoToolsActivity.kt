@@ -276,6 +276,7 @@ class VideoToolsActivity : AppCompatActivity() {
     // fixed Smart screen (created in showSmartScreen, shown by
     // showSmartResults once results exist).
     private var smartSaveBtn: TextView? = null
+    private var smartAnalyzeBtn: TextView? = null
 
     // Video to Audio result preview player (v0.1.199): a plain
     // ExoPlayer (audio only) — released in dismissToolOverlay /
@@ -2143,7 +2144,7 @@ class VideoToolsActivity : AppCompatActivity() {
             saveVideoAndShow(sel.file, "Movies/Hakunaa", "MP4", "video/mp4")
         }.apply { visibility = View.GONE }
         content.addView(smartSaveBtn)
-        val analyzeBtn = actionButton("Analyze & Compress") {
+        smartAnalyzeBtn = actionButton("Analyze & Compress") {
             // Progress time: the info section (instructions +
             // options) stays visible and the progress bar runs
             // below it. When the results are ready, the info
@@ -2153,7 +2154,15 @@ class VideoToolsActivity : AppCompatActivity() {
             pv.result.visibility = View.VISIBLE
             runSmart(pv, resultBox) { setInfoVisible(false) }
         }
-        content.addView(analyzeBtn)
+        content.addView(smartAnalyzeBtn)
+        // Fresh screen (no results yet): Analyze visible, Save
+        // hidden. smartAnalyzeBtn is a field — a previous run hid
+        // it, so reset it here, otherwise a new video would open
+        // Smart with no way to start.
+        if (smartResults.isEmpty()) {
+            smartAnalyzeBtn?.visibility = View.VISIBLE
+            smartSaveBtn?.visibility = View.GONE
+        }
         // If results already exist (re-entering Smart), show them
         // again — info section hidden, results get the full screen.
         if (smartResults.isNotEmpty()) {
@@ -2183,9 +2192,23 @@ class VideoToolsActivity : AppCompatActivity() {
         }
         h265.setOnClickListener {
             if (!h265Ok) return@setOnClickListener
-            onSelect(VideoCompressor.Codec.H265)
-            setChipSelected(h264, false)
-            setChipSelected(h265, true)
+            // v0.1.252 (user 2026-12-03 17:04 IST): H.265 warning
+            // popup (mockup h265-warning-popup-v1.png, approved
+            // "Yess.. Superb.." 17:07 IST). H.265 is not supported
+            // on all phones — warn first; the codec only changes
+            // after the user picks in the popup.
+            showH265WarningPopup(
+                onUseH264 = {
+                    onSelect(VideoCompressor.Codec.H264)
+                    setChipSelected(h264, true)
+                    setChipSelected(h265, false)
+                },
+                onKeepH265 = {
+                    onSelect(VideoCompressor.Codec.H265)
+                    setChipSelected(h264, false)
+                    setChipSelected(h265, true)
+                }
+            )
         }
         if (!h265Ok) {
             h265.alpha = 0.5f
@@ -2198,6 +2221,132 @@ class VideoToolsActivity : AppCompatActivity() {
             row.addView(c)
         }
         return row
+    }
+
+    /** H.265 warning popup (v0.1.252, Quick Compress only).
+     * Mockup h265-warning-popup-v1.png, user-approved "Yess..
+     * Superb.." 2026-12-03 17:07 IST. Amber ! icon, title, the
+     * warning, two buttons: "Use H.264 (Recommended)" (pink) switches
+     * back to H.264; "Keep H.265" stays on H.265. Dismissing the
+     * dialog (back / outside tap) changes nothing. */
+    private fun showH265WarningPopup(
+        onUseH264: () -> Unit,
+        onKeepH265: () -> Unit
+    ) {
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.setCancelable(true)
+        val outer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), 0, dp(20), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 20f * resources.displayMetrics.density
+                setColor(Color.WHITE)
+            }
+            setPadding(dp(24), dp(24), dp(24), dp(20))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        // Amber warning icon.
+        val iconBg = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(0xFFFFF3E0.toInt())
+        }
+        val iconWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            background = iconBg
+            layoutParams = LinearLayout.LayoutParams(dp(64), dp(64))
+        }
+        iconWrap.addView(TextView(this).apply {
+            text = "!"
+            textSize = 30f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(0xFFFF9800.toInt())
+            gravity = Gravity.CENTER
+        })
+        card.addView(iconWrap)
+        card.addView(TextView(this).apply {
+            text = "H.265 may not play everywhere"
+            textSize = 19f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(getColor(R.color.hakunaa_text))
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(16) }
+        })
+        card.addView(TextView(this).apply {
+            text = "H.265 makes smaller files, but some phones can't play H.265 videos.\n\nIf you're not sure about this, use H.264 — it works on every phone."
+            textSize = 14f
+            setTextColor(getColor(R.color.hakunaa_text_secondary))
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        })
+        // Primary: Use H.264 (Recommended).
+        card.addView(TextView(this).apply {
+            text = "Use H.264 (Recommended)"
+            textSize = 16f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 12f * resources.displayMetrics.density
+                setColor(pinkDark)
+            }
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(20) }
+            setOnClickListener {
+                dialog.dismiss()
+                onUseH264()
+            }
+        })
+        // Secondary: Keep H.265.
+        card.addView(TextView(this).apply {
+            text = "Keep H.265"
+            textSize = 16f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setTextColor(getColor(R.color.hakunaa_text))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 12f * resources.displayMetrics.density
+                setColor(Color.WHITE)
+                setStroke(dp(1), 0xFFCFD8DC.toInt())
+            }
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+            setOnClickListener {
+                dialog.dismiss()
+                onKeepH265()
+            }
+        })
+        outer.addView(card)
+        dialog.setContentView(outer)
+        dialog.show()
     }
 
     /** The 9 resolutions (label + enum), shared by the Quick /
@@ -3000,22 +3149,9 @@ class VideoToolsActivity : AppCompatActivity() {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             top.addView(label)
-            // v0.1.199: NO Best/Small tag pills in the video Smart
-            // results (user removed them) — only the checkmark
-            // selection stays. The Best rule still picks the
-            // default selection internally (runSmart), it is just
-            // never shown as a tag.
-            val check = TextView(this).apply {
-                text = if (i == smartSelected) "✓" else ""
-                textSize = 20f
-                setTypeface(null, android.graphics.Typeface.BOLD)
-                setTextColor(pinkDark)
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { marginStart = dp(8) }
-            }
-            top.addView(check)
+            // v0.1.252 (user 2026-12-03 17:11 IST): NO tick symbol
+            // on the selected card — the pink background + border
+            // already show the selection. The check TextView is gone.
             row.addView(top)
             val bottom = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -3041,22 +3177,31 @@ class VideoToolsActivity : AppCompatActivity() {
             }
             bottom.addView(saved)
             bottom.addView(play)
+            // Spacer balancing the "% smaller" text, so the Play
+            // button sits exactly in the center (v0.1.252).
+            bottom.addView(View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
             row.addView(bottom)
             row.setOnClickListener {
                 smartSelected = i
                 for ((j, rr) in rows.withIndex()) {
                     setSmartRowSelected(rr, j == smartSelected)
-                    (rr.tag as? TextView)?.text = if (j == smartSelected) "✓" else ""
                 }
             }
-            row.tag = check
             rows.add(row)
             resultBox.addView(row)
         }
         // v0.1.198 Fix 5: "Save selected" is the BOTTOM button
         // (created in showSmartScreen) — show it now that results
         // exist. No "Done" button; the X in the header closes it.
+        // v0.1.252: hide "Analyze & Compress" once results exist
+        // (user: "Result shows apram... Analyze and Compress
+        // Button not good press pana again start aaguthu") — after
+        // results only "Save selected" stays, so a tap can never
+        // restart the analysis by accident.
         smartSaveBtn?.visibility = View.VISIBLE
+        smartAnalyzeBtn?.visibility = View.GONE
     }
 
     private fun setSmartRowSelected(row: LinearLayout, selected: Boolean) {
@@ -8697,13 +8842,22 @@ class VideoToolsActivity : AppCompatActivity() {
     private var multiBackBtn: TextView? = null
     private var multiSaveAllBtn: TextView? = null
     // v0.1.228: notification permission launcher (Android 13+).
-    // The Multi Compress notification never appeared on the user's
-    // phone because the app never asked for POST_NOTIFICATIONS.
-    // Asked when compress starts; the answer is ignored — the
-    // foreground-service notification shows either way, the
-    // permission just makes it fully visible.
+    // v0.1.252 (user 2026-12-03 16:46 IST): "Notification sila time
+    // varala" — the permission dialog is ASYNC: showSingleCompress-
+    // Notification() calls notify() BEFORE the user grants, so the
+    // first compress drops the notification silently, and the old
+    // empty launcher callback never re-posted it. Now the callback
+    // re-posts when granted (and re-asserts the Multi service
+    // notification), so the notification reliably appears.
+    private var singleNotifActive = false
+    private var singleNotifText = "Compressing video…"
     private val multiNotifPermLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) {
+                if (singleNotifActive) showSingleCompressNotification(singleNotifText)
+                if (multiWorkerAlive) MultiCompressService.start(this)
+            }
+        }
 
     private fun showMultiCompressScreen() {
         // v0.1.233 (user 2026-12-02 13:16 IST, screenshot):
@@ -9272,6 +9426,11 @@ class VideoToolsActivity : AppCompatActivity() {
         // asked and no notification appeared. Requesting here covers
         // every tool that shows a notification (no-op once granted,
         // and a no-op on Android < 13).
+        // v0.1.252: remember the text — if the permission dialog is
+        // still up, this notify() is dropped, and the launcher
+        // callback re-posts it once the user grants.
+        singleNotifActive = true
+        singleNotifText = text
         requestCompressNotifPermission()
         try {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -9302,6 +9461,7 @@ class VideoToolsActivity : AppCompatActivity() {
         }
     }
     private fun hideSingleCompressNotification() {
+        singleNotifActive = false
         try {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.cancel(4102)

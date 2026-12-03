@@ -131,10 +131,14 @@ class FilesActivity : AppCompatActivity() {
         setContentView(root)
 
         // Header: X + "Files" (flush below the status bar — perfect top place).
+        // v0.1.252: the status-bar-height padding was a DOUBLE gap — the
+        // system already positions this Activity below the status bar
+        // (no edge-to-edge), so adding statusBarHeight() pushed the
+        // header ~24dp too low. Now just 4dp, right at the top.
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), statusBarHeight(), dp(16), dp(4))
+            setPadding(dp(16), dp(4), dp(16), dp(4))
         }
         header.addView(TextView(this).apply {
             text = "✕"
@@ -319,42 +323,36 @@ class FilesActivity : AppCompatActivity() {
     // ---------------- Files tab ----------------
 
     private fun buildFilesTab() {
-        // Category chips: All / Videos / Images / Audio / PDFs.
-        // Horizontal scroll so chips never squeeze or wrap (the "PDFs"
-        // chip wrapped to two lines on a 360dp screen in v0.1.250).
+        // Category chips: All / PDF / Video / Image / Audio.
+        // Equal width, spread from the left end to the right end
+        // (v0.1.252, user: "Left and Right end vara Perfect location
+        // la varanum") — no scroll, no wrap, no squeeze.
         chipRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(4) }
         }
-        val chipScroll = android.widget.HorizontalScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-            isHorizontalScrollBarEnabled = false
-            addView(chipRow)
-        }
-        filesBox.addView(chipScroll)
+        filesBox.addView(chipRow)
         rebuildChips()
     }
 
     private fun rebuildChips() {
         chipRow.removeAllViews()
-        for (label in listOf("All", "PDF", "Video", "Image", "Audio")) {
+        val labels = listOf("All", "PDF", "Video", "Image", "Audio")
+        for ((index, label) in labels.withIndex()) {
             val selected = filesFilter == label
             chipRow.addView(TextView(this).apply {
                 text = label
-                textSize = 13f
+                textSize = 12f
                 setTypeface(null, Typeface.BOLD)
                 gravity = Gravity.CENTER
-                setPadding(dp(16), dp(8), dp(16), dp(8))
+                maxLines = 1
+                setPadding(dp(8), dp(8), dp(8), dp(8))
                 layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = dp(8) }
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+                ).apply { marginEnd = if (index == labels.lastIndex) 0 else dp(4) }
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(20).toFloat()
@@ -480,7 +478,7 @@ class FilesActivity : AppCompatActivity() {
         thumbBox.addView(thumbView)
         row.addView(thumbBox)
         if (f.mime.startsWith("video/") || f.mime.startsWith("image/")) {
-            loadThumb(f.uri, thumbView)
+            loadThumb(f.uri, f.mime, thumbView)
         }
         val texts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -519,22 +517,120 @@ class FilesActivity : AppCompatActivity() {
         return row
     }
 
-    /** Real video frame / image thumbnail, loaded off the main thread. */
-    private fun loadThumb(uri: Uri, view: ImageView) {
+    /** Real video frame / image thumbnail, loaded off the main thread.
+     * Files tab (MediaStore URIs): loadThumbnail first; for video, if
+     * that fails, MediaMetadataRetriever on the URI as a fallback. */
+    private fun loadThumb(uri: Uri, mime: String, view: ImageView) {
         Thread {
             try {
+                var bmp: android.graphics.Bitmap? = null
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val bmp = contentResolver.loadThumbnail(
-                        uri, android.util.Size(128, 128), null
-                    )
+                    try {
+                        bmp = contentResolver.loadThumbnail(
+                            uri, android.util.Size(128, 128), null
+                        )
+                    } catch (_: Throwable) {
+                    }
+                }
+                if (bmp == null && mime.startsWith("video/")) {
+                    bmp = videoFrameFromUri(uri)
+                }
+                if (bmp != null) {
+                    val finalBmp = bmp
                     view.post {
-                        view.setImageBitmap(bmp)
+                        view.setImageBitmap(finalBmp)
                         view.visibility = View.VISIBLE
                     }
                 }
             } catch (_: Throwable) {
             }
         }.start()
+    }
+
+    /** Cache-file thumbnail (v0.1.252): loadThumbnail() does NOT work
+     * for videos through a FileProvider URI (it needs a MediaStore
+     * URI) — that is why Cache video rows showed the purple ▶ icon
+     * instead of a frame. Cache files are real Files on disk, so use
+     * the direct path: MediaMetadataRetriever for video, BitmapFactory
+     * (downsampled) for image. Audio / PDF keep the type square. */
+    private fun loadCacheThumb(file: File, view: ImageView) {
+        Thread {
+            try {
+                val mime = CacheManager.mimeFor(file)
+                var bmp: android.graphics.Bitmap? = null
+                if (mime.startsWith("video/")) {
+                    bmp = videoFrameFromFile(file)
+                } else if (mime.startsWith("image/")) {
+                    val bounds = android.graphics.BitmapFactory.Options()
+                        .apply { inJustDecodeBounds = true }
+                    android.graphics.BitmapFactory.decodeFile(file.absolutePath, bounds)
+                    val longest = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+                    var sample = 1
+                    while (longest / sample > 128) sample *= 2
+                    val opts = android.graphics.BitmapFactory.Options()
+                        .apply { inSampleSize = sample }
+                    bmp = android.graphics.BitmapFactory.decodeFile(file.absolutePath, opts)
+                }
+                if (bmp != null) {
+                    val finalBmp = bmp
+                    view.post {
+                        view.setImageBitmap(finalBmp)
+                        view.visibility = View.VISIBLE
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }.start()
+    }
+
+    /** One video frame (~128px), from a content URI. */
+    private fun videoFrameFromUri(uri: Uri): android.graphics.Bitmap? {
+        return try {
+            val retriever = android.media.MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(this, uri)
+                val frame = retriever.getFrameAtTime(
+                    1_000_000,
+                    android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                ) ?: return null
+                scaleDown(frame, 128)
+            } finally {
+                try { retriever.release() } catch (_: Throwable) { }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** One video frame (~128px), from a real file path. */
+    private fun videoFrameFromFile(file: File): android.graphics.Bitmap? {
+        return try {
+            val retriever = android.media.MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(file.absolutePath)
+                val frame = retriever.getFrameAtTime(
+                    1_000_000,
+                    android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                ) ?: return null
+                scaleDown(frame, 128)
+            } finally {
+                try { retriever.release() } catch (_: Throwable) { }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun scaleDown(bmp: android.graphics.Bitmap, maxSide: Int): android.graphics.Bitmap {
+        val longest = maxOf(bmp.width, bmp.height).coerceAtLeast(1)
+        if (longest <= maxSide) return bmp
+        val scale = maxSide.toFloat() / longest.toFloat()
+        val scaled = android.graphics.Bitmap.createScaledBitmap(
+            bmp, (bmp.width * scale).toInt(),
+            (bmp.height * scale).toInt(), true
+        )
+        if (scaled !== bmp) bmp.recycle()
+        return scaled
     }
 
     private fun viewSaved(f: SavedFile) {
@@ -553,12 +649,14 @@ class FilesActivity : AppCompatActivity() {
     private fun showFileMenu(anchor: View, f: SavedFile) {
         val popup = PopupMenu(this, anchor)
         popup.menu.add("Open")
+        popup.menu.add("Rename")
         popup.menu.add("Share")
         popup.menu.add("Download")
         popup.menu.add("Save As")
         popup.setOnMenuItemClickListener { item ->
             when (item.title.toString()) {
                 "Open" -> viewSaved(f)
+                "Rename" -> renameSavedFile(f)
                 "Share" -> shareFile(f)
                 "Download" -> downloadFile(f)
                 "Save As" -> saveAsFile(f)
@@ -566,6 +664,50 @@ class FilesActivity : AppCompatActivity() {
             true
         }
         popup.show()
+    }
+
+    /** Rename a saved file (v0.1.252, user: "Files Section la 3 Dot
+     * la Rename um add panitu"). MediaStore DISPLAY_NAME update —
+     * these files were saved by Hakunaa, so the app owns them and
+     * the rename is allowed. The extension stays fixed; only the
+     * base name is editable. */
+    private fun renameSavedFile(f: SavedFile) {
+        val base = f.name.substringBeforeLast('.', f.name)
+        val ext = f.name.substringAfterLast('.', "")
+        val input = android.widget.EditText(this).apply {
+            setText(base)
+            setSelection(text.length)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Rename file")
+            .setView(input)
+            .setPositiveButton("Rename") { _, _ ->
+                val newBase = input.text.toString().trim()
+                if (newBase.isEmpty()) {
+                    toast("Name cannot be empty")
+                    return@setPositiveButton
+                }
+                if (newBase == base) return@setPositiveButton
+                val newName = if (ext.isNotEmpty()) "$newBase.$ext" else newBase
+                try {
+                    val values = android.content.ContentValues().apply {
+                        put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, newName)
+                    }
+                    val rows = contentResolver.update(f.uri, values, null, null)
+                    if (rows > 0) {
+                        toast("Renamed")
+                        refreshFilesTab()
+                    } else {
+                        toast("Rename failed — please try again")
+                    }
+                } catch (_: Throwable) {
+                    toast("Rename failed — please try again")
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun shareFile(f: SavedFile) {
@@ -643,12 +785,14 @@ class FilesActivity : AppCompatActivity() {
             )
             setOnClickListener { showTimerMenu(it) }
         }
-        timerCard.addView(TextView(this).apply {
-            text = "◷"
-            textSize = 20f
-            setTypeface(null, Typeface.BOLD)
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
+        // Dustbin icon (v0.1.252, user: "Auto Clear la Icon Perfect
+        // a vera try panu.. Dustbin mari") — the clock ◷ is replaced
+        // by the trash icon (ic_delete, white on purple).
+        timerCard.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_delete)
+            setColorFilter(Color.WHITE)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(dp(12), dp(12), dp(12), dp(12))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(10).toFloat()
@@ -817,10 +961,7 @@ class FilesActivity : AppCompatActivity() {
         thumbBox.addView(thumbView)
         row.addView(thumbBox)
         if (mime.startsWith("video/") || mime.startsWith("image/")) {
-            val uri = FileProvider.getUriForFile(
-                this, "${packageName}.fileprovider", entry.file
-            )
-            loadThumb(uri, thumbView)
+            loadCacheThumb(entry.file, thumbView)
         }
         val texts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1012,11 +1153,6 @@ class FilesActivity : AppCompatActivity() {
     // ---------------- helpers ----------------
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
-
-    private fun statusBarHeight(): Int {
-        val id = resources.getIdentifier("status_bar_height", "dimen", "android")
-        return if (id > 0) resources.getDimensionPixelSize(id) else 0
-    }
 
     private fun toast(msg: String) {
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
