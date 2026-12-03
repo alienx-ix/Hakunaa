@@ -83,20 +83,24 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
     // find the file below the pick cards).
     private var showingDetail = false
 
-    /** Pick screen: pick cards + limits; header shows X (closes). */
+    /** Pick screen: pick cards + limits; header shows X (closes).
+     *  v0.1.256: the fixed bottom bar hides with the detail screen. */
     private fun showPickScreen() {
         showingDetail = false
         findViewById<View>(R.id.pickScroll).visibility = View.VISIBLE
         findViewById<View>(R.id.detailScroll).visibility = View.GONE
+        findViewById<View>(R.id.detailBottomBar).visibility = View.GONE
         findViewById<TextView>(R.id.btnClose).text = "✕"
     }
 
     /** Detail screen: file card + Optimize + result; header shows
-     *  a back arrow (returns to the Pick screen). */
+     *  a back arrow (returns to the Pick screen).
+     *  v0.1.256: the fixed bottom bar (Optimize / Save) shows here. */
     private fun showDetailScreen() {
         showingDetail = true
         findViewById<View>(R.id.pickScroll).visibility = View.GONE
         findViewById<View>(R.id.detailScroll).visibility = View.VISIBLE
+        findViewById<View>(R.id.detailBottomBar).visibility = View.VISIBLE
         findViewById<TextView>(R.id.btnClose).text = "‹"
     }
 
@@ -178,7 +182,10 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         resultKind = null
         savedUri = null
         savedMime = ""
-        findViewById<MaterialCardView>(R.id.cardResult).visibility = View.GONE
+        findViewById<View>(R.id.resultInfo).visibility = View.GONE
+        findViewById<View>(R.id.resultButtons).visibility = View.GONE
+        findViewById<ImageView>(R.id.ivResultPreview).visibility = View.GONE
+        findViewById<ImageView>(R.id.ivResultPlayOverlay).visibility = View.GONE
         hideProgress()
         showDetails(file, kind, name)
         findViewById<Button>(R.id.btnOptimize).visibility = View.VISIBLE
@@ -196,6 +203,11 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         preview.setImageBitmap(null)
         preview.visibility = View.GONE
         playOverlay.visibility = View.GONE
+        // v0.1.256: the preview card now holds BOTH the picked file
+        // and the result — hide the result side so only the picked
+        // file shows here.
+        findViewById<ImageView>(R.id.ivResultPreview).visibility = View.GONE
+        findViewById<ImageView>(R.id.ivResultPlayOverlay).visibility = View.GONE
         when (kind) {
             Kind.VIDEO -> {
                 val retriever = MediaMetadataRetriever()
@@ -256,7 +268,7 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         val kind = pickedKind ?: return
         optimizing = true
         findViewById<Button>(R.id.btnOptimize).visibility = View.GONE
-        findViewById<MaterialCardView>(R.id.cardResult).visibility = View.GONE
+        findViewById<View>(R.id.resultInfo).visibility = View.GONE
         findViewById<View>(R.id.layoutProgress).visibility = View.VISIBLE
         val progress = findViewById<ProgressBar>(R.id.progressBar)
         // Indeterminate until the first real progress value arrives:
@@ -290,7 +302,7 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         // fits gets best-compressed (CRF 28 first, quality kept) if it
         // can be made smaller. Only a video that cannot shrink at all
         // is left as-is.
-        val out = File(cacheDir, "wa_video_${System.currentTimeMillis()}.mp4")
+        val out = File(cacheDir, "hakunaa_wa_video_${System.currentTimeMillis()}.mp4")
         VideoCompressor.compressForWhatsApp(
             file.absolutePath, out.absolutePath, inputSize, VIDEO_TARGET_BYTES,
             onProgress = { p -> runOnUiThread { updateProgress(p) } },
@@ -324,7 +336,7 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
             // Step 2: best quality first — try JPEG/WebP 85/70/60 and
             // keep the smallest. If it fits the target, that is the
             // best result: smallest file at the highest quality.
-            val best = ImageCompressor.compressBest(working, File(cacheDir, "wa_img_best_${System.currentTimeMillis()}"))
+            val best = ImageCompressor.compressBest(working, File(cacheDir, "hakunaa_wa_img_best_${System.currentTimeMillis()}"))
             if (best != null && best.first.length() <= IMAGE_TARGET_BYTES) {
                 val (bestFile, format, note) = best
                 runOnUiThread { showResult(bestFile, Kind.IMAGE, inputSize, note, format.extension) }
@@ -332,7 +344,7 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
             }
             // Step 3: still over target — binary-search the JPEG
             // quality to hit it.
-            val out = File(cacheDir, "wa_img_${System.currentTimeMillis()}.jpg")
+            val out = File(cacheDir, "hakunaa_wa_img_${System.currentTimeMillis()}.jpg")
             val targetResult = ImageCompressor.compressToTargetSize(working, out, IMAGE_TARGET_BYTES)
             runOnUiThread {
                 val targetOk = targetResult != null && targetResult.exists() && targetResult.length() < inputSize
@@ -359,7 +371,7 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
     private fun optimizePdf(file: File) {
         Thread {
             val inputSize = file.length()
-            val out = File(cacheDir, "wa_pdf_${System.currentTimeMillis()}.pdf")
+            val out = File(cacheDir, "hakunaa_wa_pdf_${System.currentTimeMillis()}.pdf")
             PdfTools.compressSmartBest(file, out)
             runOnUiThread {
                 if (out.exists() && out.length() < inputSize) {
@@ -419,8 +431,16 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
             text = "Save"
             isEnabled = true
         }
+        // v0.1.256 redesign: the preview card now shows the RESULT
+        // (hide the picked-file preview), the result info shows in
+        // the CENTER (plain, no card), and the bottom bar swaps
+        // Optimize -> Share + Save + Done.
+        findViewById<ImageView>(R.id.ivPreview).visibility = View.GONE
+        findViewById<ImageView>(R.id.ivPlayOverlay).visibility = View.GONE
         showResultPreview(out, kind)
-        findViewById<MaterialCardView>(R.id.cardResult).visibility = View.VISIBLE
+        findViewById<View>(R.id.resultInfo).visibility = View.VISIBLE
+        findViewById<Button>(R.id.btnOptimize).visibility = View.GONE
+        findViewById<View>(R.id.resultButtons).visibility = View.VISIBLE
         setStatus("Done — preview it, then Save or Share to WhatsApp.")
     }
 

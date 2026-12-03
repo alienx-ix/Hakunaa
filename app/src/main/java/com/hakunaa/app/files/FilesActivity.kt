@@ -5,10 +5,12 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.ParcelFileDescriptor
 import android.os.StatFs
 import android.provider.MediaStore
 import android.view.Gravity
@@ -425,9 +427,14 @@ class FilesActivity : AppCompatActivity() {
     /** The 64dp tile icon for a file type. Audio uses the proper
      *  vector music note (v0.1.255, user: "Audio ku lam Perfect aa
      *  Icon venum" + "Romba small a iruku") — the "♪" text glyph at
-     *  18sp was far too small in the 64dp tile. The vector is
-     *  36dp (64dp tile minus 14dp padding each side), white, on
-     *  the orange tile. Other types keep their text glyph. */
+     *  18sp was far too small in the 64dp tile. PDF uses the proper
+     *  vector PDF logo (v0.1.256, user: "But P katurathu poor..
+     *  Suppose thumbnail issue naa.. Pdf oda logo varalam la") —
+     *  the "P" letter was poor; the logo shows when the first-page
+     *  thumbnail can't render (the thumbnail covers it when it
+     *  loads). Both icons are 36dp (64dp tile minus 14dp padding
+     *  each side), white, on the coloured tile. Other types keep
+     *  their text glyph. */
     private fun typeIconView(mime: String, color: Int): View {
         val bg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
@@ -441,6 +448,15 @@ class FilesActivity : AppCompatActivity() {
         return if (mime.startsWith("audio/")) {
             ImageView(this).apply {
                 setImageResource(R.drawable.ic_audio)
+                setColorFilter(Color.WHITE)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setPadding(dp(14), dp(14), dp(14), dp(14))
+                background = bg
+                layoutParams = params
+            }
+        } else if (mime == "application/pdf") {
+            ImageView(this).apply {
+                setImageResource(R.drawable.ic_pdf_logo)
                 setColorFilter(Color.WHITE)
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 setPadding(dp(14), dp(14), dp(14), dp(14))
@@ -501,7 +517,7 @@ class FilesActivity : AppCompatActivity() {
         }
         thumbBox.addView(thumbView)
         row.addView(thumbBox)
-        if (f.mime.startsWith("video/") || f.mime.startsWith("image/")) {
+        if (f.mime.startsWith("video/") || f.mime.startsWith("image/") || f.mime == "application/pdf") {
             loadThumb(f.uri, f.mime, thumbView)
         }
         val texts = LinearLayout(this).apply {
@@ -538,12 +554,49 @@ class FilesActivity : AppCompatActivity() {
             setPadding(dp(12), dp(8), dp(4), dp(8))
             setOnClickListener { showFileMenu(it, f) }
         })
+        // Tap the row (or its preview) opens the file (v0.1.256,
+        // user: "Image Video la lam.. Preview mela tap pana Open
+        // aagum. But pdf la varala. Adhayu add pananum") — PDF had
+        // no tap-to-open; now every row opens on tap. The 3-dot
+        // menu keeps its own click (a clickable child consumes the
+        // tap, so the row does not also open). viewSaved already
+        // handles every type via ACTION_VIEW.
+        row.setOnClickListener { viewSaved(f) }
         return row
     }
 
     /** Real video frame / image thumbnail, loaded off the main thread.
      * Files tab (MediaStore URIs): loadThumbnail first; for video, if
      * that fails, MediaMetadataRetriever on the URI as a fallback. */
+    /** Render a PDF's first page as a small thumbnail (v0.1.256,
+     *  user: "Preview varala first.. And Cache screen la Correct aa
+     *  varala pdf lam"). Uses Android's built-in PdfRenderer — no
+     *  extra library. White background first (PDF pages render
+     *  transparent otherwise). Returns null if unreadable. */
+    private fun pdfThumb(pfd: ParcelFileDescriptor): android.graphics.Bitmap? {
+        return try {
+            PdfRenderer(pfd).use { renderer ->
+                if (renderer.pageCount < 1) return null
+                renderer.openPage(0).use { page ->
+                    val w = page.width
+                    val h = page.height
+                    if (w <= 0 || h <= 0) return null
+                    val scale = 128f / maxOf(w, h).toFloat()
+                    val bw = maxOf(1, (w * scale).toInt())
+                    val bh = maxOf(1, (h * scale).toInt())
+                    val bmp = android.graphics.Bitmap.createBitmap(
+                        bw, bh, android.graphics.Bitmap.Config.ARGB_8888
+                    )
+                    android.graphics.Canvas(bmp).drawColor(Color.WHITE)
+                    page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    bmp
+                }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     private fun loadThumb(uri: Uri, mime: String, view: ImageView) {
         Thread {
             try {
@@ -558,6 +611,16 @@ class FilesActivity : AppCompatActivity() {
                 }
                 if (bmp == null && mime.startsWith("video/")) {
                     bmp = videoFrameFromUri(uri)
+                }
+                // v0.1.256: PDF gets a real first-page preview too —
+                // loadThumbnail() returns nothing for PDFs.
+                if (bmp == null && mime == "application/pdf") {
+                    try {
+                        contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                            bmp = pdfThumb(pfd)
+                        }
+                    } catch (_: Throwable) {
+                    }
                 }
                 if (bmp != null) {
                     val finalBmp = bmp
@@ -594,6 +657,14 @@ class FilesActivity : AppCompatActivity() {
                     val opts = android.graphics.BitmapFactory.Options()
                         .apply { inSampleSize = sample }
                     bmp = android.graphics.BitmapFactory.decodeFile(file.absolutePath, opts)
+                } else if (mime == "application/pdf") {
+                    // v0.1.256: PDF first-page preview in Cache too.
+                    try {
+                        ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)?.use { pfd ->
+                            bmp = pdfThumb(pfd)
+                        }
+                    } catch (_: Throwable) {
+                    }
                 }
                 if (bmp != null) {
                     val finalBmp = bmp
@@ -894,7 +965,11 @@ class FilesActivity : AppCompatActivity() {
             textSize = 14f
             setTextColor(getColor(R.color.hakunaa_text_secondary))
             gravity = Gravity.CENTER
-            setPadding(dp(16), dp(32), dp(16), dp(32))
+            // v0.1.256 (user 2026-12-03 19:26 IST: "No cached
+            // files... Antha message Inu keela Center a varanum")
+            // — top padding 32dp -> 80dp so the message sits a
+            // bit lower, still centred.
+            setPadding(dp(16), dp(80), dp(16), dp(32))
             visibility = View.GONE
         }
         cacheBox.addView(cacheEmpty)
@@ -953,6 +1028,12 @@ class FilesActivity : AppCompatActivity() {
             "${cacheFiles.size} cached file${if (cacheFiles.size == 1) "" else "s"} • ${FileUtils.formatSize(totalBytes)}" +
                 if (cleared > 0) " • $cleared expired cleared" else ""
         }
+        // v0.1.256 (user 2026-12-03 19:26 IST: "Antha Unsaved..
+        // Message same place laa, Center la irukanum") — the
+        // empty-state message ("Unsaved results...") is centred
+        // (same place, just centred); the count ("1 cached
+        // file • 4.4 MB") stays left-aligned as before.
+        cacheInfo.gravity = if (cacheFiles.isEmpty()) Gravity.CENTER else Gravity.START
         for (entry in filtered) cacheListBox.addView(cacheRow(entry))
     }
 
@@ -998,7 +1079,7 @@ class FilesActivity : AppCompatActivity() {
         }
         thumbBox.addView(thumbView)
         row.addView(thumbBox)
-        if (mime.startsWith("video/") || mime.startsWith("image/")) {
+        if (mime.startsWith("video/") || mime.startsWith("image/") || mime == "application/pdf") {
             loadCacheThumb(entry.file, thumbView)
         }
         val texts = LinearLayout(this).apply {
@@ -1036,6 +1117,10 @@ class FilesActivity : AppCompatActivity() {
             setPadding(dp(12), dp(8), dp(4), dp(8))
             setOnClickListener { showCacheMenu(it, entry) }
         })
+        // Tap the row (or its preview) opens the file (v0.1.256) —
+        // same as the Files tab: PDF (and every type) opens on tap
+        // via ACTION_VIEW. The 3-dot menu keeps its own click.
+        row.setOnClickListener { viewFile(entry.file) }
         return row
     }
 

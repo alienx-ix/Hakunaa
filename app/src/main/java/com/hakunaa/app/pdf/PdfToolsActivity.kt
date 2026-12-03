@@ -6074,7 +6074,11 @@ private fun deletePagesPdf() {
             var wPt: Float,
             var hPt: Float,
             var view: ImageView? = null,
-            var handle: View? = null
+            var handle: View? = null,
+            // v0.1.256: X button on the selected signature's box
+            // (user 2026-12-03 19:32 IST: "antha select box la X
+            // symbol venum.. Remove pana") — taps remove it.
+            var deleteBtn: View? = null
         )
         val placedSigs = mutableListOf<PlacedSig>()
         var selectedSig: PlacedSig? = null
@@ -6140,6 +6144,13 @@ private fun deletePagesPdf() {
                     hp.leftMargin = (params.leftMargin + newW - dp(14)).toInt()
                     hp.topMargin = (params.topMargin + newH - dp(14)).toInt()
                     handle.layoutParams = hp
+                    // X button stays on the top-right corner.
+                    sig.deleteBtn?.let { b ->
+                        val bp = b.layoutParams as FrameLayout.LayoutParams
+                        bp.leftMargin = (params.leftMargin + newW - dp(14)).toInt()
+                        bp.topMargin = (params.topMargin - dp(14)).toInt()
+                        b.layoutParams = bp
+                    }
                     syncSizeSlider()
                     true
                 }
@@ -6171,6 +6182,62 @@ private fun deletePagesPdf() {
             sig.handle = handle
         }
 
+        /** "Add Sign" before the first signature, "Add signature"
+         * after — so adding another one is obvious (Fix #47).
+         * v0.1.256 (user 2026-12-03 19:35 IST: "Sign pdf name
+         * aa... Add Sign nu mathitu") — the button was "Sign PDF".
+         * v0.1.193: the Done button only shows once a signature
+         * is placed (it confirms the signing). */
+        // Declared here (before removeSig/addDeleteButton):
+        // Kotlin local functions must be declared before use —
+        // removeSig calls this, addDeleteButton calls removeSig.
+        fun updateSignButton() {
+            btnSign?.text = if (placedSigs.isEmpty()) "Add Sign" else "Add signature"
+            btnDone?.visibility = if (placedSigs.isEmpty()) View.GONE else View.VISIBLE
+        }
+
+        /** Remove a placed signature (via the X button): drop it
+         * from the list, remove its view + resize handle + X
+         * button, clear the selection, refresh the button. */
+        fun removeSig(sig: PlacedSig) {
+            placedSigs.remove(sig)
+            sig.view?.let { pageFrame.removeView(it) }
+            sig.handle?.let { pageFrame.removeView(it) }
+            sig.deleteBtn?.let { pageFrame.removeView(it) }
+            sig.view = null
+            sig.handle = null
+            sig.deleteBtn = null
+            if (selectedSig == sig) selectedSig = null
+            updateSignButton()
+            syncSizeSlider()
+        }
+
+        /** X button on the selected signature's box (v0.1.256) —
+         * top-right corner, red circle, 28dp like the resize
+         * handle. Tap it to REMOVE that signature. */
+        fun addDeleteButton(sig: PlacedSig) {
+            val iv = sig.view ?: return
+            val params = iv.layoutParams as FrameLayout.LayoutParams
+            val btn = TextView(this).apply {
+                text = "✕"
+                textSize = 14f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setTextColor(Color.WHITE)
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.parseColor("#D32F2F"))
+                }
+            }
+            btn.layoutParams = FrameLayout.LayoutParams(dp(28), dp(28)).apply {
+                leftMargin = (params.leftMargin + params.width - dp(14)).toInt()
+                topMargin = (params.topMargin - dp(14)).toInt()
+            }
+            btn.setOnClickListener { removeSig(sig) }
+            pageFrame.addView(btn)
+            sig.deleteBtn = btn
+        }
+
         /** Select a signature (light update: border + handle only —
          * never rebuilds the views mid-drag). */
         fun selectSig(sig: PlacedSig?) {
@@ -6181,9 +6248,12 @@ private fun deletePagesPdf() {
                 iv.background = if (s == sig) selectedSigBorder() else null
                 if (s == sig) {
                     if (s.handle == null) addResizeHandle(s)
+                    if (s.deleteBtn == null) addDeleteButton(s)
                 } else {
                     s.handle?.let { pageFrame.removeView(it) }
                     s.handle = null
+                    s.deleteBtn?.let { pageFrame.removeView(it) }
+                    s.deleteBtn = null
                 }
             }
             syncSizeSlider()
@@ -6216,6 +6286,13 @@ private fun deletePagesPdf() {
                         hp.topMargin = (newY + params.height - dp(14)).toInt()
                         h.layoutParams = hp
                     }
+                    // X button rides the top-right corner with it.
+                    sig.deleteBtn?.let { b ->
+                        val bp = b.layoutParams as FrameLayout.LayoutParams
+                        bp.leftMargin = (newX + params.width - dp(14)).toInt()
+                        bp.topMargin = (newY - dp(14)).toInt()
+                        b.layoutParams = bp
+                    }
                     true
                 }
                 else -> true
@@ -6229,8 +6306,10 @@ private fun deletePagesPdf() {
             for (sig in placedSigs) {
                 sig.view?.let { pageFrame.removeView(it) }
                 sig.handle?.let { pageFrame.removeView(it) }
+                sig.deleteBtn?.let { pageFrame.removeView(it) }
                 sig.view = null
                 sig.handle = null
+                sig.deleteBtn = null
             }
             if (frameW <= 0) return
             for (sig in placedSigs) {
@@ -6252,17 +6331,9 @@ private fun deletePagesPdf() {
                 pageFrame.addView(iv)
                 sig.view = iv
                 if (sig == selectedSig) addResizeHandle(sig)
+                if (sig == selectedSig) addDeleteButton(sig)
             }
             syncSizeSlider()
-        }
-
-        /** "Sign PDF" before the first signature, "Add signature"
-         * after — so adding another one is obvious (Fix #47).
-         * v0.1.193: the Done button only shows once a signature
-         * is placed (it confirms the signing). */
-        fun updateSignButton() {
-            btnSign?.text = if (placedSigs.isEmpty()) "Sign PDF" else "Add signature"
-            btnDone?.visibility = if (placedSigs.isEmpty()) View.GONE else View.VISIBLE
         }
 
         /** Place a freshly drawn (or saved) signature on the
@@ -6724,8 +6795,26 @@ private fun deletePagesPdf() {
         bottomRow.addView(btnSave)
         root.addView(bottomRow)
         // "Sign PDF" button — right BELOW the preview page
-        // (root child 2: file line=0, stage=1). Opens the pad.
-        btnSign = popupPillButton("Sign PDF", false) {
+        // (v0.1.256, user 2026-12-03 19:31 IST: "Antha Sign PDF
+        // button preview ku keela varanum"). It was inserted at
+        // root index 2, which put it ABOVE the preview — the old
+        // comment ("file line=0, stage=1") forgot the header is
+        // child 0, so stage is child 2, not 1. Now inserted
+        // directly after the preview stage, before "Signature size".
+        btnSign = popupPillButton("Add Sign", false) {
+            // v0.1.256 (user 2026-12-03 19:34 IST: "Oru sign add
+            // panitu.. Mela Add kotutha New Open aagama old sign
+            // draw la apdiyae iruku fresh a irukanum laa... And
+            // draw place la edhuku Add Button mela") — two fixes:
+            // (1) FRESH pad: clear the old drawing, so adding
+            // another signature starts on an empty canvas (the
+            // old signature stayed on the pad). (2) Hide the Add
+            // button itself while drawing — it sat on top of the
+            // draw place for no reason. The pad Done handler
+            // already sets it back to VISIBLE.
+            pad.clear()
+            paintPadTools()
+            btnSign?.visibility = View.GONE
             stageOuter.visibility = View.GONE
             sizeLabel.visibility = View.GONE
             seekSize?.visibility = View.GONE
@@ -6738,7 +6827,7 @@ private fun deletePagesPdf() {
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
             ).apply { topMargin = dp(12) }
         }
-        root.addView(btnSign, 2)
+        root.addView(btnSign, root.indexOfChild(stageOuter) + 1)
         updateSignButton()
 
         // Saved signature from an earlier session (archive).

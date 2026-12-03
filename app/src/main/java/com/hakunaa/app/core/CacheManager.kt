@@ -91,6 +91,7 @@ object CacheManager {
             "crop" -> "Crop"
             "cutter" -> "Cutter"
             "thumb" -> "Thumbnail"
+            "wa" -> "WhatsApp Optimize"
             else -> "Video Tools"
         }
     }

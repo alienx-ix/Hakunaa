@@ -1,14 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- WhatsApp Optimize — NEXT-SCREEN flow v0.1.255 (user 2026-12-03
-     18:03 IST: "Image video nu file pick pana... Next screen la
-     poi varanum, Ingayu keela scroll la varuthu, Too bad la").
-     Picking a file now goes to a NEXT SCREEN (detail container)
-     instead of appearing below the pick cards by scrolling.
-     Pick screen: subtitle + pick cards + limits strip.
-     Detail screen: file card + status + Optimize + progress +
-     result card. Header icon is dynamic: X on Pick (closes),
-     back arrow on Detail (returns to Pick). All view IDs are
-     unchanged, so WhatsAppOptimizeActivity logic works as-is. -->
+<!-- WhatsApp Optimize — FULL REDESIGN v0.1.256 (user 2026-12-03
+     19:05 IST: "WhatsApp Full Redesign needed.. Epayu Pola Top la
+     Professional aa Preview add pani.. Bottom Optimize button.. And
+     Result aa center la Disply pani, Bottom save button nu Epayu
+     Pola Professional aa Pananum"; mockup whatsapp-redesign-v2.png
+     APPROVED "Yess.. Super" 19:07 IST).
+     Layout like the other tools: big professional preview on TOP,
+     file details below it, status / result in the CENTER, and the
+     action FIXED at the BOTTOM (Optimize first, then Share + Save +
+     Done after the result). The bottom bar lives outside the
+     ScrollView so it never scrolls away. All view IDs are unchanged
+     except cardResult -> resultInfo (plain layout, no card). -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
@@ -46,276 +48,270 @@
             android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- ============ PICK SCREEN ============ -->
-    <ScrollView
-        android:id="@+id/pickScroll"
+    <!-- Content area (takes all space above the fixed bottom bar). -->
+    <FrameLayout
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:padding="16dp">
+        android:layout_height="0dp"
+        android:layout_weight="1">
 
-        <LinearLayout
+        <!-- ============ PICK SCREEN ============ -->
+        <ScrollView
+            android:id="@+id/pickScroll"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical">
+            android:layout_height="match_parent"
+            android:padding="16dp">
 
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="One tap — video, photo or PDF, ready for WhatsApp."
-                android:textColor="@color/hakunaa_text_secondary"
-                android:textSize="14sp" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="20dp"
-                android:text="PICK A FILE"
-                android:textColor="@color/hakunaa_text_secondary"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <!-- Video pick card. -->
-            <LinearLayout
-                android:id="@+id/rowPickVideo"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:background="@drawable/bg_wa_pick_card"
-                android:clickable="true"
-                android:focusable="true"
-                android:orientation="horizontal"
-                android:padding="12dp">
-
-                <ImageView
-                    android:layout_width="48dp"
-                    android:layout_height="48dp"
-                    android:layout_gravity="center_vertical"
-                    android:background="@drawable/bg_wa_icon_tile"
-                    android:padding="10dp"
-                    android:src="@drawable/ic_video"
-                    android:tint="@color/whatsapp_green_dark" />
-
-                <LinearLayout
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_gravity="center_vertical"
-                    android:layout_marginStart="12dp"
-                    android:layout_weight="1"
-                    android:orientation="vertical">
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="Video"
-                        android:textColor="@color/hakunaa_text"
-                        android:textSize="16sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
-                        android:text="MP4 • under 16 MB"
-                        android:textColor="@color/hakunaa_text_secondary"
-                        android:textSize="13sp" />
-                </LinearLayout>
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_gravity="center_vertical"
-                    android:text="›"
-                    android:textColor="@color/whatsapp_green_dark"
-                    android:textSize="28sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-
-            <!-- Photo pick card. -->
-            <LinearLayout
-                android:id="@+id/rowPickImage"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:background="@drawable/bg_wa_pick_card"
-                android:clickable="true"
-                android:focusable="true"
-                android:orientation="horizontal"
-                android:padding="12dp">
-
-                <ImageView
-                    android:layout_width="48dp"
-                    android:layout_height="48dp"
-                    android:layout_gravity="center_vertical"
-                    android:background="@drawable/bg_wa_icon_tile"
-                    android:padding="10dp"
-                    android:src="@drawable/ic_image"
-                    android:tint="@color/whatsapp_green_dark" />
-
-                <LinearLayout
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_gravity="center_vertical"
-                    android:layout_marginStart="12dp"
-                    android:layout_weight="1"
-                    android:orientation="vertical">
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="Photo"
-                        android:textColor="@color/hakunaa_text"
-                        android:textSize="16sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
-                        android:text="JPG / PNG / WebP • under 200 KB"
-                        android:textColor="@color/hakunaa_text_secondary"
-                        android:textSize="13sp" />
-                </LinearLayout>
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_gravity="center_vertical"
-                    android:text="›"
-                    android:textColor="@color/whatsapp_green_dark"
-                    android:textSize="28sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-
-            <!-- PDF pick card. -->
-            <LinearLayout
-                android:id="@+id/rowPickPdf"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:background="@drawable/bg_wa_pick_card"
-                android:clickable="true"
-                android:focusable="true"
-                android:orientation="horizontal"
-                android:padding="12dp">
-
-                <ImageView
-                    android:layout_width="48dp"
-                    android:layout_height="48dp"
-                    android:layout_gravity="center_vertical"
-                    android:background="@drawable/bg_wa_icon_tile"
-                    android:padding="10dp"
-                    android:src="@drawable/ic_pdf"
-                    android:tint="@color/whatsapp_green_dark" />
-
-                <LinearLayout
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_gravity="center_vertical"
-                    android:layout_marginStart="12dp"
-                    android:layout_weight="1"
-                    android:orientation="vertical">
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="PDF"
-                        android:textColor="@color/hakunaa_text"
-                        android:textSize="16sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
-                        android:text="Smart Compress • under 16 MB"
-                        android:textColor="@color/hakunaa_text_secondary"
-                        android:textSize="13sp" />
-                </LinearLayout>
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_gravity="center_vertical"
-                    android:text="›"
-                    android:textColor="@color/whatsapp_green_dark"
-                    android:textSize="28sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-
-            <!-- WhatsApp limits strip. -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:background="@drawable/bg_wa_target_chip"
-                android:orientation="vertical"
-                android:padding="16dp">
+                android:orientation="vertical">
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="WhatsApp limits"
-                    android:textColor="@color/whatsapp_green_dark"
-                    android:textSize="15sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:text="Video 16 MB  •  Photo 200 KB  •  PDF 16 MB"
+                    android:text="One tap — video, photo or PDF, ready for WhatsApp."
                     android:textColor="@color/hakunaa_text_secondary"
-                    android:textSize="13sp" />
-            </LinearLayout>
-        </LinearLayout>
-    </ScrollView>
+                    android:textSize="14sp" />
 
-    <!-- ============ DETAIL SCREEN (next screen after picking) ============ -->
-    <ScrollView
-        android:id="@+id/detailScroll"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:padding="16dp"
-        android:visibility="gone">
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="20dp"
+                    android:text="PICK A FILE"
+                    android:textColor="@color/hakunaa_text_secondary"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
 
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical">
+                <!-- Video pick card. -->
+                <LinearLayout
+                    android:id="@+id/rowPickVideo"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/bg_wa_pick_card"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:orientation="horizontal"
+                    android:padding="12dp">
 
-            <com.google.android.material.card.MaterialCardView
-                android:id="@+id/cardDetails"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:visibility="gone"
-                app:cardCornerRadius="14dp"
-                app:cardElevation="2dp">
+                    <ImageView
+                        android:layout_width="48dp"
+                        android:layout_height="48dp"
+                        android:layout_gravity="center_vertical"
+                        android:background="@drawable/bg_wa_icon_tile"
+                        android:padding="10dp"
+                        android:src="@drawable/ic_video"
+                        android:tint="@color/whatsapp_green_dark" />
 
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="center_vertical"
+                        android:layout_marginStart="12dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Video"
+                            android:textColor="@color/hakunaa_text"
+                            android:textSize="16sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="MP4 • under 16 MB"
+                            android:textColor="@color/hakunaa_text_secondary"
+                            android:textSize="13sp" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="center_vertical"
+                        android:text="›"
+                        android:textColor="@color/whatsapp_green_dark"
+                        android:textSize="28sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <!-- Photo pick card. -->
+                <LinearLayout
+                    android:id="@+id/rowPickImage"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/bg_wa_pick_card"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:orientation="horizontal"
+                    android:padding="12dp">
+
+                    <ImageView
+                        android:layout_width="48dp"
+                        android:layout_height="48dp"
+                        android:layout_gravity="center_vertical"
+                        android:background="@drawable/bg_wa_icon_tile"
+                        android:padding="10dp"
+                        android:src="@drawable/ic_image"
+                        android:tint="@color/whatsapp_green_dark" />
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="center_vertical"
+                        android:layout_marginStart="12dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Photo"
+                            android:textColor="@color/hakunaa_text"
+                            android:textSize="16sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="JPG / PNG / WebP • under 200 KB"
+                            android:textColor="@color/hakunaa_text_secondary"
+                            android:textSize="13sp" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="center_vertical"
+                        android:text="›"
+                        android:textColor="@color/whatsapp_green_dark"
+                        android:textSize="28sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <!-- PDF pick card. -->
+                <LinearLayout
+                    android:id="@+id/rowPickPdf"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/bg_wa_pick_card"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:orientation="horizontal"
+                    android:padding="12dp">
+
+                    <ImageView
+                        android:layout_width="48dp"
+                        android:layout_height="48dp"
+                        android:layout_gravity="center_vertical"
+                        android:background="@drawable/bg_wa_icon_tile"
+                        android:padding="10dp"
+                        android:src="@drawable/ic_pdf"
+                        android:tint="@color/whatsapp_green_dark" />
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="center_vertical"
+                        android:layout_marginStart="12dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="PDF"
+                            android:textColor="@color/hakunaa_text"
+                            android:textSize="16sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="Smart Compress • under 16 MB"
+                            android:textColor="@color/hakunaa_text_secondary"
+                            android:textSize="13sp" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="center_vertical"
+                        android:text="›"
+                        android:textColor="@color/whatsapp_green_dark"
+                        android:textSize="28sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <!-- WhatsApp limits strip. -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:background="@drawable/bg_wa_target_chip"
                     android:orientation="vertical"
                     android:padding="16dp">
 
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Your file"
-                        android:textColor="@color/hakunaa_text"
-                        android:textSize="16sp"
+                        android:text="WhatsApp limits"
+                        android:textColor="@color/whatsapp_green_dark"
+                        android:textSize="15sp"
                         android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="Video 16 MB  •  Photo 200 KB  •  PDF 16 MB"
+                        android:textColor="@color/hakunaa_text_secondary"
+                        android:textSize="13sp" />
+                </LinearLayout>
+            </LinearLayout>
+        </ScrollView>
+
+        <!-- ============ DETAIL SCREEN ============ -->
+        <ScrollView
+            android:id="@+id/detailScroll"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:padding="16dp"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+
+                <!-- Professional preview card (TOP, large, clean — no
+                     title inside; the picked file / result shows here). -->
+                <com.google.android.material.card.MaterialCardView
+                    android:id="@+id/cardDetails"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:visibility="gone"
+                    app:cardCornerRadius="14dp"
+                    app:cardElevation="2dp">
 
                     <FrameLayout
                         android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp">
+                        android:layout_height="wrap_content">
 
                         <ImageView
                             android:id="@+id/ivPreview"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:adjustViewBounds="true"
-                            android:maxHeight="240dp"
+                            android:maxHeight="320dp"
+                            android:minHeight="200dp"
                             android:scaleType="centerCrop"
                             android:visibility="gone" />
 
@@ -326,88 +322,93 @@
                             android:layout_gravity="center"
                             android:src="@drawable/ic_play_circle"
                             android:visibility="gone" />
+
+                        <ImageView
+                            android:id="@+id/ivResultPreview"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:adjustViewBounds="true"
+                            android:maxHeight="320dp"
+                            android:minHeight="200dp"
+                            android:scaleType="centerCrop"
+                            android:visibility="gone" />
+
+                        <ImageView
+                            android:id="@+id/ivResultPlayOverlay"
+                            android:layout_width="56dp"
+                            android:layout_height="56dp"
+                            android:layout_gravity="center"
+                            android:src="@drawable/ic_play_circle"
+                            android:visibility="gone" />
                     </FrameLayout>
+                </com.google.android.material.card.MaterialCardView>
 
-                    <TextView
-                        android:id="@+id/tvDetails"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
-                        android:textColor="@color/hakunaa_text"
-                        android:textSize="14sp" />
-
-                    <TextView
-                        android:id="@+id/tvTarget"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_wa_target_chip"
-                        android:padding="8dp"
-                        android:textColor="@color/whatsapp_green_dark"
-                        android:textSize="13sp" />
-                </LinearLayout>
-            </com.google.android.material.card.MaterialCardView>
-
-            <!-- Status line (plain, no card). -->
-            <TextView
-                android:id="@+id/tvStatus"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:text="Pick a file to start."
-                android:textColor="@color/hakunaa_text_secondary"
-                android:textSize="14sp" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnOptimize"
-                android:layout_width="match_parent"
-                android:layout_height="56dp"
-                android:layout_marginTop="16dp"
-                android:backgroundTint="@color/whatsapp_green_dark"
-                android:text="Optimize for WhatsApp"
-                android:textColor="@color/hakunaa_on_primary"
-                android:visibility="gone" />
-
-            <LinearLayout
-                android:id="@+id/layoutProgress"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:orientation="vertical"
-                android:visibility="gone">
-
+                <!-- File name + meta (below the preview). -->
                 <TextView
-                    android:id="@+id/tvProgressText"
+                    android:id="@+id/tvDetails"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Optimizing… 0%"
-                    android:textColor="@color/hakunaa_text_secondary"
-                    android:textSize="13sp" />
+                    android:layout_marginTop="16dp"
+                    android:textColor="@color/hakunaa_text"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
 
-                <ProgressBar
-                    android:id="@+id/progressBar"
-                    style="?android:attr/progressBarStyleHorizontal"
-                    android:layout_width="match_parent"
+                <!-- Target chip. -->
+                <TextView
+                    android:id="@+id/tvTarget"
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
-                    android:max="100"
-                    android:progressTint="@color/whatsapp_green_dark" />
-            </LinearLayout>
+                    android:background="@drawable/bg_wa_target_chip"
+                    android:padding="8dp"
+                    android:textColor="@color/whatsapp_green_dark"
+                    android:textSize="13sp" />
 
-            <com.google.android.material.card.MaterialCardView
-                android:id="@+id/cardResult"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:visibility="gone"
-                app:cardCornerRadius="14dp"
-                app:cardElevation="2dp">
+                <!-- Status line (plain, no card). -->
+                <TextView
+                    android:id="@+id/tvStatus"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:text="Pick a file to start."
+                    android:textColor="@color/hakunaa_text_secondary"
+                    android:textSize="14sp" />
 
+                <!-- Progress (shown while optimizing). -->
                 <LinearLayout
+                    android:id="@+id/layoutProgress"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
                     android:orientation="vertical"
-                    android:padding="16dp">
+                    android:visibility="gone">
+
+                    <TextView
+                        android:id="@+id/tvProgressText"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Optimizing… 0%"
+                        android:textColor="@color/hakunaa_text_secondary"
+                        android:textSize="13sp" />
+
+                    <ProgressBar
+                        android:id="@+id/progressBar"
+                        style="?android:attr/progressBarStyleHorizontal"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:max="100"
+                        android:progressTint="@color/whatsapp_green_dark" />
+                </LinearLayout>
+
+                <!-- Result info (CENTER of the screen, plain — no card). -->
+                <LinearLayout
+                    android:id="@+id/resultInfo"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="24dp"
+                    android:orientation="vertical"
+                    android:visibility="gone">
 
                     <LinearLayout
                         android:layout_width="match_parent"
@@ -430,29 +431,6 @@
                             android:textSize="16sp"
                             android:textStyle="bold" />
                     </LinearLayout>
-
-                    <FrameLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp">
-
-                        <ImageView
-                            android:id="@+id/ivResultPreview"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:adjustViewBounds="true"
-                            android:maxHeight="240dp"
-                            android:scaleType="centerCrop"
-                            android:visibility="gone" />
-
-                        <ImageView
-                            android:id="@+id/ivResultPlayOverlay"
-                            android:layout_width="56dp"
-                            android:layout_height="56dp"
-                            android:layout_gravity="center"
-                            android:src="@drawable/ic_play_circle"
-                            android:visibility="gone" />
-                    </FrameLayout>
 
                     <TextView
                         android:id="@+id/tvResultSizes"
@@ -479,38 +457,66 @@
                         android:textColor="@color/hakunaa_success"
                         android:textSize="13sp"
                         android:visibility="gone" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnSave"
-                        android:layout_width="match_parent"
-                        android:layout_height="56dp"
-                        android:layout_marginTop="16dp"
-                        android:backgroundTint="@color/whatsapp_green_dark"
-                        android:text="Save"
-                        android:textColor="@color/hakunaa_on_primary" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnShareWa"
-                        style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                        android:layout_width="match_parent"
-                        android:layout_height="56dp"
-                        android:layout_marginTop="8dp"
-                        android:text="Share to WhatsApp"
-                        android:textColor="@color/whatsapp_green_dark"
-                        app:strokeColor="@color/whatsapp_green_dark" />
-
-                    <!-- Done is now subtle text (not a third big button). -->
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnDone"
-                        style="@style/Widget.MaterialComponents.Button.TextButton"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_gravity="center_horizontal"
-                        android:layout_marginTop="8dp"
-                        android:text="Done"
-                        android:textColor="@color/hakunaa_text_secondary" />
                 </LinearLayout>
-            </com.google.android.material.card.MaterialCardView>
+            </LinearLayout>
+        </ScrollView>
+    </FrameLayout>
+
+    <!-- ============ FIXED BOTTOM BAR (detail screen only) ============ -->
+    <LinearLayout
+        android:id="@+id/detailBottomBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/hakunaa_on_primary"
+        android:orientation="vertical"
+        android:padding="16dp"
+        android:visibility="gone">
+
+        <!-- Optimize (shown before the result). -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnOptimize"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:backgroundTint="@color/whatsapp_green_dark"
+            android:text="Optimize for WhatsApp"
+            android:textColor="@color/hakunaa_on_primary" />
+
+        <!-- Result actions (shown after the result). -->
+        <LinearLayout
+            android:id="@+id/resultButtons"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnShareWa"
+                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:text="Share to WhatsApp"
+                android:textColor="@color/whatsapp_green_dark"
+                app:strokeColor="@color/whatsapp_green_dark" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnSave"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:layout_marginTop="8dp"
+                android:backgroundTint="@color/whatsapp_green_dark"
+                android:text="Save"
+                android:textColor="@color/hakunaa_on_primary" />
+
+            <!-- Done is subtle text (not a third big button). -->
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnDone"
+                style="@style/Widget.MaterialComponents.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_horizontal"
+                android:layout_marginTop="8dp"
+                android:text="Done"
+                android:textColor="@color/hakunaa_text_secondary" />
         </LinearLayout>
-    </ScrollView>
+    </LinearLayout>
 </LinearLayout>
