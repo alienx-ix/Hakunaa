@@ -6,19 +6,21 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.StatFs
 import android.provider.MediaStore
-import android.text.Editable
-import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
-import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
 import com.hakunaa.app.R
@@ -34,13 +36,26 @@ import java.util.Locale
 /**
  * Files section (v0.1.250, user 2026-12-03).
  *
+ * v0.1.251 (2026-12-03, user phone test): Search bar REMOVED (user:
+ * "Top Search Button vendam"); header moved up flush below the status
+ * bar ("X and Files Heading inu Top la perfect place la varanum");
+ * category chips now horizontally scrollable (the "PDFs" chip wrapped
+ * to two lines on a 360dp screen in v0.1.250); chip order is now
+ * All, PDF, Video, Image, Audio (user: "Flow All, PDF, Video, Image,
+ * Audio.. Ipdi varanum"), singular labels.
+ * File rows (v0.1.251, user phone test 16:22 IST): NO play circle and
+ * NO View button — left is a small SQUARE thumbnail (real video frame
+ * / image via loadThumbnail, coloured type square for audio / PDF),
+ * right end is a 3-dot menu (⋮) with Open, Share, Download, Save As.
+ * Download saves a copy to Downloads/Hakunaa; Save As opens the
+ * system picker (user picks where + what name).
+ *
  * Home → Files. Design A — Google Files style (user picked A "with
  * More lot of improvement", 2026-12-03 11:25 IST). Professional,
  * inspired by Google Files / Samsung My Files:
- * - Search bar (filters files by name, both tabs).
  * - Storage card: device storage used + cache size + progress bar.
  * - Segmented tabs: Files | Cache (grey container, Purple selected).
- * - Files tab: category chips All / Videos / Images / Audio / PDFs +
+ * - Files tab: category chips All / PDF / Video / Image / Audio +
  *   clean rows with a coloured type icon, name, size • date, View.
  * - Cache tab: auto-clear timer chips (5min / 10min / 1hr / 2hr /
  *   5hr / 12hr / 24hr, default 5min) + rows with View + Restore.
@@ -57,7 +72,6 @@ class FilesActivity : AppCompatActivity() {
 
     private val purple = 0xFF7B1FA2.toInt()
     private val purpleLight = 0xFFF3E5F5.toInt()
-    private val purpleBorder = 0xFFAB47BC.toInt()
     private val pageBg = 0xFFF8F9FA.toInt()
     private val chipGrey = 0xFFF1F3F4.toInt()
 
@@ -76,10 +90,32 @@ class FilesActivity : AppCompatActivity() {
     private lateinit var cacheEmpty: TextView
 
     private var showingCache = false
-    private var searchQuery = ""
     private var filesFilter = "All"
     private var savedFiles: List<SavedFile> = emptyList()
     private var cacheFiles: List<CacheManager.CacheFile> = emptyList()
+
+    // Save As: the file being saved, set just before launching the picker.
+    private var pendingSaveAsUri: Uri? = null
+    private val createDocLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("*/*")
+    ) { uri ->
+        val src = pendingSaveAsUri
+        pendingSaveAsUri = null
+        if (uri == null || src == null) return@registerForActivityResult
+        Thread {
+            val ok = try {
+                contentResolver.openInputStream(src)?.use { input ->
+                    contentResolver.openOutputStream(uri)?.use { output ->
+                        input.copyTo(output)
+                    }
+                }
+                true
+            } catch (_: Throwable) {
+                false
+            }
+            runOnUiThread { toast(if (ok) "Saved" else "Save failed") }
+        }.start()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -94,11 +130,11 @@ class FilesActivity : AppCompatActivity() {
         }
         setContentView(root)
 
-        // Header: X + "Files".
+        // Header: X + "Files" (flush below the status bar — perfect top place).
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), statusBarHeight() + dp(8), dp(16), dp(4))
+            setPadding(dp(16), statusBarHeight(), dp(16), dp(4))
         }
         header.addView(TextView(this).apply {
             text = "✕"
@@ -118,33 +154,6 @@ class FilesActivity : AppCompatActivity() {
             ).apply { marginStart = dp(16) }
         })
         root.addView(header)
-
-        // Search bar (filters both tabs by name).
-        val search = EditText(this).apply {
-            hint = "Search files"
-            textSize = 15f
-            setTextColor(getColor(R.color.hakunaa_text))
-            setHintTextColor(0xFF9AA0A6.toInt())
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(24).toFloat()
-                setColor(chipGrey)
-            }
-            setPadding(dp(20), dp(12), dp(20), dp(12))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(dp(16), dp(8), dp(16), dp(4)) }
-            addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun afterTextChanged(s: Editable?) {
-                    searchQuery = s?.toString()?.trim() ?: ""
-                    renderCurrentTab()
-                }
-            })
-        }
-        root.addView(search)
 
         // Storage card.
         val storageCard = LinearLayout(this).apply {
@@ -282,10 +291,6 @@ class FilesActivity : AppCompatActivity() {
         if (cache) refreshCacheTab() else refreshFilesTab()
     }
 
-    private fun renderCurrentTab() {
-        if (showingCache) renderCacheList() else renderFilesList()
-    }
-
     // ---------------- Storage ----------------
 
     private fun refreshStorage() {
@@ -315,20 +320,30 @@ class FilesActivity : AppCompatActivity() {
 
     private fun buildFilesTab() {
         // Category chips: All / Videos / Images / Audio / PDFs.
+        // Horizontal scroll so chips never squeeze or wrap (the "PDFs"
+        // chip wrapped to two lines on a 360dp screen in v0.1.250).
         chipRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(4) }
         }
-        filesBox.addView(chipRow)
+        val chipScroll = android.widget.HorizontalScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            isHorizontalScrollBarEnabled = false
+            addView(chipRow)
+        }
+        filesBox.addView(chipScroll)
         rebuildChips()
     }
 
     private fun rebuildChips() {
         chipRow.removeAllViews()
-        for (label in listOf("All", "Videos", "Images", "Audio", "PDFs")) {
+        for (label in listOf("All", "PDF", "Video", "Image", "Audio")) {
             val selected = filesFilter == label
             chipRow.addView(TextView(this).apply {
                 text = label
@@ -367,16 +382,13 @@ class FilesActivity : AppCompatActivity() {
         // Keep the chip row (child 0); rebuild the list below it.
         while (filesBox.childCount > 1) filesBox.removeViewAt(1)
         val filtered = savedFiles.filter { f ->
-            val okFilter = when (filesFilter) {
-                "Videos" -> f.mime.startsWith("video/")
-                "Images" -> f.mime.startsWith("image/")
+            when (filesFilter) {
+                "PDF" -> f.mime == "application/pdf"
+                "Video" -> f.mime.startsWith("video/")
+                "Image" -> f.mime.startsWith("image/")
                 "Audio" -> f.mime.startsWith("audio/")
-                "PDFs" -> f.mime == "application/pdf"
                 else -> true
             }
-            val okSearch = searchQuery.isEmpty() ||
-                f.name.contains(searchQuery, ignoreCase = true)
-            okFilter && okSearch
         }
         if (filtered.isEmpty()) {
             filesBox.addView(emptyText(
@@ -429,18 +441,47 @@ class FilesActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(8) }
         }
-        row.addView(TextView(this).apply {
+        // Small SQUARE thumbnail (v0.1.251): the real video frame / image
+        // for video & image files, a coloured square with the type icon
+        // for audio / PDF / other. No play circle anymore.
+        val thumbBox = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(64), dp(64))
+        }
+        thumbBox.addView(TextView(this).apply {
             text = icon
             textSize = 18f
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
             background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(10).toFloat()
                 setColor(color)
             }
-            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
         })
+        val thumbView = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(10).toFloat()
+                setColor(0xFFE0E0E0.toInt())
+            }
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            clipToOutline = true
+        }
+        thumbBox.addView(thumbView)
+        row.addView(thumbBox)
+        if (f.mime.startsWith("video/") || f.mime.startsWith("image/")) {
+            loadThumb(f.uri, thumbView)
+        }
         val texts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
@@ -455,7 +496,7 @@ class FilesActivity : AppCompatActivity() {
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         })
-        val date = SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(f.date))
+        val date = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date(f.date))
         texts.addView(TextView(this).apply {
             text = "${FileUtils.formatSize(f.size)}  •  $date"
             textSize = 13f
@@ -466,15 +507,34 @@ class FilesActivity : AppCompatActivity() {
             ).apply { topMargin = dp(2) }
         })
         row.addView(texts)
+        // 3-dot menu (no View button anymore).
         row.addView(TextView(this).apply {
-            text = "View"
-            textSize = 14f
+            text = "⋮"
+            textSize = 22f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(purple)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            setOnClickListener { viewSaved(f) }
+            setTextColor(getColor(R.color.hakunaa_text_secondary))
+            setPadding(dp(12), dp(8), dp(4), dp(8))
+            setOnClickListener { showFileMenu(it, f) }
         })
         return row
+    }
+
+    /** Real video frame / image thumbnail, loaded off the main thread. */
+    private fun loadThumb(uri: Uri, view: ImageView) {
+        Thread {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val bmp = contentResolver.loadThumbnail(
+                        uri, android.util.Size(128, 128), null
+                    )
+                    view.post {
+                        view.setImageBitmap(bmp)
+                        view.visibility = View.VISIBLE
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }.start()
     }
 
     private fun viewSaved(f: SavedFile) {
@@ -489,52 +549,142 @@ class FilesActivity : AppCompatActivity() {
         }
     }
 
+    /** Professional 3-dot menu: Open, Share, Download, Save As. */
+    private fun showFileMenu(anchor: View, f: SavedFile) {
+        val popup = PopupMenu(this, anchor)
+        popup.menu.add("Open")
+        popup.menu.add("Share")
+        popup.menu.add("Download")
+        popup.menu.add("Save As")
+        popup.setOnMenuItemClickListener { item ->
+            when (item.title.toString()) {
+                "Open" -> viewSaved(f)
+                "Share" -> shareFile(f)
+                "Download" -> downloadFile(f)
+                "Save As" -> saveAsFile(f)
+            }
+            true
+        }
+        popup.show()
+    }
+
+    private fun shareFile(f: SavedFile) {
+        try {
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = f.mime
+                putExtra(Intent.EXTRA_STREAM, f.uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(intent, "Share"))
+        } catch (_: Throwable) {
+            toast("Share failed")
+        }
+    }
+
+    /** "Download" = save a copy into the Downloads folder. */
+    private fun downloadFile(f: SavedFile) {
+        Thread {
+            val tmp = uriToTempFile(f.uri, f.name)
+            runOnUiThread {
+                if (tmp == null) {
+                    toast("Download failed")
+                    return@runOnUiThread
+                }
+                val saved = MediaStoreSaver.save(
+                    this, tmp, MediaStoreSaver.Kind.LOG, f.name
+                )
+                try { tmp.delete() } catch (_: Throwable) { }
+                if (saved != null) toast("Downloaded to Downloads/Hakunaa")
+                else toast("Download failed")
+            }
+        }.start()
+    }
+
+    /** "Save As" = system picker, user chooses where + what name. */
+    private fun saveAsFile(f: SavedFile) {
+        pendingSaveAsUri = f.uri
+        createDocLauncher.launch(f.name)
+    }
+
+    private fun uriToTempFile(uri: Uri, name: String): File? {
+        return try {
+            val tmp = File(cacheDir, "dl_${System.currentTimeMillis()}_$name")
+            contentResolver.openInputStream(uri)?.use { input ->
+                tmp.outputStream().use { output -> input.copyTo(output) }
+            }
+            tmp
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     // ---------------- Cache tab ----------------
 
+    // Timer control (v0.1.251): a professional button, not 7 chips.
+    // A clean/timer icon + the current duration; tap it and the times
+    // appear in a popup menu (user: "Oru Button inside like Dustbin
+    // Clean timer Icon potu.. Adhu press pana Times varra mathiri").
+    private lateinit var timerValueText: TextView
+
     private fun buildCacheTab() {
-        cacheBox.addView(TextView(this).apply {
-            text = "Cache auto-clears after"
-            textSize = 12f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(getColor(R.color.hakunaa_text_secondary))
-        })
-        val selected = CacheManager.getDurationMinutes(this)
-        val row1 = LinearLayout(this).apply {
+        val timerCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
-        }
-        val row2 = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
-        }
-        CacheManager.DURATIONS_MINUTES.forEachIndexed { i, mins ->
-            val chip = TextView(this).apply {
-                text = CacheManager.durationLabel(mins)
-                textSize = 13f
-                setTypeface(null, Typeface.BOLD)
-                gravity = Gravity.CENTER
-                setPadding(dp(14), dp(8), dp(14), dp(8))
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = dp(8) }
-                setOnClickListener {
-                    CacheManager.setDurationMinutes(this@FilesActivity, mins)
-                    refreshCacheTab()
-                    toast("Cache clears after ${CacheManager.durationLabel(mins)}")
-                }
-                setCacheChipStyle(mins == selected)
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(14).toFloat()
+                setColor(Color.WHITE)
+                setStroke(dp(1), 0xFFE0E0E0.toInt())
             }
-            if (i < 4) row1.addView(chip) else row2.addView(chip)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener { showTimerMenu(it) }
         }
-        cacheBox.addView(row1)
-        cacheBox.addView(row2)
+        timerCard.addView(TextView(this).apply {
+            text = "◷"
+            textSize = 20f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(10).toFloat()
+                setColor(purple)
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+        })
+        val timerTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+            ).apply { marginStart = dp(12) }
+        }
+        timerTexts.addView(TextView(this).apply {
+            text = "Auto-clear cache"
+            textSize = 15f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(getColor(R.color.hakunaa_text))
+        })
+        timerValueText = TextView(this).apply {
+            textSize = 13f
+            setTextColor(getColor(R.color.hakunaa_text_secondary))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(2) }
+        }
+        timerTexts.addView(timerValueText)
+        timerCard.addView(timerTexts)
+        timerCard.addView(TextView(this).apply {
+            text = "▼"
+            textSize = 14f
+            setTextColor(getColor(R.color.hakunaa_text_secondary))
+            setPadding(dp(12), dp(8), dp(4), dp(8))
+        })
+        cacheBox.addView(timerCard)
         cacheInfo = TextView(this).apply {
             textSize = 13f
             setTextColor(getColor(R.color.hakunaa_text_secondary))
@@ -563,46 +713,40 @@ class FilesActivity : AppCompatActivity() {
         cacheBox.addView(cacheListBox)
     }
 
-    private fun TextView.setCacheChipStyle(selected: Boolean) {
-        background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(20).toFloat()
-            if (selected) setColor(purple) else {
-                setColor(Color.WHITE)
-                setStroke(dp(1), 0xFFCFD8DC.toInt())
-            }
+    /** Tap the timer button → the 7 times appear, current one checked. */
+    private fun showTimerMenu(anchor: View) {
+        val current = CacheManager.getDurationMinutes(this)
+        val popup = PopupMenu(this, anchor)
+        for (mins in CacheManager.DURATIONS_MINUTES) {
+            val label = CacheManager.durationLabel(mins)
+            popup.menu.add(if (mins == current) "✓ $label" else label)
         }
-        setTextColor(if (selected) Color.WHITE else getColor(R.color.hakunaa_text))
+        popup.setOnMenuItemClickListener { item ->
+            val label = item.title.toString().removePrefix("✓ ").trim()
+            val mins = CacheManager.DURATIONS_MINUTES.firstOrNull {
+                CacheManager.durationLabel(it) == label
+            } ?: return@setOnMenuItemClickListener true
+            CacheManager.setDurationMinutes(this, mins)
+            refreshCacheTab()
+            toast("Cache clears after ${CacheManager.durationLabel(mins)}")
+            true
+        }
+        popup.show()
     }
 
     private fun refreshCacheTab() {
         // Cycle: clear expired first, then list what is left.
         val cleared = CacheManager.cleanExpired(this)
         cacheFiles = CacheManager.listCacheFiles(this)
-        val selected = CacheManager.getDurationMinutes(this)
-        // Refresh chip selection (rows are children 1 and 2 of cacheBox).
-        var idx = 0
-        for (rowPos in listOf(1, 2)) {
-            val row = cacheBox.getChildAt(rowPos) as? LinearLayout ?: continue
-            for (i in 0 until row.childCount) {
-                val chip = row.getChildAt(i) as? TextView ?: continue
-                if (idx < CacheManager.DURATIONS_MINUTES.size) {
-                    chip.setCacheChipStyle(CacheManager.DURATIONS_MINUTES[idx] == selected)
-                }
-                idx++
-            }
-        }
+        timerValueText.text =
+            "Clears ${CacheManager.durationLabel(CacheManager.getDurationMinutes(this))} after saving"
         renderCacheList(cleared)
         refreshStorage()
     }
 
     private fun renderCacheList(cleared: Int = 0) {
         cacheListBox.removeAllViews()
-        val filtered = cacheFiles.filter { e ->
-            searchQuery.isEmpty() ||
-                e.displayName.contains(searchQuery, ignoreCase = true) ||
-                e.file.name.contains(searchQuery, ignoreCase = true)
-        }
+        val filtered = cacheFiles
         cacheEmpty.visibility = if (filtered.isEmpty()) View.VISIBLE else View.GONE
         val totalBytes = cacheFiles.sumOf { it.size }
         cacheInfo.text = if (cacheFiles.isEmpty()) {
@@ -615,39 +759,69 @@ class FilesActivity : AppCompatActivity() {
         for (entry in filtered) cacheListBox.addView(cacheRow(entry))
     }
 
+    /** Cache rows display exactly like Files rows (v0.1.251): white card,
+     * small square thumbnail, name + meta, 3-dot menu. The menu holds
+     * Open, Restore, Share, Delete — Restore moves the file to Files. */
     private fun cacheRow(entry: CacheManager.CacheFile): LinearLayout {
         val mime = CacheManager.mimeFor(entry.file)
         val (icon, color) = typeIcon(mime)
         val row = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(14).toFloat()
-                setColor(purpleLight)
-                setStroke(dp(1), purpleBorder)
+                setColor(Color.WHITE)
+                setStroke(dp(1), 0xFFE0E0E0.toInt())
             }
-            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setPadding(dp(12), dp(12), dp(12), dp(12))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(8) }
         }
-        val top = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        // Small square thumbnail, same as Files rows.
+        val thumbBox = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(64), dp(64))
         }
-        top.addView(TextView(this).apply {
+        thumbBox.addView(TextView(this).apply {
             text = icon
             textSize = 18f
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
             background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(10).toFloat()
                 setColor(color)
             }
-            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
         })
+        val thumbView = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(10).toFloat()
+                setColor(0xFFE0E0E0.toInt())
+            }
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            clipToOutline = true
+        }
+        thumbBox.addView(thumbView)
+        row.addView(thumbBox)
+        if (mime.startsWith("video/") || mime.startsWith("image/")) {
+            val uri = FileProvider.getUriForFile(
+                this, "${packageName}.fileprovider", entry.file
+            )
+            loadThumb(uri, thumbView)
+        }
         val texts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
@@ -663,8 +837,10 @@ class FilesActivity : AppCompatActivity() {
             ellipsize = android.text.TextUtils.TruncateAt.END
         })
         val leftMs = CacheManager.timeLeftMs(this, entry.file)
+        val dateTime = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault())
+            .format(Date(entry.lastModified))
         texts.addView(TextView(this).apply {
-            text = "${FileUtils.formatSize(entry.size)} • ${entry.tool} • ${CacheManager.formatTimeLeft(leftMs)}"
+            text = "${FileUtils.formatSize(entry.size)} • ${entry.tool} • $dateTime • ${CacheManager.formatTimeLeft(leftMs)}"
             textSize = 13f
             setTextColor(getColor(R.color.hakunaa_text_secondary))
             layoutParams = LinearLayout.LayoutParams(
@@ -672,41 +848,61 @@ class FilesActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(2) }
         })
-        top.addView(texts)
-        row.addView(top)
-        val btnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(10) }
-        }
-        btnRow.addView(actionButton("View", false) { viewFile(entry.file) })
-        btnRow.addView(actionButton("Restore", true) { restoreFile(entry) })
-        row.addView(btnRow)
+        row.addView(texts)
+        row.addView(TextView(this).apply {
+            text = "⋮"
+            textSize = 22f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(getColor(R.color.hakunaa_text_secondary))
+            setPadding(dp(12), dp(8), dp(4), dp(8))
+            setOnClickListener { showCacheMenu(it, entry) }
+        })
         return row
     }
 
-    private fun actionButton(text: String, filled: Boolean, onClick: () -> Unit): TextView {
-        return TextView(this).apply {
-            this.text = text
-            textSize = 14f
-            setTypeface(null, Typeface.BOLD)
-            gravity = Gravity.CENTER
-            setPadding(dp(16), dp(10), dp(16), dp(10))
-            layoutParams = LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
-            ).apply { marginEnd = dp(8) }
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(12).toFloat()
-                if (filled) setColor(purple) else {
-                    setColor(Color.WHITE)
-                    setStroke(dp(1), purple)
-                }
+    /** Cache 3-dot menu: Open, Restore, Share, Delete. */
+    private fun showCacheMenu(anchor: View, entry: CacheManager.CacheFile) {
+        val popup = PopupMenu(this, anchor)
+        popup.menu.add("Open")
+        popup.menu.add("Restore")
+        popup.menu.add("Share")
+        popup.menu.add("Delete")
+        popup.setOnMenuItemClickListener { item ->
+            when (item.title.toString()) {
+                "Open" -> viewFile(entry.file)
+                "Restore" -> restoreFile(entry)
+                "Share" -> shareCacheFile(entry.file)
+                "Delete" -> deleteCacheFile(entry.file)
             }
-            setTextColor(if (filled) Color.WHITE else purple)
-            setOnClickListener { onClick() }
+            true
+        }
+        popup.show()
+    }
+
+    private fun shareCacheFile(file: File) {
+        try {
+            val uri = FileProvider.getUriForFile(
+                this, "${packageName}.fileprovider", file
+            )
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = CacheManager.mimeFor(file)
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(intent, "Share"))
+        } catch (_: Throwable) {
+            toast("Share failed")
+        }
+    }
+
+    private fun deleteCacheFile(file: File) {
+        try {
+            if (file.delete()) {
+                toast("Deleted")
+                refreshCacheTab()
+            } else toast("Delete failed")
+        } catch (_: Throwable) {
+            toast("Delete failed")
         }
     }
 
