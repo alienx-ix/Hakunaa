@@ -1809,6 +1809,29 @@ class VideoToolsActivity : AppCompatActivity() {
         dialog.show()
     }
 
+    // v0.1.250: saved files must get a CLEAN name, not the internal
+    // temp name. saveVideoAndShow used outFile.name — the cache temp
+    // file is named hakunaa_smart_720p_1796276619264.mp4, so the saved
+    // file in Movies/Hakunaa got that ugly name and the Files tab
+    // showed it (user 2026-12-03: "edhumyae ila. Worst"). Clean name
+    // = original video name + "_compressed" + extension (same pattern
+    // as Multi's multiOutputName). Falls back to the readable part of
+    // the temp name, then a timestamped name — never the raw temp name.
+    private fun cleanSaveName(outFile: File): String {
+        val ext = outFile.name.substringAfterLast('.', "").ifEmpty { "mp4" }
+        val base = inputName.substringBeforeLast('.', inputName)
+            .replace(Regex("[^A-Za-z0-9._-]+"), "_")
+            .takeIf { it.isNotEmpty() }
+        if (base != null) return "${base}_compressed.$ext"
+        val readable = outFile.name.removePrefix("hakunaa_")
+            .substringBeforeLast(".")
+            .replace(Regex("_?\\d{10,}.*$"), "").trim('_')
+            .replace("_", " ")
+            .takeIf { it.isNotBlank() }
+        if (readable != null) return "$readable.$ext"
+        return "Hakunaa_${System.currentTimeMillis()}.$ext"
+    }
+
     private fun saveVideoAndShow(
         outFile: File,
         kindLabel: String,
@@ -1818,7 +1841,7 @@ class VideoToolsActivity : AppCompatActivity() {
         thumbBitmap: Bitmap? = null,
         onDone: (() -> Unit)? = null
     ) {
-        val saved = MediaStoreSaver.save(this, outFile, kind, outFile.name, mime)
+        val saved = MediaStoreSaver.save(this, outFile, kind, cleanSaveName(outFile), mime)
         val location = when (kind) {
             MediaStoreSaver.Kind.VIDEO -> "Movies/Hakunaa"
             MediaStoreSaver.Kind.AUDIO -> "Music/Hakunaa"
