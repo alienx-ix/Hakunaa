@@ -53,6 +53,8 @@
             android:exported="false"
             android:foregroundServiceType="mediaProcessing" />
         <activity android:name=".whatsapp.WhatsAppOptimizeActivity" android:exported="false" />
+        <activity android:name=".files.FilesActivity" android:exported="false"
+            android:screenOrientation="portrait" />
         <activity android:name=".scanner.ScannerActivity" android:exported="false"
             android:screenOrientation="portrait" />
         <activity

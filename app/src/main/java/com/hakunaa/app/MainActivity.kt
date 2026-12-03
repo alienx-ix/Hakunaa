@@ -10,7 +10,9 @@ import com.hakunaa.app.pdf.PdfToolsActivity
 import com.hakunaa.app.scanner.ScannerActivity
 import com.hakunaa.app.video.VideoToolsActivity
 import com.hakunaa.app.whatsapp.WhatsAppOptimizeActivity
+import com.hakunaa.app.core.CacheManager
 import com.hakunaa.app.core.StatusBar
+import com.hakunaa.app.files.FilesActivity
 
 class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -41,6 +43,18 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<View>(R.id.cardWhatsApp).setOnClickListener {
             startActivity(Intent(this, WhatsAppOptimizeActivity::class.java))
+        }
+        findViewById<View>(R.id.cardFiles).setOnClickListener {
+            startActivity(Intent(this, FilesActivity::class.java))
+        }
+        // v0.1.249: cache cycle — delete expired cache files on app
+        // start, so unwanted cache never piles up and everything
+        // stays smooth. (App closed? No code runs while fully closed,
+        // so the delete happens on the next launch — the user never
+        // sees expired files and the storage is reclaimed then.)
+        try {
+            CacheManager.cleanExpired(this)
+        } catch (_: Throwable) {
         }
     }
 }
