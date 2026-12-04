@@ -12,8 +12,8 @@ import java.io.File
 /**
  * Video Tools engine (v0.1.159) — NEW file. All the FFmpeg work the
  * 10 Video Tools need that VideoCompressor does not already do:
- * Convert to 12 formats, audio extract in 5 formats, cut / split /
- * crop / thumbnail-cover / color grading / Advanced compress
+ * Convert to 12 formats, audio extract in 5 formats, cut /
+ * crop / thumbnail-cover / Advanced compress
  * (CRF-or-bitrate, two-pass, preset, denoise, sharpen).
  *
  * VideoCompressor.kt is NOT touched (user rule: algorithm
@@ -348,7 +348,8 @@ object VideoToolsEngine {
     }
 
     // ------------------------------------------------------------------
-    // Cutter (stream copy, no re-encode) + Splitter (segment).
+    // Cutter (stream copy, no re-encode). Split was removed
+    // from Cutter (audit M-V6) — buildSplitCommand / split are gone.
     // ------------------------------------------------------------------
 
     fun buildCutCommand(
@@ -379,36 +380,6 @@ object VideoToolsEngine {
             // Stream copy has no time-based progress (no re-encode),
             // so the session runs without a duration denominator.
             runSession(buildCutCommand(inputPath, outputPath, startMs, endMs), durationMs, onProgress, onDone)
-        } catch (t: Throwable) {
-            onDone(false, t.message ?: "Video engine failed to start")
-        }
-    }
-
-    fun buildSplitCommand(
-        inputPath: String,
-        outputPattern: String,
-        partSeconds: Int
-    ): Array<String> {
-        return arrayOf(
-            "-i", inputPath,
-            "-f", "segment",
-            "-segment_time", partSeconds.toString(),
-            "-c", "copy",
-            "-reset_timestamps", "1",
-            outputPattern
-        )
-    }
-
-    fun split(
-        inputPath: String,
-        outputPattern: String,
-        partSeconds: Int,
-        durationMs: Long,
-        onProgress: (Int) -> Unit,
-        onDone: (Boolean, String) -> Unit
-    ) {
-        try {
-            runSession(buildSplitCommand(inputPath, outputPattern, partSeconds), durationMs, onProgress, onDone)
         } catch (t: Throwable) {
             onDone(false, t.message ?: "Video engine failed to start")
         }
@@ -568,120 +539,6 @@ object VideoToolsEngine {
     }
 
     // ------------------------------------------------------------------
-    // Color grading — eq + hue + unsharp + colortemperature.
-    // Slider values are passed pre-scaled; a filter part is only
-    // added when it differs from neutral, so "no change" stays a
-    // plain re-encode at CRF 28.
-    // ------------------------------------------------------------------
-
-    /**
-     * Build the -vf filter string. brightness -1..1, contrast
-     * 0..2, saturation 0..3, hueDeg -180..180, sharpness 0..2,
-     * temperatureK 2000..10000 (6500 = neutral, no filter).
-     * Returns "" when everything is neutral.
-     */
-    fun colorFilter(
-        brightness: Float,
-        contrast: Float,
-        saturation: Float,
-        hueDeg: Int,
-        sharpness: Float,
-        temperatureK: Int
-    ): String {
-        val parts = mutableListOf<String>()
-        if (brightness != 0f || contrast != 1f || saturation != 1f) {
-            parts += "eq=brightness=$brightness:contrast=$contrast:saturation=$saturation"
-        }
-        if (hueDeg != 0) parts += "hue=h=$hueDeg"
-        if (sharpness > 0f) parts += "unsharp=5:5:$sharpness:5:5:0.0"
-        if (temperatureK != 6500) parts += "colortemperature=temperature=$temperatureK:mix=1"
-        return parts.joinToString(",")
-    }
-
-    fun buildColorCommand(
-        inputPath: String,
-        outputPath: String,
-        filter: String,
-        hasAudio: Boolean = true
-    ): Array<String> {
-        val args = mutableListOf<String>()
-        args += "-i"
-        args += inputPath
-        if (filter.isNotEmpty()) {
-            args += "-vf"
-            args += filter
-        }
-        args += "-c:v"
-        args += "libx264"
-        args += "-crf"
-        args += "28"
-        args += "-pix_fmt"
-        args += "yuv420p"
-        if (hasAudio) {
-            args += "-c:a"
-            args += "aac"
-            args += "-b:a"
-            args += Presets.AUDIO_BITRATE
-        }
-        args += outputPath
-        return args.toTypedArray()
-    }
-
-    fun colorGrade(
-        inputPath: String,
-        outputPath: String,
-        filter: String,
-        onProgress: (Int) -> Unit,
-        onDone: (Boolean, String) -> Unit
-    ) {
-        try {
-            runWithProbe(
-                buildColorCommand(inputPath, outputPath, filter, true),
-                false, onProgress, onDone
-            )
-        } catch (t: Throwable) {
-            onDone(false, t.message ?: "Video engine failed to start")
-        }
-    }
-
-    fun buildColorFrameCommand(
-        inputPath: String,
-        outputJpg: String,
-        timeMs: Long,
-        filter: String
-    ): Array<String> {
-        val args = mutableListOf<String>()
-        args += "-ss"
-        args += (timeMs / 1000.0).toString()
-        args += "-i"
-        args += inputPath
-        if (filter.isNotEmpty()) {
-            args += "-vf"
-            args += filter
-        }
-        args += "-frames:v"
-        args += "1"
-        args += "-q:v"
-        args += "2"
-        args += outputJpg
-        return args.toTypedArray()
-    }
-
-    fun colorFrame(
-        inputPath: String,
-        outputJpg: String,
-        timeMs: Long,
-        filter: String,
-        onDone: (Boolean, String) -> Unit
-    ) {
-        try {
-            runSession(buildColorFrameCommand(inputPath, outputJpg, timeMs, filter), 0L, {}, onDone)
-        } catch (t: Throwable) {
-            onDone(false, t.message ?: "Video engine failed to start")
-        }
-    }
-
-    // ------------------------------------------------------------------
     // Advanced compress — CRF mode OR bitrate mode (alternative),
     // preset, resolution, FPS, codec, audio, two-pass (bitrate
     // mode only), denoise + sharpen. All in one FFmpeg command.
@@ -812,20 +669,26 @@ object VideoToolsEngine {
             // Two-pass: pass 1 analyzes (output discarded), pass 2
             // encodes with the smart bit distribution.
             val logFile = File(cacheDir, "twopass_${System.currentTimeMillis()}").absolutePath
+            // v0.1.260 (audit L-V3): the pass log files are cleaned on
+            // EVERY exit — pass-1 failure used to leak them (only the
+            // pass-2 callback deleted them).
+            fun cleanPassLogs() {
+                try {
+                    File("$logFile-0.log").delete()
+                    File("$logFile-0.log.mbtree").delete()
+                } catch (_: Throwable) {
+                }
+            }
             val pass1 = buildAdvancedCommand(inputPath, outputPath, opts, true, 1, logFile)
             runWithProbe(pass1, false, onProgress) { ok1, msg1 ->
                 if (!ok1) {
+                    cleanPassLogs()
                     onDone(false, msg1)
                     return@runWithProbe
                 }
                 val pass2 = buildAdvancedCommand(inputPath, outputPath, opts, true, 2, logFile)
                 runWithProbe(pass2, false, onProgress) { ok2, msg2 ->
-                    // Clean the pass log files.
-                    try {
-                        File("$logFile-0.log").delete()
-                        File("$logFile-0.log.mbtree").delete()
-                    } catch (_: Throwable) {
-                    }
+                    cleanPassLogs()
                     onDone(ok2, msg2)
                 }
             }

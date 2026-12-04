@@ -15,6 +15,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
+import java.util.zip.CRC32
 
 /**
  * Image compression — Android Bitmap, on-device.
@@ -57,8 +58,14 @@ object ImageCompressor {
             val largest = maxOf(options.outWidth, options.outHeight)
             while (largest / sample > maxDimension) sample *= 2
             val decodeOptions = BitmapFactory.Options().apply { inSampleSize = sample }
-            val bitmap = BitmapFactory.decodeFile(input.absolutePath, decodeOptions)
+            var bitmap = BitmapFactory.decodeFile(input.absolutePath, decodeOptions)
                 ?: return false
+            // v0.1.260 (audit H6): the preview shows the photo upright
+            // (EXIF applied) but this saved the raw pixels, so a
+            // portrait phone photo came out sideways. Rotate the
+            // sampled bitmap by the EXIF orientation first — the
+            // downsampling above is kept, only the orientation changes.
+            bitmap = applyExifRotation(bitmap, input.absolutePath) ?: return false
             // TIFF/BMP have no Bitmap.CompressFormat — pure-Kotlin
             // writers below. AVIF goes through FFmpegKit (libaom-av1).
             when (format) {
@@ -149,14 +156,14 @@ object ImageCompressor {
             }
             when (format) {
                 Format.TIFF -> {
-                    val bitmap = BitmapFactory.decodeFile(src.absolutePath)
+                    val bitmap = FileUtils.decodeBitmapWithExif(src.absolutePath)
                         ?: return false
                     val ok = writeTiff(bitmap, output)
                     bitmap.recycle()
                     ok
                 }
                 Format.BMP -> {
-                    val bitmap = BitmapFactory.decodeFile(src.absolutePath)
+                    val bitmap = FileUtils.decodeBitmapWithExif(src.absolutePath)
                         ?: return false
                     val ok = writeBmp(bitmap, output)
                     bitmap.recycle()
@@ -165,7 +172,7 @@ object ImageCompressor {
                 Format.AVIF -> convertToAvif(src, output, quality)
                 Format.GIF -> convertToGif(src, output)
                 else -> {
-                    val bitmap = BitmapFactory.decodeFile(src.absolutePath)
+                    val bitmap = FileUtils.decodeBitmapWithExif(src.absolutePath)
                         ?: return false
                     val compressFormat = when (format) {
                         Format.JPEG -> Bitmap.CompressFormat.JPEG
@@ -637,15 +644,47 @@ object ImageCompressor {
         }
     }
 
+    /** Rotate [bitmap] by the EXIF orientation of [path] (0/90/180/270).
+     * Returns the same bitmap when no rotation is needed; recycles the
+     * input when a new rotated bitmap is created. Returns null only if
+     * the rotation itself fails. */
+    private fun applyExifRotation(bitmap: Bitmap, path: String): Bitmap? {
+        val degrees = FileUtils.exifRotationDegrees(path)
+        if (degrees == 0f) return bitmap
+        return try {
+            val matrix = Matrix()
+            matrix.postRotate(degrees)
+            val rotated = Bitmap.createBitmap(
+                bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true
+            )
+            bitmap.recycle()
+            rotated
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     /**
-     * Resize to exact dimensions (width x height), keeping the
-     * aspect ratio of the target by scaling to fit. Returns true
-     * on success. Output is JPEG 90%.
+     * Resize to fit inside [targetW] x [targetH], keeping the aspect
+     * ratio. Returns true on success. Output is JPEG 90%.
      */
     fun resizeTo(input: File, output: File, targetW: Int, targetH: Int): Boolean {
         return try {
-            val bitmap = BitmapFactory.decodeFile(input.absolutePath) ?: return false
-            val scaled = Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+            // v0.1.260 (audit H6+H7): EXIF-aware decode so a portrait
+            // photo saves upright, and scale to FIT inside the target
+            // box (was an exact stretch to W×H — a landscape photo
+            // resized to a portrait preset came out squashed).
+            val bitmap = FileUtils.decodeBitmapWithExif(input.absolutePath) ?: return false
+            // v0.1.260 (audit L-I5): never upscale — a target bigger
+            // than the photo (e.g. the 3072x6828 preset on a small
+            // image) keeps the original size instead of blowing the
+            // photo up. The scale is capped at 1.0.
+            val scale = minOf(
+                targetW.toFloat() / bitmap.width, targetH.toFloat() / bitmap.height, 1f
+            )
+            val newW = (bitmap.width * scale).toInt().coerceAtLeast(1)
+            val newH = (bitmap.height * scale).toInt().coerceAtLeast(1)
+            val scaled = Bitmap.createScaledBitmap(bitmap, newW, newH, true)
             FileOutputStream(output).use { out ->
                 scaled.compress(Bitmap.CompressFormat.JPEG, 90, out)
             }
@@ -665,7 +704,9 @@ object ImageCompressor {
      */
     fun fitToAspect(input: File, output: File, aspectW: Int, aspectH: Int): Boolean {
         return try {
-            val bitmap = BitmapFactory.decodeFile(input.absolutePath) ?: return false
+            // v0.1.260 (audit H6): EXIF-aware decode so the saved
+            // photo is upright, like the preview.
+            val bitmap = FileUtils.decodeBitmapWithExif(input.absolutePath) ?: return false
             val targetRatio = aspectW.toFloat() / aspectH
             val ratio = bitmap.width.toFloat() / bitmap.height
             val (cropW, cropH) = if (ratio > targetRatio) {
@@ -1175,7 +1216,11 @@ object ImageCompressor {
         return best?.let { listOf(it) } ?: emptyList()
     }
 
-    /** Smallest this photo can be (JPEG quality 10, full resolution). */
+    /** Smallest this photo can be (JPEG quality 10, downscaled to
+     *  2048px like Target — v0.1.260, audit L-I7: the old comment
+     *  said "full resolution", but the code passes maxDimension
+     *  2048 and the inner comment says the same. The code is right;
+     *  the comment was stale, so the comment is fixed, not the code. */
     fun minPossibleSize(input: File): Long {
         return try {
             val out = File(input.parent, "hakunaa_min_${System.currentTimeMillis()}.jpg")
@@ -1349,8 +1394,10 @@ object ImageCompressor {
     /** Outer area of a DP Crop: what fills the corners outside
      *  the circle (Circle) or the bands around the fitted photo
      *  (Square). BLUR is the default — the photo's own blurred
-     *  colours. TRANSPARENT only applies to Circle (Square is
-     *  always a full JPG canvas). */
+     *  colours. TRANSPARENT leaves the area transparent and saves
+     *  as PNG (v0.1.260, audit M-I4 — Square used to fill white
+     *  and save JPEG). (The rect-based Square save, dpSquareRect,
+     *  is a direct crop with no outer area at all.) */
     enum class DpBackground { BLUR, COLOR, TRANSPARENT }
 
     /** Cheap, good-looking blur: downscale to ~32px on the short
@@ -1413,11 +1460,13 @@ object ImageCompressor {
     /**
      * DP Crop — Circle: centre-square the photo, mask it to a
      * circle, composite it on a square canvas with the chosen
-     * outer area (Blur / Color / Transparent).
+     * outer area (Blur / Color / Transparent). [maxDim] caps the
+     * decode for previews (v0.1.260, audit M-I6 — previews are
+     * small, so the render need not be full-res); 0 = full-res.
      */
-    fun dpCircle(input: File, output: File, background: DpBackground, color: Int): Boolean {
+    fun dpCircle(input: File, output: File, background: DpBackground, color: Int, maxDim: Int = 0): Boolean {
         return try {
-            val bitmap = FileUtils.decodeBitmapWithExif(input.absolutePath) ?: return false
+            val bitmap = FileUtils.decodeBitmapWithExif(input.absolutePath, maxDim) ?: return false
             val size = minOf(bitmap.width, bitmap.height)
             val x = (bitmap.width - size) / 2
             val y = (bitmap.height - size) / 2
@@ -1466,11 +1515,15 @@ object ImageCompressor {
      * DP Crop — Square: the WHOLE photo is fitted (contained,
      *  nothing cropped) inside a square canvas, with the chosen
      *  outer area filling the bands (Blur = the photo's own blurred
-     *  colours, Color = a solid colour). Always JPG 92.
+     *  colours, Color = a solid colour, Transparent = left
+     *  transparent and saved as PNG — v0.1.260, audit M-I4: it
+     *  used to fill white and save JPEG). JPG 92 otherwise.
+     *  [maxDim] caps the decode for previews (v0.1.260, audit
+     *  M-I6); 0 = full-res.
      */
-    fun dpSquare(input: File, output: File, background: DpBackground, color: Int): Boolean {
+    fun dpSquare(input: File, output: File, background: DpBackground, color: Int, maxDim: Int = 0): Boolean {
         return try {
-            val bitmap = FileUtils.decodeBitmapWithExif(input.absolutePath) ?: return false
+            val bitmap = FileUtils.decodeBitmapWithExif(input.absolutePath, maxDim) ?: return false
             val size = maxOf(bitmap.width, bitmap.height)
             val result = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(result)
@@ -1481,7 +1534,9 @@ object ImageCompressor {
                     bg.recycle()
                 }
                 DpBackground.COLOR -> canvas.drawColor(color)
-                DpBackground.TRANSPARENT -> canvas.drawColor(0xFFFFFFFF.toInt())
+                // v0.1.260 (audit M-I4): leave transparent — the
+                // old white fill + JPEG made "Transparent" a lie.
+                DpBackground.TRANSPARENT -> { /* leave transparent */ }
             }
             // Fit the whole photo inside, centred.
             val fitScale = minOf(
@@ -1492,8 +1547,16 @@ object ImageCompressor {
             val fitH = (bitmap.height * fitScale).toInt().coerceAtLeast(1)
             val fitted = Bitmap.createScaledBitmap(bitmap, fitW, fitH, true)
             canvas.drawBitmap(fitted, (size - fitW) / 2f, (size - fitH) / 2f, null)
-            FileOutputStream(output).use { out ->
-                result.compress(Bitmap.CompressFormat.JPEG, 92, out)
+            // v0.1.260 (audit M-I4): PNG when transparent (JPEG
+            // cannot hold transparency — it would turn black).
+            if (background == DpBackground.TRANSPARENT) {
+                FileOutputStream(output).use { out ->
+                    result.compress(Bitmap.CompressFormat.PNG, 100, out)
+                }
+            } else {
+                FileOutputStream(output).use { out ->
+                    result.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                }
             }
             bitmap.recycle()
             fitted.recycle()
@@ -1542,7 +1605,9 @@ object ImageCompressor {
      * with the user's adjust transform ([userScale] relative to fit,
      * 1x–4x; [userDx]/[userDy] as fractions of the output square,
      * 0 = centred) on a square canvas with the chosen outer area.
-     * Circle masks the photo to a circle (PNG when transparent);
+     * Circle masks the photo to a circle; Transparent saves as PNG
+     * for either shape (v0.1.260, audit M-I4 — Square + Transparent
+     * used to save JPEG, turning the transparent bands black).
      * Square keeps the whole fitted-adjusted photo. Always full
      * resolution — the adjust view works on a preview, this renders
      * the real file.
@@ -1589,7 +1654,7 @@ object ImageCompressor {
             matrix.setScale(scale, scale)
             matrix.postTranslate(left, top)
             canvas.drawBitmap(bitmap, matrix, Paint(Paint.ANTI_ALIAS_FLAG))
-            val ok = if (circle && background == DpBackground.TRANSPARENT) {
+            val ok = if (background == DpBackground.TRANSPARENT) {
                 FileOutputStream(output).use { out ->
                     result.compress(Bitmap.CompressFormat.PNG, 100, out)
                 }
@@ -1624,7 +1689,12 @@ object ImageCompressor {
      * the RIFF container (and clears the VP8X EXIF flag). Anything
      * else falls back to a re-encode that is only kept when it is
      * not bigger than the original.
-     */
+     *
+     * v0.1.260 (audit H11): the orientation tag alone is KEPT, as a
+     * minimal EXIF segment holding only that tag — a portrait photo
+     * is stored as landscape pixels + "rotate 90°", so dropping the
+     * tag made it display sideways. GPS / camera / date are still
+     * all removed; the output stays smaller than the original. */
     fun stripMetadata(input: File, output: File): Boolean {
         return try {
             val bytes = input.readBytes()
@@ -1689,6 +1759,122 @@ object ImageCompressor {
             b[8] == 'W'.code.toByte() && b[9] == 'E'.code.toByte() &&
             b[10] == 'B'.code.toByte() && b[11] == 'P'.code.toByte()
 
+    // ---- EXIF orientation helpers (v0.1.260, audit H11) ----
+    // "Remove Metadata" used to drop the whole EXIF segment, which
+    // also deleted the orientation tag — a portrait photo (stored as
+    // landscape pixels + "rotate 90°") then displayed sideways.
+    // Now the orientation tag alone is kept, rebuilt as a minimal
+    // EXIF segment (26 bytes of TIFF, no GPS / camera / date). The
+    // photo still displays upright, no private data remains, and the
+    // output stays smaller than the original (lossless, no re-encode).
+
+    private fun readU16(bytes: ByteArray, pos: Int, le: Boolean): Int {
+        val b0 = bytes[pos].toInt() and 0xFF
+        val b1 = bytes[pos + 1].toInt() and 0xFF
+        return if (le) b0 or (b1 shl 8) else (b0 shl 8) or b1
+    }
+
+    private fun readU32(bytes: ByteArray, pos: Int, le: Boolean): Long {
+        val b0 = bytes[pos].toLong() and 0xFF
+        val b1 = bytes[pos + 1].toLong() and 0xFF
+        val b2 = bytes[pos + 2].toLong() and 0xFF
+        val b3 = bytes[pos + 3].toLong() and 0xFF
+        return if (le) b0 or (b1 shl 8) or (b2 shl 16) or (b3 shl 24)
+        else (b0 shl 24) or (b1 shl 16) or (b2 shl 8) or b3
+    }
+
+    /** Orientation (1–8) from a TIFF header at [start] ([len] bytes),
+     *  or null when absent / malformed. Skips an "Exif\0\0" prefix
+     *  when present (some WebP EXIF chunks carry one). */
+    private fun tiffOrientationAt(bytes: ByteArray, start: Int, len: Int): Int? {
+        return try {
+            if (start < 0 || len < 0 || start + len > bytes.size) return null
+            var s = start
+            var l = len
+            if (l >= 6 && bytes[s] == 'E'.code.toByte() && bytes[s + 1] == 'x'.code.toByte() &&
+                bytes[s + 2] == 'i'.code.toByte() && bytes[s + 3] == 'f'.code.toByte() &&
+                bytes[s + 4] == 0.toByte() && bytes[s + 5] == 0.toByte()
+            ) {
+                s += 6
+                l -= 6
+            }
+            if (l < 8) return null
+            val le = when {
+                bytes[s] == 0x49.toByte() && bytes[s + 1] == 0x49.toByte() -> true
+                bytes[s] == 0x4D.toByte() && bytes[s + 1] == 0x4D.toByte() -> false
+                else -> return null
+            }
+            if (readU16(bytes, s + 2, le) != 42) return null
+            val ifd0 = readU32(bytes, s + 4, le).toInt()
+            if (ifd0 < 0 || ifd0 + 2 > l) return null
+            val count = readU16(bytes, s + ifd0, le)
+            for (i in 0 until count) {
+                val e = s + ifd0 + 2 + i * 12
+                if (e + 12 > s + l) return null
+                if (readU16(bytes, e, le) == 0x0112) {
+                    if (readU16(bytes, e + 2, le) == 3 && readU32(bytes, e + 4, le) == 1L) {
+                        return readU16(bytes, e + 8, le)
+                    }
+                    return null
+                }
+            }
+            null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** Minimal TIFF (26 bytes, little-endian) holding ONLY the
+     *  orientation tag — everything else (GPS, camera, date) is gone. */
+    private fun minimalTiffOrientation(orientation: Int): ByteArray {
+        val out = ByteArrayOutputStream(26)
+        out.write('I'.code); out.write('I'.code)
+        out.write(42); out.write(0)
+        out.write(8); out.write(0); out.write(0); out.write(0)
+        out.write(1); out.write(0)
+        out.write(0x12); out.write(0x01)
+        out.write(3); out.write(0)
+        out.write(1); out.write(0); out.write(0); out.write(0)
+        out.write(orientation and 0xFF); out.write((orientation shr 8) and 0xFF)
+        out.write(0); out.write(0)
+        out.write(0); out.write(0); out.write(0); out.write(0)
+        return out.toByteArray()
+    }
+
+    /** Minimal JPEG APP1 segment ("Exif\0\0" + minimal TIFF). */
+    private fun minimalExifJpegSegment(orientation: Int): ByteArray {
+        val payload = ByteArrayOutputStream()
+        payload.write("Exif\u0000\u0000".toByteArray(Charsets.US_ASCII))
+        payload.write(minimalTiffOrientation(orientation))
+        val data = payload.toByteArray()
+        val out = ByteArrayOutputStream()
+        out.write(0xFF); out.write(0xE1)
+        val len = data.size + 2
+        out.write((len shr 8) and 0xFF); out.write(len and 0xFF)
+        out.write(data)
+        return out.toByteArray()
+    }
+
+    /** Minimal PNG eXIf chunk (length + type + minimal TIFF + CRC). */
+    private fun minimalExifPngChunk(orientation: Int): ByteArray {
+        val data = minimalTiffOrientation(orientation)
+        val type = "eXIf".toByteArray(Charsets.US_ASCII)
+        val crc = CRC32()
+        crc.update(type)
+        crc.update(data)
+        val crcValue = crc.value
+        val out = ByteArrayOutputStream()
+        out.write((data.size shr 24) and 0xFF); out.write((data.size shr 16) and 0xFF)
+        out.write((data.size shr 8) and 0xFF); out.write(data.size and 0xFF)
+        out.write(type)
+        out.write(data)
+        out.write(((crcValue shr 24) and 0xFF).toInt())
+        out.write(((crcValue shr 16) and 0xFF).toInt())
+        out.write(((crcValue shr 8) and 0xFF).toInt())
+        out.write((crcValue and 0xFF).toInt())
+        return out.toByteArray()
+    }
+
     /** JPEG: copy every segment verbatim except APP1 (EXIF + XMP).
      *  Returns null when the file is malformed (caller falls back).
      *  The scan data after SOS is copied as-is, never parsed. */
@@ -1696,6 +1882,7 @@ object ImageCompressor {
         val out = ByteArrayOutputStream(bytes.size)
         out.write(bytes, 0, 2) // SOI
         var pos = 2
+        var wroteOrientation = false
         while (pos + 1 < bytes.size) {
             if (bytes[pos] != 0xFF.toByte()) return null
             val marker = bytes[pos + 1].toInt() and 0xFF
@@ -1724,7 +1911,18 @@ object ImageCompressor {
                 bytes[pos + 7] == 'f'.code.toByte()
             val isXmp = marker == 0xE1 && len >= 33 &&
                 startsWithAscii(bytes, pos + 4, "http://ns.adobe.com/xap/1.0/")
-            if (!isExif && !isXmp) {
+            if (isExif) {
+                // v0.1.260 (audit H11): keep ONLY the orientation tag
+                // (minimal segment) so a rotated photo still displays
+                // upright — drop the segment entirely only when the
+                // photo is already upright (orientation 1 / absent).
+                // TIFF starts after marker + length + "Exif\0\0".
+                val orientation = tiffOrientationAt(bytes, pos + 10, len - 8)
+                if (orientation != null && orientation != 1 && !wroteOrientation) {
+                    out.write(minimalExifJpegSegment(orientation))
+                    wroteOrientation = true
+                }
+            } else if (!isXmp) {
                 out.write(bytes, pos, 2 + len)
             }
             pos += 2 + len
@@ -1746,6 +1944,7 @@ object ImageCompressor {
         val out = ByteArrayOutputStream(bytes.size)
         out.write(bytes, 0, 8) // PNG signature
         var pos = 8
+        var wroteOrientation = false
         while (pos + 8 <= bytes.size) {
             val len = ((bytes[pos].toInt() and 0xFF) shl 24) or
                 ((bytes[pos + 1].toInt() and 0xFF) shl 16) or
@@ -1754,7 +1953,17 @@ object ImageCompressor {
             val type = String(bytes, pos + 4, 4, Charsets.US_ASCII)
             val total = 8 + len + 4
             if (len < 0 || pos + total > bytes.size) return null
-            if (type !in setOf("eXIf", "tEXt", "iTXt", "zTXt")) {
+            if (type == "eXIf") {
+                // v0.1.260 (audit H11): keep ONLY the orientation tag
+                // (minimal chunk) so a rotated photo still displays
+                // upright — drop the chunk entirely only when the
+                // photo is already upright (orientation 1 / absent).
+                val orientation = tiffOrientationAt(bytes, pos + 8, len)
+                if (orientation != null && orientation != 1 && !wroteOrientation) {
+                    out.write(minimalExifPngChunk(orientation))
+                    wroteOrientation = true
+                }
+            } else if (type !in setOf("tEXt", "iTXt", "zTXt")) {
                 out.write(bytes, pos, total)
             }
             pos += total
@@ -1763,15 +1972,11 @@ object ImageCompressor {
         return null
     }
 
-    /** WebP: copy every RIFF chunk verbatim except EXIF, and clear
-     *  the VP8X EXIF-present flag so the file stays consistent.
-     *  Returns the input unchanged (same size) when no EXIF chunk
-     *  exists. Returns null when malformed. */
-    private fun stripWebPMetadata(bytes: ByteArray): ByteArray? {
-        val out = ByteArrayOutputStream(bytes.size)
-        out.write(bytes, 0, 12) // RIFF header
+    /** Orientation (1–8) from the WebP EXIF chunk, or null. Used as a
+     *  pre-scan: the VP8X chunk comes before EXIF, so the flag decision
+     *  needs the answer before the main loop reaches EXIF. */
+    private fun webpExifOrientation(bytes: ByteArray): Int? {
         var pos = 12
-        var removedExif = false
         while (pos + 8 <= bytes.size) {
             val type = String(bytes, pos, 4, Charsets.US_ASCII)
             val size = (bytes[pos + 4].toInt() and 0xFF) or
@@ -1781,18 +1986,67 @@ object ImageCompressor {
             val total = 8 + size + (size % 2)
             if (size < 0 || pos + total > bytes.size) return null
             if (type == "EXIF") {
-                removedExif = true
+                return tiffOrientationAt(bytes, pos + 8, size)
+            }
+            pos += total
+        }
+        return null
+    }
+
+    /** WebP: copy every RIFF chunk verbatim except EXIF, and clear
+     *  the VP8X EXIF-present flag so the file stays consistent.
+     *  Returns the input unchanged (same size) when no EXIF chunk
+     *  exists. Returns null when malformed. */
+    private fun stripWebPMetadata(bytes: ByteArray): ByteArray? {
+        // v0.1.260 (audit H11): keep ONLY the orientation tag when the
+        // photo is rotated — the VP8X flag then stays set, since an
+        // EXIF chunk still exists (just minimal).
+        val keepOrientation = webpExifOrientation(bytes)?.takeIf { it != 1 }
+        val out = ByteArrayOutputStream(bytes.size)
+        out.write(bytes, 0, 12) // RIFF header
+        var pos = 12
+        var removedExif = false
+        var wroteOrientation = false
+        while (pos + 8 <= bytes.size) {
+            val type = String(bytes, pos, 4, Charsets.US_ASCII)
+            val size = (bytes[pos + 4].toInt() and 0xFF) or
+                ((bytes[pos + 5].toInt() and 0xFF) shl 8) or
+                ((bytes[pos + 6].toInt() and 0xFF) shl 16) or
+                ((bytes[pos + 7].toInt() and 0xFF) shl 24)
+            val total = 8 + size + (size % 2)
+            if (size < 0 || pos + total > bytes.size) return null
+            if (type == "EXIF") {
+                if (keepOrientation != null && !wroteOrientation) {
+                    // Minimal EXIF chunk (26-byte TIFF, even — no pad).
+                    val data = minimalTiffOrientation(keepOrientation)
+                    out.write("EXIF".toByteArray(Charsets.US_ASCII))
+                    out.write(data.size and 0xFF)
+                    out.write((data.size shr 8) and 0xFF)
+                    out.write((data.size shr 16) and 0xFF)
+                    out.write((data.size shr 24) and 0xFF)
+                    out.write(data)
+                    wroteOrientation = true
+                } else if (!wroteOrientation) {
+                    removedExif = true
+                }
+                // (a duplicate EXIF chunk after one was kept is dropped)
             } else if (type == "VP8X" && size >= 10) {
                 out.write(bytes, pos, 8)
-                // Clear the EXIF-present flag (bit 3 of byte 0).
-                out.write((bytes[pos + 8].toInt() and 0xFF) and 0xF7)
+                // Clear the EXIF-present flag (bit 3 of byte 0) only
+                // when the EXIF chunk is really gone.
+                val flags = if (keepOrientation != null) {
+                    bytes[pos + 8].toInt() and 0xFF
+                } else {
+                    (bytes[pos + 8].toInt() and 0xFF) and 0xF7
+                }
+                out.write(flags)
                 out.write(bytes, pos + 9, total - 9)
             } else {
                 out.write(bytes, pos, total)
             }
             pos += total
         }
-        if (!removedExif) return bytes.copyOf()
+        if (!removedExif && !wroteOrientation) return bytes.copyOf()
         val result = out.toByteArray()
         // Fix the RIFF size field (file size - 8, little-endian).
         val riffSize = result.size - 8

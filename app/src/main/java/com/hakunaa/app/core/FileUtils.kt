@@ -59,9 +59,9 @@ object FileUtils {
      *  full portrait image the user saw in the preview. This
      *  rotates the bitmap to its true upright orientation.
      *  Returns null when the file cannot be decoded. */
-    fun decodeBitmapWithExif(path: String): android.graphics.Bitmap? {
-        val bmp = android.graphics.BitmapFactory.decodeFile(path) ?: return null
-        val degrees = try {
+    /** EXIF orientation of [path] as a rotation in degrees (0/90/180/270). */
+    fun exifRotationDegrees(path: String): Float {
+        return try {
             val exif = androidx.exifinterface.media.ExifInterface(path)
             when (exif.getAttributeInt(
                 androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION,
@@ -75,6 +75,81 @@ object FileUtils {
         } catch (_: Exception) {
             0f
         }
+    }
+
+    /** Full EXIF orientation value (1–8) of a file, or 1 (normal)
+     *  when absent / unreadable. Unlike [exifRotationDegrees] this
+     *  also reports the mirror orientations (2, 4, 5, 7). */
+    fun exifOrientation(path: String): Int {
+        return try {
+            val exif = androidx.exifinterface.media.ExifInterface(path)
+            val v = exif.getAttributeInt(
+                androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION,
+                androidx.exifinterface.media.ExifInterface.ORIENTATION_NORMAL
+            )
+            if (v in 1..8) v else 1
+        } catch (_: Exception) {
+            1
+        }
+    }
+
+    /** Map a rect from a file's STORED (raw) pixel coordinates to the
+     *  EXIF-corrected (displayed) coordinates, for the given EXIF
+     *  orientation (1–8). The transform is a multiple of 90° plus an
+     *  optional mirror, so the rect stays axis-aligned — the bounding
+     *  box of the four mapped corners is exact. Returns the rect
+     *  unchanged for orientation 1 (normal) or invalid sizes. */
+    fun mapRectForExif(
+        rect: android.graphics.Rect, orientation: Int, rawW: Int, rawH: Int
+    ): android.graphics.Rect {
+        if (orientation == 1 || rawW <= 0 || rawH <= 0) return rect
+        return try {
+            fun map(x: Int, y: Int): Pair<Int, Int> = when (orientation) {
+                2 -> Pair(rawW - x, y)
+                3 -> Pair(rawW - x, rawH - y)
+                4 -> Pair(x, rawH - y)
+                5 -> Pair(y, x)
+                6 -> Pair(rawH - y, x)
+                7 -> Pair(rawH - y, rawW - x)
+                8 -> Pair(y, rawW - x)
+                else -> Pair(x, y)
+            }
+            val corners = listOf(
+                map(rect.left, rect.top),
+                map(rect.right, rect.top),
+                map(rect.left, rect.bottom),
+                map(rect.right, rect.bottom)
+            )
+            val xs = corners.map { it.first }
+            val ys = corners.map { it.second }
+            android.graphics.Rect(xs.min(), ys.min(), xs.max(), ys.max())
+        } catch (_: Exception) {
+            rect
+        }
+    }
+
+    /** Decode a bitmap with EXIF rotation applied. When [maxDim] > 0,
+     *  downsample so the longest side is at most [maxDim] px — use a
+     *  cap for DISPLAY (previews/thumbnails): a 50 MP photo decoded
+     *  at full res is ~200 MB and crashes the app (OOM, audit H10).
+     *  The screen can't show more pixels than it has, so a capped
+     *  decode looks identical on screen and is much smoother (less
+     *  memory, faster to draw). For OUTPUT (saving), pass 0 (the
+     *  default) to keep full resolution. */
+    fun decodeBitmapWithExif(path: String, maxDim: Int = 0): android.graphics.Bitmap? {
+        val bmp = if (maxDim > 0) {
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            val longest = maxOf(bounds.outWidth, bounds.outHeight)
+            while (longest / sample > maxDim) sample *= 2
+            val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+            android.graphics.BitmapFactory.decodeFile(path, opts) ?: return null
+        } else {
+            android.graphics.BitmapFactory.decodeFile(path) ?: return null
+        }
+        val degrees = exifRotationDegrees(path)
         if (degrees == 0f) return bmp
         val matrix = android.graphics.Matrix()
         matrix.postRotate(degrees)

@@ -143,7 +143,12 @@ class ImageToolActivity : AppCompatActivity() {
                     findViewById<TextView>(R.id.tvImageName).text = FileUtils.fileName(contentResolver, uri)
                     findViewById<TextView>(R.id.tvImageInfo).text =
                         "${FileUtils.formatSize(inputSize)} • ${ImageCompressor.formatOf(file).name}\n${inputW} × ${inputH} px"
-                    val bitmap = BitmapFactory.decodeFile(file.absolutePath)
+                    // v0.1.260 (audit H10): thumbnail — decode capped
+                    // at 1024px, not full-res (a 50 MP photo decoded
+                    // at full res is ~200 MB and crashes the app).
+                    // EXIF-aware too, so a portrait photo shows
+                    // upright in the thumbnail.
+                    val bitmap = FileUtils.decodeBitmapWithExif(file.absolutePath, 1024)
                     findViewById<ImageView>(R.id.ivThumb).setImageBitmap(bitmap)
                     renderStep()
                     if (mode == MODE_SMART) runSmartCompress()
@@ -884,60 +889,6 @@ class ImageToolActivity : AppCompatActivity() {
         )
     }
 
-    /** Small preview bitmaps for the Fit-to-social cards: the actual
-     *  photo centre-cropped to each aspect, downscaled (~96dp).
-     *  Computed synchronously from a small decode — fast. */
-    private var aspectPreviews: Map<String, android.graphics.Bitmap> = emptyMap()
-
-    private fun buildAspectPreviews(options: List<Triple<String, String, String>>) {
-        val input = inputFile ?: return
-        val map = mutableMapOf<String, android.graphics.Bitmap>()
-        try {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(input.absolutePath, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return
-            var sample = 1
-            val longest = maxOf(bounds.outWidth, bounds.outHeight)
-            while (longest / sample > 400) sample *= 2
-            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-            val bmp = BitmapFactory.decodeFile(input.absolutePath, opts) ?: return
-            val density = resources.displayMetrics.density
-            for ((tag, _, _) in options) {
-                val parts = tag.split(":")
-                val w = parts.getOrNull(0)?.toFloatOrNull() ?: continue
-                val h = parts.getOrNull(1)?.toFloatOrNull() ?: continue
-                if (w <= 0 || h <= 0) continue
-                val aspect = w / h
-                val bw = bmp.width
-                val bh = bmp.height
-                val cropW: Int
-                val cropH: Int
-                if (bw / aspect <= bh) {
-                    cropW = bw
-                    cropH = (bw / aspect).toInt()
-                } else {
-                    cropH = bh
-                    cropW = (bh * aspect).toInt()
-                }
-                val x = (bw - cropW) / 2
-                val y = (bh - cropH) / 2
-                val cropped = android.graphics.Bitmap.createBitmap(
-                    bmp, x, y,
-                    cropW.coerceAtLeast(1), cropH.coerceAtLeast(1)
-                )
-                val targetW = (96 * density).toInt()
-                val targetH = (targetW / aspect).toInt().coerceAtLeast(1)
-                map[tag] = android.graphics.Bitmap.createScaledBitmap(cropped, targetW, targetH, true)
-                cropped.recycle()
-            }
-            bmp.recycle()
-        } catch (_: Throwable) {
-            // Previews are a bonus — the cards still work with
-            // empty outline frames.
-        }
-        aspectPreviews = map
-    }
-
     /** A solid brand-colour circle, used behind a platform logo. */
     private fun brandCircleBackground(color: Int): android.graphics.drawable.Drawable =
         GradientDrawable().apply {
@@ -1044,6 +995,13 @@ class ImageToolActivity : AppCompatActivity() {
     private var dpSquareIv: ImageView? = null
     private var dpCircleCaption: TextView? = null
     private var dpSquareCaption: TextView? = null
+    // v0.1.260 (audit M-I6): the last rendered DP preview files +
+    // bitmaps, tracked so a re-render deletes the old files and
+    // recycles the old bitmaps instead of leaking one pair per tap.
+    private var dpPreviewCircleFile: File? = null
+    private var dpPreviewSquareFile: File? = null
+    private var dpCirclePreviewBmp: android.graphics.Bitmap? = null
+    private var dpSquarePreviewBmp: android.graphics.Bitmap? = null
     private var dpColorRow: LinearLayout? = null
     private val dpBgChips = mutableListOf<TextView>()
 
@@ -1177,6 +1135,15 @@ class ImageToolActivity : AppCompatActivity() {
         val chipsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
+            // v0.1.260 (audit M-I4): the three chips are ~376dp wide
+            // on a 360dp screen, so Transparent was clipped. The row
+            // now lives in a horizontal scroll view (fillViewport, so
+            // the chips stay centred when they fit) instead of
+            // overflowing off-screen.
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         }
         dpBgChips.clear()
         val chipDefs = listOf(
@@ -1272,7 +1239,13 @@ class ImageToolActivity : AppCompatActivity() {
         container.addView(heading)
         container.addView(previewRow)
         container.addView(outerLabel)
-        container.addView(chipsRow)
+        // v0.1.260 (audit M-I4): chips in a horizontal scroll view
+        // so Transparent is never clipped on a 360dp screen.
+        container.addView(android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            isFillViewport = true
+            addView(chipsRow)
+        })
         container.addView(colorRow)
         container.addView(hint)
         container.addView(tip)
@@ -1339,27 +1312,79 @@ class ImageToolActivity : AppCompatActivity() {
         dpSquareCaption?.text = when (dpBackground) {
             ImageCompressor.DpBackground.BLUR -> "JPG • blurred outside"
             ImageCompressor.DpBackground.COLOR -> "JPG • coloured outside"
-            ImageCompressor.DpBackground.TRANSPARENT -> "JPG • blurred outside"
+            // v0.1.260 (audit M-I4): was "JPG • blurred outside" —
+            // Square + Transparent is a PNG with transparent bands
+            // (white fill + JPG was the old dpSquare behaviour).
+            ImageCompressor.DpBackground.TRANSPARENT -> "PNG • transparent outside"
         }
         Thread {
             try {
+                // v0.1.260 (audit M-I6): the previous preview pair
+                // is deleted once this render has its own files —
+                // the old code wrote a new timestamped pair on every
+                // tap and never deleted any of them.
+                val prevCircle = dpPreviewCircleFile
+                val prevSquare = dpPreviewSquareFile
                 val ts = System.currentTimeMillis()
                 val circleExt =
                     if (dpBackground == ImageCompressor.DpBackground.TRANSPARENT) "png" else "jpg"
                 val circleFile = File(cacheDir, "hakunaa_dp_circle_$ts.$circleExt")
-                val squareFile = File(cacheDir, "hakunaa_dp_square_$ts.jpg")
-                val circleOk = ImageCompressor.dpCircle(input, circleFile, dpBackground, dpBgColor)
-                val squareOk = ImageCompressor.dpSquare(input, squareFile, dpBackground, dpBgColor)
-                val circleBmp = if (circleOk) BitmapFactory.decodeFile(circleFile.absolutePath) else null
-                val squareBmp = if (squareOk) BitmapFactory.decodeFile(squareFile.absolutePath) else null
+                // v0.1.260 (audit M-I4): Square + Transparent is a
+                // PNG too (dpSquare saves PNG when transparent),
+                // so the extension follows the choice like Circle's.
+                val squareExt = circleExt
+                val squareFile = File(cacheDir, "hakunaa_dp_square_$ts.$squareExt")
+                dpPreviewCircleFile = circleFile
+                dpPreviewSquareFile = squareFile
+                // v0.1.260 (audit M-I6): previews are small (shown
+                // at ~1024px max), so the renders are capped at
+                // 1024px instead of two full-res renders per tap.
+                val circleOk = ImageCompressor.dpCircle(input, circleFile, dpBackground, dpBgColor, 1024)
+                val squareOk = ImageCompressor.dpSquare(input, squareFile, dpBackground, dpBgColor, 1024)
+                // v0.1.260 (audit H10): previews only — decode capped
+                // at 1024px, not full-res.
+                val circleBmp = if (circleOk) FileUtils.decodeBitmapWithExif(circleFile.absolutePath, 1024) else null
+                val squareBmp = if (squareOk) FileUtils.decodeBitmapWithExif(squareFile.absolutePath, 1024) else null
+                // The bitmaps are in memory now — the preview files
+                // are no longer needed.
+                try { circleFile.delete() } catch (_: Throwable) { }
+                try { squareFile.delete() } catch (_: Throwable) { }
+                dpPreviewCircleFile = null
+                dpPreviewSquareFile = null
+                try { prevCircle?.delete() } catch (_: Throwable) { }
+                try { prevSquare?.delete() } catch (_: Throwable) { }
                 runOnUiThread {
-                    circleBmp?.let { ivCircle?.setImageBitmap(it) }
-                    squareBmp?.let { ivSquare?.setImageBitmap(it) }
+                    // Recycle the previous preview bitmaps before
+                    // replacing them (v0.1.260, audit M-I6).
+                    circleBmp?.let {
+                        dpCirclePreviewBmp?.let { old -> try { old.recycle() } catch (_: Throwable) { } }
+                        dpCirclePreviewBmp = it
+                        ivCircle?.setImageBitmap(it)
+                    }
+                    squareBmp?.let {
+                        dpSquarePreviewBmp?.let { old -> try { old.recycle() } catch (_: Throwable) { } }
+                        dpSquarePreviewBmp = it
+                        ivSquare?.setImageBitmap(it)
+                    }
                 }
             } catch (_: Throwable) {
                 // Previews are a bonus — the preview cards still work.
             }
         }.start()
+    }
+
+    override fun onDestroy() {
+        // v0.1.260 (audit M-I6): drop any leftover DP preview files
+        // and recycle the preview bitmaps on leave.
+        try { dpPreviewCircleFile?.delete() } catch (_: Throwable) { }
+        try { dpPreviewSquareFile?.delete() } catch (_: Throwable) { }
+        dpPreviewCircleFile = null
+        dpPreviewSquareFile = null
+        dpCirclePreviewBmp?.let { try { it.recycle() } catch (_: Throwable) { } }
+        dpSquarePreviewBmp?.let { try { it.recycle() } catch (_: Throwable) { } }
+        dpCirclePreviewBmp = null
+        dpSquarePreviewBmp = null
+        super.onDestroy()
     }
 
     /** Open the professional DP adjust step (v0.1.124): pinch/drag
@@ -1804,11 +1829,37 @@ class ImageToolActivity : AppCompatActivity() {
                         // the result first, and save ONLY when the
                         // user taps Save in the preview. Dismissing
                         // the preview saves nothing.
+                        // v0.1.260 (audit M-I2): a result BIGGER than
+                        // the original (easy with BMP/TIFF — they are
+                        // uncompressed) is NOT a normal result: no
+                        // preview, no Save offered, and never a
+                        // negative "% smaller". The temp file is
+                        // dropped and the size line says so, in red
+                        // (same pattern as Advanced video, audit H2).
+                        val bigger = after >= inputSize
+                        if (bigger) {
+                            try { out.delete() } catch (_: Throwable) { }
+                            setStatusText("")
+                            setResultText(
+                                "${FileUtils.formatSize(inputSize)} → ${FileUtils.formatSize(after)} " +
+                                    if (after > inputSize) "(bigger than original)" else "(same size — not smaller)"
+                            )
+                            findViewById<TextView>(R.id.tvResult).setTextColor(Color.parseColor("#D32F2F"))
+                        } else {
                         setResultText("${FileUtils.formatSize(inputSize)} → ${FileUtils.formatSize(after)} (${FileUtils.savedPercent(inputSize, after)})")
                         setStatusText("")
                         val savingPct = if (inputSize > 0) ((1.0 - after.toDouble() / inputSize.toDouble()) * 100.0).toInt().coerceIn(0, 100) else 0
+                        // v0.1.260 (audit M-I2): the label follows the
+                        // mode — a Convert result was labelled
+                        // "Resized", as were Fit and Target-size.
+                        val resultLabel = when (mode) {
+                            MODE_CONVERT -> "Converted"
+                            MODE_FIT, MODE_FIT_SOCIAL -> "Fit"
+                            MODE_TARGET_SIZE -> "Target size"
+                            else -> "Resized"
+                        }
                         val result = ImageCompressor.LevelResult(
-                            label = "Resized",
+                            label = resultLabel,
                             format = fmt,
                             quality = 0,
                             file = out,
@@ -1827,6 +1878,7 @@ class ImageToolActivity : AppCompatActivity() {
                             if (saved != null) showSavedDialog(out, saved, fmt)
                             else setStatusText("Done, but couldn't save to Pictures — please try again")
                         }.show()
+                        }
                     } else {
                         setStatusText(
                         if (avifUnavailable)
@@ -1970,7 +2022,10 @@ class ImageToolActivity : AppCompatActivity() {
         }
     }
 
-    /** HD Compress: one tap, no options — SAME photo, SAME size, 100% quality,
+    /** HD Compress: one tap, no options — SAME photo, SAME size,
+     *  high quality (JPEG/WebP 95, or 90 when 95 cannot shrink it —
+     *  the result card shows the real quality used, so no "100%
+     *  quality" claim is made anywhere; v0.1.260, audit L-I2),
      *  just a smaller file. Best of JPEG 95 / WebP 95 at FULL resolution —
      *  no downscale, no blur. After compressing it shows a result
      *  screen (Preview + size info + Save) like the other compress
@@ -2245,14 +2300,18 @@ class ImageToolActivity : AppCompatActivity() {
         container.clipToPadding = false
         val gapPx = (8 * density).toInt()
         val rowHeightPx = (48 * density).toInt()
+        // v0.1.260 (audit L-I1): sorted high to low, and the 85%
+        // row is NOT "Custom quality" — it is a fixed 85% preset
+        // with no way to type a custom % (no custom-% input is
+        // added; that would be a feature). It shows as just "85%".
         val qualities = listOf(
             95 to "Maximum quality",
             90 to "High quality",
+            85 to "",
             80 to "Good quality",
             70 to "Balanced quality",
             60 to "Medium quality",
-            50 to "Enough quality",
-            85 to "Custom quality: 85"
+            50 to "Enough quality"
         )
         for ((index, entry) in qualities.withIndex()) {
             val (quality, label) = entry
@@ -2262,7 +2321,9 @@ class ImageToolActivity : AppCompatActivity() {
                 setCardBackgroundColor(getColor(R.color.hakunaa_surface))
             }
             val tv = TextView(this).apply {
-                text = "$quality% - $label"
+                // v0.1.260 (audit L-I1): a row with no description
+                // shows just "85%" (no trailing " - ").
+                text = if (label.isEmpty()) "$quality%" else "$quality% - $label"
                 textSize = 15f
                 setTypeface(null, android.graphics.Typeface.BOLD)
                 setTextColor(getColor(R.color.hakunaa_text))
@@ -2458,8 +2519,32 @@ class ImageToolActivity : AppCompatActivity() {
             val w = etW.text.toString().toIntOrNull()
             val h = etH.text.toString().toIntOrNull()
             if (w != null && h != null && w > 0 && h > 0) {
-                dialog.dismiss()
-                resizeToCustom(w, h)
+                // v0.1.260 (audit L-I5): an upper bound — 99999×99999
+                // used to fail with a generic "Failed — try again"
+                // (OOM swallowed by resizeTo). 8192px per side is
+                // already far beyond any phone photo's useful size.
+                if (w > 8192 || h > 8192) {
+                    Toast.makeText(
+                        this, "Width and height must be 8192 or less",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    // Warn when the target is bigger than the photo
+                    // in both dimensions: resizeTo never upscales
+                    // (v0.1.260), so it stays at its original size.
+                    // (inputW/H are the stored pixel bounds, which
+                    // may be swapped on EXIF-rotated photos — hence
+                    // the check in both orientations.)
+                    if ((w > inputW && h > inputH) || (w > inputH && h > inputW)) {
+                        Toast.makeText(
+                            this,
+                            "Bigger than the photo — it will stay at its original size",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    dialog.dismiss()
+                    resizeToCustom(w, h)
+                }
             } else {
                 Toast.makeText(
                     this, "Enter a valid width and height",
@@ -2501,6 +2586,20 @@ class ImageToolActivity : AppCompatActivity() {
                     if (ok && outFile.exists()) {
                         val after = outFile.length()
                         val fmt = ImageCompressor.formatOf(outFile)
+                        // v0.1.260 (audit M-I2): a re-encode can come
+                        // back BIGGER than the original — that is not
+                        // a normal result: no preview, no Save
+                        // offered, never a negative "% smaller".
+                        // Same pattern as the single-output path.
+                        if (after >= inputSize) {
+                            try { outFile.delete() } catch (_: Throwable) { }
+                            setResultText(
+                                "${FileUtils.formatSize(inputSize)} → ${FileUtils.formatSize(after)} " +
+                                    if (after > inputSize) "(bigger than original)" else "(same size — not smaller)"
+                            )
+                            findViewById<TextView>(R.id.tvResult).setTextColor(Color.parseColor("#D32F2F"))
+                            setStatusText("")
+                        } else {
                         setResultText("${FileUtils.formatSize(inputSize)} → ${FileUtils.formatSize(after)} (${FileUtils.savedPercent(inputSize, after)})")
                         setStatusText("")
                         val savingPct = if (inputSize > 0) ((1.0 - after.toDouble() / inputSize.toDouble()) * 100.0).toInt().coerceIn(0, 100) else 0
@@ -2520,6 +2619,7 @@ class ImageToolActivity : AppCompatActivity() {
                             // in the preview.
                             saveSingleResult(outFile)
                         }.show()
+                        }
                     } else setStatusText("Failed — try another image")
                 }
             } catch (_: Throwable) {
@@ -3087,7 +3187,9 @@ class ImageToolActivity : AppCompatActivity() {
             clipToOutline = true
         }
         inputFile?.let {
-            BitmapFactory.decodeFile(it.absolutePath)?.let { bmp -> webpThumb.setImageBitmap(bmp) }
+            // v0.1.260 (audit H10): thumbnail — decode capped at
+            // 512px, not full-res.
+            FileUtils.decodeBitmapWithExif(it.absolutePath, 512)?.let { bmp -> webpThumb.setImageBitmap(bmp) }
         }
         imageRow.addView(webpThumb)
         val webpImageText = LinearLayout(this).apply {
@@ -3448,6 +3550,9 @@ class ImageToolActivity : AppCompatActivity() {
     private fun setResultText(text: String) {
         val v = findViewById<TextView>(R.id.tvResult)
         v.text = text
+        // v0.1.260 (audit M-I2): the bigger-than-original branch
+        // colours this line red — every normal result resets it.
+        v.setTextColor(getColor(R.color.hakunaa_text))
         v.visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
     }
 
@@ -3536,7 +3641,7 @@ class ImageToolActivity : AppCompatActivity() {
             // guidance lives on the HD screen, nowhere else.
             if (mode == MODE_COMPRESS && compressMode == 3) {
                 container.addView(TextView(this).apply {
-                    text = "HD — same photo, same size, 100% quality. " +
+                    text = "HD — same photo, same size. " +
                         "Only the file got smaller."
                     textSize = 13f
                     setTextColor(getColor(R.color.hakunaa_text_secondary))
@@ -3676,7 +3781,20 @@ class ImageToolActivity : AppCompatActivity() {
             val orient = exif.getAttributeInt(
                 android.media.ExifInterface.TAG_ORIENTATION, -1
             )
-            rows.add("Orientation" to if (orient >= 0) orient.toString() else "Not present")
+            // v0.1.260 (audit L-I3): show a friendly label, not the
+            // raw EXIF int (6 = "Rotated 90°", not "6").
+            val orientLabel = when (orient) {
+                1 -> "Normal"
+                2 -> "Mirrored"
+                3 -> "Rotated 180°"
+                4 -> "Mirrored, rotated 180°"
+                5 -> "Mirrored, rotated 90°"
+                6 -> "Rotated 90°"
+                7 -> "Mirrored, rotated 270°"
+                8 -> "Rotated 270°"
+                else -> "Not present"
+            }
+            rows.add("Orientation" to orientLabel)
             val iso = exif.getAttribute(android.media.ExifInterface.TAG_ISO_SPEED_RATINGS)
             rows.add("ISO" to (iso ?: "Not present"))
         } catch (_: Throwable) {
@@ -3745,6 +3863,10 @@ class ImageToolActivity : AppCompatActivity() {
             try {
                 val removed = mutableListOf<String>()
                 for ((label, value) in metadataBefore) {
+                    // v0.1.260 (audit L-I3): Orientation "Normal"
+                    // (EXIF 1) is nothing to remove — it is not
+                    // counted, even though the strip drops the tag.
+                    if (label == "Orientation" && value == "Normal") continue
                     if (value != "Not present" && label in listOf(
                             "Date taken", "Camera", "Location", "ISO", "Orientation"
                         )

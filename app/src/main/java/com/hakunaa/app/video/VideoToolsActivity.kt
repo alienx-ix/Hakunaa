@@ -137,6 +137,12 @@ class VideoToolsActivity : AppCompatActivity() {
     private var quickRes = VideoCompressor.Resolution.ORIGINAL
     private var quickCodec = VideoCompressor.Codec.H264
     private var advCrf = 28
+    // v0.1.260 (audit H2): one-shot CRF override + tried flag for the
+    // "Optimize" re-run when an Advanced encode comes out BIGGER than
+    // the original. Optimize re-encodes once at CRF 38 (strongest);
+    // if that is still bigger, no Optimize is offered again.
+    private var advOptimizeCrf: Int? = null
+    private var advOptimizeTried: Boolean = false
     private var advUseBitrate = false
     // v0.1.216 (user 2026-12-01 11:06 IST): bitrate is a Double
     // (Mbps), not Int — the user must be able to enter float
@@ -782,8 +788,8 @@ class VideoToolsActivity : AppCompatActivity() {
                 resetAudioDefaults()
                 pickVideoThen { showAudioScreen() }
             },
-            Tool("Video Cutter", "Cut & Split", VideoIconView.Kind.CUTTER,
-                "• Cut a clip out of your video\n• Split a long video into parts\n• Fast — no re-encode") {
+            Tool("Video Cutter", "Cut a clip", VideoIconView.Kind.CUTTER,
+                "• Cut a clip out of your video\n• Fast — no re-encode") {
                 pickVideoThen { showCutterScreen() }
             },
             Tool("Custom Thumbnail", "Set video cover", VideoIconView.Kind.THUMB,
@@ -2535,9 +2541,12 @@ class VideoToolsActivity : AppCompatActivity() {
         // compact Resolution row (v0.1.213: 1 row + More instead of
         // 3 rows) for the space saving, NOT on removing content.
         optionsBox.addView(sectionLabel("INSTRUCTIONS"))
+        // (audit M-V3): NO "4K reduced to 1080p" line here — it was
+        // false. Quick defaults to Resolution.ORIGINAL and
+        // compressBest never downscales on its own, so a 4K video
+        // stays 4K unless the user picks a lower resolution.
         val lines = listOf(
             "Pick a quality, resolution and codec, then press Compress.",
-            "4K videos are reduced to 1080p automatically.",
             "Preview the result, then press Save."
         )
         for (line in lines) {
@@ -2720,6 +2729,11 @@ class VideoToolsActivity : AppCompatActivity() {
      * Quick options with the same video and settings. */
     private fun showQuickResult(out: File) {
         val after = out.length()
+        // (audit M-V1, H2 pattern): the ladder normally never hands
+        // back a bigger file, but if one ever reaches this screen it
+        // must NOT show a negative "% smaller" in green with a Save
+        // button. Bigger → red text, Back only, no Save.
+        val isBigger = after >= inputSize
         val content = newToolOverlay("Result")
         val preview = ExoVideoView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -2759,10 +2773,15 @@ class VideoToolsActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
         }
         val saved = TextView(this).apply {
-            text = FileUtils.savedPercent(inputSize, after)
+            if (isBigger) {
+                text = "Bigger than original"
+                setTextColor(Color.parseColor("#D32F2F"))
+            } else {
+                text = FileUtils.savedPercent(inputSize, after)
+                setTextColor(getColor(R.color.hakunaa_success))
+            }
             textSize = 15f
             setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(getColor(R.color.hakunaa_success))
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -2790,20 +2809,32 @@ class VideoToolsActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(20) }
         }
-        val backBtn = popupPillButton("Back", false) {
-            showCompressScreen(0)
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f)
-                .apply { marginEnd = dp(6) }
+        if (isBigger) {
+            // (audit M-V1): a bigger file is never offered as a Save.
+            val backBtn = popupPillButton("Back", false) {
+                showCompressScreen(0)
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
+                )
+            }
+            bottom.addView(backBtn)
+        } else {
+            val backBtn = popupPillButton("Back", false) {
+                showCompressScreen(0)
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f)
+                    .apply { marginEnd = dp(6) }
+            }
+            val saveBtn = popupPillButton("Save", true) {
+                saveVideoAndShow(out, "Movies/Hakunaa", "MP4", "video/mp4")
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f)
+                    .apply { marginStart = dp(6) }
+            }
+            bottom.addView(backBtn)
+            bottom.addView(saveBtn)
         }
-        val saveBtn = popupPillButton("Save", true) {
-            saveVideoAndShow(out, "Movies/Hakunaa", "MP4", "video/mp4")
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f)
-                .apply { marginStart = dp(6) }
-        }
-        bottom.addView(backBtn)
-        bottom.addView(saveBtn)
         content.addView(bottom)
     }
 
@@ -2942,18 +2973,29 @@ class VideoToolsActivity : AppCompatActivity() {
                 resList.add(SmartRes(label, height, baseCrf, res))
             }
         }
-        addResEntry("1080p", 1080, 23 + crfShift, VideoCompressor.Resolution.P1080)
-        addResEntry("720p", 720, 26 + crfShift, VideoCompressor.Resolution.P720)
-        addResEntry("480p", 480, 28 + crfShift, VideoCompressor.Resolution.P480)
-        if (resList.size < 2 && inputH > 480 && inputH != 720 && inputH != 1080) {
-            // Odd height (e.g. 640p portrait video): also try the
-            // ORIGINAL resolution, so Smart has more than one
-            // resolution to offer — but ONLY when the ladder gives
-            // fewer than 2 resolutions (user 2026-11-28: only 1
-            // result showed for a 360x640 video). For a tall video
-            // (e.g. 720x1600) the ladder already gives 3, so
-            // ORIGINAL would only add 2 wasted encodes.
-            resList.add(SmartRes("${inputH}p", inputH, 26 + crfShift, VideoCompressor.Resolution.ORIGINAL))
+        if (inputH <= 0) {
+            // v0.1.260 (audit H4): probe failed — the input height is
+            // unknown, so the no-upscale guard (height <= inputH) can't
+            // tell a downscale from an upscale, and the 1080/720/480
+            // ladder would upscale a small video (wasted encodes, all
+            // filtered as bigger, possibly no results at all). Try ONLY
+            // the original resolution — it never upscales, so a result
+            // is possible if the video can shrink at all.
+            resList.add(SmartRes("Original", 0, 28 + crfShift, VideoCompressor.Resolution.ORIGINAL))
+        } else {
+            addResEntry("1080p", 1080, 23 + crfShift, VideoCompressor.Resolution.P1080)
+            addResEntry("720p", 720, 26 + crfShift, VideoCompressor.Resolution.P720)
+            addResEntry("480p", 480, 28 + crfShift, VideoCompressor.Resolution.P480)
+            if (resList.size < 2 && inputH > 480 && inputH != 720 && inputH != 1080) {
+                // Odd height (e.g. 640p portrait video): also try the
+                // ORIGINAL resolution, so Smart has more than one
+                // resolution to offer — but ONLY when the ladder gives
+                // fewer than 2 resolutions (user 2026-11-28: only 1
+                // result showed for a 360x640 video). For a tall video
+                // (e.g. 720x1600) the ladder already gives 3, so
+                // ORIGINAL would only add 2 wasted encodes.
+                resList.add(SmartRes("${inputH}p", inputH, 26 + crfShift, VideoCompressor.Resolution.ORIGINAL))
+            }
         }
         if (resList.isEmpty()) {
             // Input below 480p: compress at the original resolution.
@@ -3089,9 +3131,15 @@ class VideoToolsActivity : AppCompatActivity() {
             smartBar.progress = 0
             smartPct.text = "0%"
             val out = File(cacheDir, "hakunaa_smart_${label}_${System.currentTimeMillis()}.mp4")
+            // (audit M-V5): "medium", like Quick / Advanced — NOT
+            // Presets.VIDEO_PRESET ("fast"). "fast" made an
+            // already-compressed video BIGGER (11.7 MB → 12.0 MB,
+            // see VideoCompressor.buildCommand). Presets.VIDEO_PRESET
+            // is shared (Convert default), so it is NOT changed —
+            // Smart just passes "medium" explicitly here.
             val argv = VideoCompressor.buildCommand(
                 input.absolutePath, out.absolutePath, crf,
-                VideoCompressor.Codec.H264, Presets.VIDEO_PRESET, hasAudio, res
+                VideoCompressor.Codec.H264, "medium", hasAudio, res
             )
             VideoToolsEngine.runSession(
                 argv, durationMs,
@@ -3171,12 +3219,14 @@ class VideoToolsActivity : AppCompatActivity() {
                 ).apply { topMargin = dp(4) }
             }
             val saved = TextView(this).apply {
-                text = if (r.savedPct >= 0) "${r.savedPct}% smaller" else "${-r.savedPct}% larger"
+                // (audit L-V3): the old "% larger" branch is gone —
+                // it was unreachable. A Smart row only exists when
+                // its file is SMALLER than the input (runSmart drops
+                // bigger results), and savedPct is 0 when the input
+                // size is unknown — so it is never negative here.
+                text = "${r.savedPct}% smaller"
                 textSize = 13f
-                setTextColor(
-                    if (r.savedPct >= 0) getColor(R.color.hakunaa_success)
-                    else getColor(R.color.hakunaa_text_secondary)
-                )
+                setTextColor(getColor(R.color.hakunaa_success))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             val play = popupPillButton("▶ Play", false) {
@@ -4494,8 +4544,16 @@ class VideoToolsActivity : AppCompatActivity() {
      *  Back / Save. Save saves (then the professional Saved
      *  popup); Back returns to the Advanced options with the
      *  same video and settings. */
-    private fun showAdvancedResult(out: File, ext: String, mime: String) {
+    private fun showAdvancedResult(
+        out: File, ext: String, mime: String,
+        effCrf: Int, effUseBitrate: Boolean, allowOptimize: Boolean,
+        onOptimize: (() -> Unit)? = null
+    ) {
         val after = out.length()
+        // v0.1.260 (audit H2): a bigger output is never presented as a
+        // successful compression — it gets "Bigger than original" in
+        // red + an Optimize button instead of Save.
+        val isBigger = after >= inputSize
         val content = newToolOverlay("Result")
         val preview = ExoVideoView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -4535,17 +4593,22 @@ class VideoToolsActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
         }
         val saved = TextView(this).apply {
-            text = FileUtils.savedPercent(inputSize, after)
+            if (isBigger) {
+                text = "Bigger than original"
+                setTextColor(Color.parseColor("#D32F2F"))
+            } else {
+                text = FileUtils.savedPercent(inputSize, after)
+                setTextColor(getColor(R.color.hakunaa_success))
+            }
             textSize = 15f
             setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(getColor(R.color.hakunaa_success))
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(6) }
         }
-        val modeText = if (advUseBitrate) "${formatMbps(advBitrateMbps)} Mbps" else "CRF $advCrf"
+        val modeText = if (effUseBitrate) "${formatMbps(advBitrateMbps)} Mbps" else "CRF $effCrf"
         val detail = TextView(this).apply {
             text = "$modeText  •  ${advCodec.name}  •  ${advRes.label}  •  ${ext.uppercase()}"
             textSize = 13f
@@ -4567,29 +4630,69 @@ class VideoToolsActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(20) }
         }
-        val backBtn = popupPillButton("Back", false) {
-            showCompressScreen(2)
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f)
-                .apply { marginEnd = dp(6) }
+        // v0.1.260 (audit H2): a bigger output is never offered as a
+        // Save — it gets an Optimize button (one stronger re-encode at
+        // CRF 38, shown immediately in the result screen). If Optimize
+        // was already tried once and it is still bigger, Back only.
+        if (isBigger && allowOptimize && onOptimize != null) {
+            val backBtn = popupPillButton("Back", false) {
+                showCompressScreen(2)
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f)
+                    .apply { marginEnd = dp(6) }
+            }
+            val optimizeBtn = popupPillButton("Optimize", true) {
+                onOptimize()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f)
+                    .apply { marginStart = dp(6) }
+            }
+            bottom.addView(backBtn)
+            bottom.addView(optimizeBtn)
+        } else if (isBigger) {
+            val backBtn = popupPillButton("Back", false) {
+                showCompressScreen(2)
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
+                )
+            }
+            bottom.addView(backBtn)
+        } else {
+            val backBtn = popupPillButton("Back", false) {
+                showCompressScreen(2)
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f)
+                    .apply { marginEnd = dp(6) }
+            }
+            val saveBtn = popupPillButton("Save", true) {
+                saveVideoAndShow(out, "Movies/Hakunaa", ext.uppercase(), mime)
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f)
+                    .apply { marginStart = dp(6) }
+            }
+            bottom.addView(backBtn)
+            bottom.addView(saveBtn)
         }
-        val saveBtn = popupPillButton("Save", true) {
-            saveVideoAndShow(out, "Movies/Hakunaa", ext.uppercase(), mime)
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f)
-                .apply { marginStart = dp(6) }
-        }
-        bottom.addView(backBtn)
-        bottom.addView(saveBtn)
         content.addView(bottom)
     }
 
     private fun runAdvanced(pv: ProgressViews, resultBox: LinearLayout) {
         val input = inputFile ?: return
         if (!engineGuard()) return
+        // v0.1.260 (audit H2): Optimize one-shot — when set, this run
+        // uses CRF mode at the override CRF (38) instead of the user's
+        // settings. Consumed here, so the next normal run uses the
+        // user's own settings again. A fresh Compress tap resets the
+        // tried-flag so Optimize is offered again.
+        val optCrf = advOptimizeCrf
+        advOptimizeCrf = null
+        if (optCrf == null) advOptimizeTried = false
+        val effUseBitrate = optCrf == null && advUseBitrate
+        val effCrfForLabel = optCrf ?: advCrf
         // v0.1.206: progress shows in a POPUP (user 2026-11-30) —
         // not inline. The dialog appears immediately on Compress tap.
-        val modeText = if (advUseBitrate) "${formatMbps(advBitrateMbps)} Mbps" else "CRF $advCrf"
+        val modeText = if (effUseBitrate) "${formatMbps(advBitrateMbps)} Mbps" else "CRF $effCrfForLabel"
         val progDialog = Dialog(this)
         progDialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         progDialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
@@ -4720,7 +4823,14 @@ class VideoToolsActivity : AppCompatActivity() {
         // the fix that makes the file smaller, so the message and
         // the negative values never arise in the first place.
         val advSmartCrf: Int = run {
+            // v0.1.260 (audit H5): probe failed — duration unknown, so
+            // the bitrate can't be computed. The old code coerced the
+            // duration to 1s, making the bitrate look huge and forcing
+            // CRF 23 for most files (a guess from a fake bitrate).
+            // Return Balanced (28), the safe middle — the user's CRF
+            // then wins (see effAdvCrf below).
             val durMs = probeInfo?.durationMs ?: 0L
+            if (durMs <= 0) return@run 28
             val durSec = (durMs / 1000.0).coerceAtLeast(1.0)
             val bitrateKbps = (inputSize * 8.0 / 1000.0) / durSec
             when {
@@ -4735,13 +4845,13 @@ class VideoToolsActivity : AppCompatActivity() {
             if (advSmartCrf < 38) return@run "veryslow"
             "medium"
         }
-        val effAdvCrf: Int = run {
+        val effAdvCrf: Int = optCrf ?: run {
             if (advUseBitrate) return@run advCrf
             if (advSmartCrf < 38) return@run advCrf
             maxOf(advCrf, advSmartCrf)
         }
         val opts = VideoToolsEngine.AdvancedOptions(
-            effAdvCrf, advUseBitrate, advBitrateMbps, advRes, advFps, advCodec,
+            effAdvCrf, effUseBitrate, advBitrateMbps, advRes, advFps, advCodec,
             advAudioKeep, advAudioBitrate, advTwoPass, advFormat, effAdvPreset,
             advDenoise, advSharpen, advAudioFormat, advAudioChannels
         )
@@ -4772,16 +4882,33 @@ class VideoToolsActivity : AppCompatActivity() {
                     if (ok && out.exists() && out.length() > 0) {
                         val after = out.length()
                         pv.status.text = "Done — see the preview"
-                        pv.result.text = "${FileUtils.formatSize(inputSize)} → ${FileUtils.formatSize(after)} " +
-                            "(${FileUtils.savedPercent(inputSize, after)})"
+                        // v0.1.260 (audit H2): never show a negative
+                        // "% smaller" — when the output is bigger, say
+                        // so plainly; the result screen offers Optimize.
+                        pv.result.text = if (after < inputSize) {
+                            "${FileUtils.formatSize(inputSize)} → ${FileUtils.formatSize(after)} " +
+                                "(${FileUtils.savedPercent(inputSize, after)})"
+                        } else {
+                            "${FileUtils.formatSize(inputSize)} → ${FileUtils.formatSize(after)} (bigger than original)"
+                        }
                         val mime = when (ext) {
                             "mkv" -> "video/x-matroska"
                             "mov" -> "video/quicktime"
                             else -> "video/mp4"
                         }
                         // No direct save — result screen first
-                        // (v0.1.204 redesign): preview + Save.
-                        showAdvancedResult(out, ext, mime)
+                        // (v0.1.204 redesign): preview + Save, or
+                        // Optimize when the output came out bigger.
+                        showAdvancedResult(out, ext, mime, effAdvCrf, effUseBitrate, !advOptimizeTried) {
+                            // Optimize: one stronger re-encode at CRF 38.
+                            // The button appears immediately in the result
+                            // screen — no extra waiting. Deletes the
+                            // bigger temp file first so it never leaks.
+                            try { out.delete() } catch (_: Throwable) { }
+                            advOptimizeCrf = 38
+                            advOptimizeTried = true
+                            runAdvanced(pv, resultBox)
+                        }
                     } else {
                         pv.status.text = "Failed: $msg"
                         toast("Failed: $msg")
@@ -4981,6 +5108,18 @@ class VideoToolsActivity : AppCompatActivity() {
         }
         detailsBox.addView(detailsTitle)
         detailsBox.addView(detailsText)
+        // (audit L-V1): the resolution picker does nothing for GIF —
+        // buildConvert12Command hardcodes fps=12, scale=480 for GIF
+        // and ignores the picked resolution. Built here (before the
+        // format chips) so the chip tap handler can hide / show it.
+        val resLabel = sectionLabel("RESOLUTION")
+        val resGrid = convertResolutionGrid(convertRes) { convertRes = it }
+        fun syncResVisibility() {
+            val hide = convertFormat.isGif
+            resLabel.visibility = if (hide) View.GONE else View.VISIBLE
+            resGrid.visibility = if (hide) View.GONE else View.VISIBLE
+        }
+        syncResVisibility()
         val grid = GridLayout(this).apply {
             columnCount = 4
             layoutParams = LinearLayout.LayoutParams(
@@ -4997,6 +5136,9 @@ class VideoToolsActivity : AppCompatActivity() {
                 convertBtn.text = "Convert to ${convertFormat.label}"
                 detailsTitle.text = fmt.label
                 detailsText.text = fmt.details
+                // (audit L-V1): GIF ignores the resolution picker —
+                // hide it; the details text already says "480px".
+                syncResVisibility()
             }
             val lp = GridLayout.LayoutParams().apply {
                 width = 0
@@ -5010,12 +5152,12 @@ class VideoToolsActivity : AppCompatActivity() {
         }
         content.addView(grid)
         content.addView(detailsBox)
-        content.addView(sectionLabel("RESOLUTION"))
+        content.addView(resLabel)
         // v0.1.213 (user 2026-12-01 07:29 IST): Convert uses the
         // 8-button equal-width grid (320p removed, 2 rows of 4,
         // same as CONVERT TO) — NOT the shared resolutionChips
         // (uneven rows, 9 buttons).
-        content.addView(convertResolutionGrid(convertRes) { convertRes = it })
+        content.addView(resGrid)
         // Convert button PINNED to the bottom (user 2026-11-25):
         // added to the overlay root, below the ScrollView, NOT to
         // the scroll content. The middle space stays empty for now.
@@ -5075,6 +5217,13 @@ class VideoToolsActivity : AppCompatActivity() {
      * Convert options with the same video and settings. */
     private fun showConvertResult(out: File, fmt: VideoToolsEngine.ConvertFormat) {
         val after = out.length()
+        // (audit M-V1, H2 pattern): Convert to AVI / WMV / MPG uses
+        // fixed -q:v 3 on old codecs and ROUTINELY produces a bigger
+        // file. Never show a negative "% smaller" in green, and
+        // never offer Save for a bigger file — Back only. No
+        // Optimize button here: this is a format change, not a
+        // compression with a stronger CRF to try.
+        val isBigger = after >= inputSize
         val content = newToolOverlay("Result")
         val preview = ExoVideoView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -5114,10 +5263,15 @@ class VideoToolsActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
         }
         val saved = TextView(this).apply {
-            text = FileUtils.savedPercent(inputSize, after)
+            if (isBigger) {
+                text = "Bigger than original"
+                setTextColor(Color.parseColor("#D32F2F"))
+            } else {
+                text = FileUtils.savedPercent(inputSize, after)
+                setTextColor(getColor(R.color.hakunaa_success))
+            }
             textSize = 15f
             setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(getColor(R.color.hakunaa_success))
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -5145,24 +5299,36 @@ class VideoToolsActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(20) }
         }
-        val backBtn = popupPillButton("Back", false) {
-            showConvertScreen()
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f)
-                .apply { marginEnd = dp(6) }
-        }
-        val saveBtn = popupPillButton("Save", true) {
-            if (fmt.isGif) {
-                saveVideoAndShow(out, "Pictures/Hakunaa", "GIF", fmt.mime, MediaStoreSaver.Kind.IMAGE)
-            } else {
-                saveVideoAndShow(out, "Movies/Hakunaa", fmt.label, fmt.mime)
+        if (isBigger) {
+            // (audit M-V1): a bigger file is never offered as a Save.
+            val backBtn = popupPillButton("Back", false) {
+                showConvertScreen()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
+                )
             }
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f)
-                .apply { marginStart = dp(6) }
+            bottom.addView(backBtn)
+        } else {
+            val backBtn = popupPillButton("Back", false) {
+                showConvertScreen()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f)
+                    .apply { marginEnd = dp(6) }
+            }
+            val saveBtn = popupPillButton("Save", true) {
+                if (fmt.isGif) {
+                    saveVideoAndShow(out, "Pictures/Hakunaa", "GIF", fmt.mime, MediaStoreSaver.Kind.IMAGE)
+                } else {
+                    saveVideoAndShow(out, "Movies/Hakunaa", fmt.label, fmt.mime)
+                }
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f)
+                    .apply { marginStart = dp(6) }
+            }
+            bottom.addView(backBtn)
+            bottom.addView(saveBtn)
         }
-        bottom.addView(backBtn)
-        bottom.addView(saveBtn)
         content.addView(bottom)
     }
 
@@ -5803,6 +5969,11 @@ class VideoToolsActivity : AppCompatActivity() {
         content.addView(playPreview)
         val after = out.length()
         val inputSize = input.length()
+        // (audit M-V1, H2 pattern): Rotate re-encodes at CRF 28 and
+        // often GROWS an already-compressed video. Never show a
+        // negative "% smaller" in green, and never offer Save for a
+        // bigger file — Back only.
+        val isBigger = after >= inputSize
         val sizeCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
@@ -5824,10 +5995,15 @@ class VideoToolsActivity : AppCompatActivity() {
             setTextColor(getColor(R.color.hakunaa_text))
         }
         val detail = TextView(this).apply {
-            val saved = FileUtils.savedPercent(inputSize, after)
-            text = "${rotateTransformLabel()}  •  $saved saved"
+            if (isBigger) {
+                text = "${rotateTransformLabel()}  •  bigger than original"
+                setTextColor(Color.parseColor("#D32F2F"))
+            } else {
+                val saved = FileUtils.savedPercent(inputSize, after)
+                text = "${rotateTransformLabel()}  •  $saved saved"
+                setTextColor(getColor(R.color.hakunaa_success))
+            }
             textSize = 13f
-            setTextColor(getColor(R.color.hakunaa_success))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -5850,10 +6026,13 @@ class VideoToolsActivity : AppCompatActivity() {
             )
         }
         content.addView(backBtn)
-        val saveBtn = actionButton("Save") {
-            saveVideoAndShow(out, "Movies/Hakunaa", "MP4", "video/mp4")
+        // (audit M-V1): no Save for a bigger file — Back only.
+        if (!isBigger) {
+            val saveBtn = actionButton("Save") {
+                saveVideoAndShow(out, "Movies/Hakunaa", "MP4", "video/mp4")
+            }
+            content.addView(saveBtn)
         }
-        content.addView(saveBtn)
     }
 
     // ------------------------------------------------------------------
@@ -6468,8 +6647,16 @@ class VideoToolsActivity : AppCompatActivity() {
         // vendam." The "Ready" status line is hidden — the Cutter
         // is clean without it. runCut() makes it VISIBLE again
         // when cutting starts, so "Cutting clip..." / "Done" /
-        // "Failed" still show.
-        pv.status.visibility = View.GONE
+        // "Failed" still show. EXCEPT when the probe failed
+        // (v0.1.260, audit L-V3): the video's length is unknown
+        // (cutEndMs = 0), cutting is impossible, and "End must be
+        // after Start" explains nothing — so the reason stays visible.
+        if (durationMs <= 0) {
+            pv.status.text = "Couldn't read this video's length — cutting isn't possible for this video"
+            pv.status.visibility = View.VISIBLE
+        } else {
+            pv.status.visibility = View.GONE
+        }
         // v0.1.213 (user 2026-12-01 07:37 IST): the weight-1
         // spacer that pinned "Cut Clip" to the bottom is REMOVED
         // — it WAS the empty space (a big white gap between
@@ -6477,6 +6664,11 @@ class VideoToolsActivity : AppCompatActivity() {
         // absorbs the space, so "Cut Clip" sits right below the
         // content with no empty gap.
         val cutBtn = actionButton("Cut Clip") {
+            if (durationMs <= 0) {
+                // v0.1.260 (audit L-V3): probe failed — no length, no cut.
+                toast("Couldn't read this video's length — cutting isn't possible for this video")
+                return@actionButton
+            }
             if (cutEndMs <= cutStartMs) {
                 toast("End must be after Start")
                 return@actionButton
@@ -6506,15 +6698,103 @@ class VideoToolsActivity : AppCompatActivity() {
                 runOnUiThread {
                     pv.progress.visibility = View.GONE
                     if (ok && out.exists() && out.length() > 0) {
-                        pv.status.text = "Done — saved to Movies/Hakunaa"
+                        // v0.1.260 (audit H3, user 2026-12-04 11:46 IST:
+                        // "cutter la, auto save not allow... professional
+                        // preview and save"): Cut used to save straight
+                        // to Movies/Hakunaa with no preview and no Save
+                        // tap — the one video tool breaking the
+                        // preview-first / save-only-on-Save-tap rule.
+                        // Now it opens a result screen first, like
+                        // Quick/Advanced; Save is the only saver.
+                        pv.status.text = "Done — see the preview"
                         pv.result.text = "Clip: ${FileUtils.formatSize(out.length())}"
-                        saveVideoAndShow(out, "Movies/Hakunaa", "MP4", "video/mp4")
+                        showCutResult(out)
                     } else {
                         pv.status.text = "Failed: $msg"
                     }
                 }
             }
         )
+    }
+
+    /** Cut result — professional preview + Save (v0.1.260, audit H3).
+     * Same pattern as Quick/Advanced: preview + Play + card + Back /
+     * Save. No auto-save — Save is the only saver. */
+    private fun showCutResult(out: File) {
+        val after = out.length()
+        val content = newToolOverlay("Result")
+        val preview = ExoVideoView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(180)
+            ).apply { topMargin = dp(12) }
+        }
+        preview.setVideoURI(Uri.fromFile(out))
+        content.addView(preview)
+        activeVideoViews.add(preview)
+        val playBtn = popupPillButton("▶  Play preview", false) {
+            showFullScreenPlayer(Uri.fromFile(out))
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(48)
+            ).apply { topMargin = dp(8) }
+        }
+        content.addView(playBtn)
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(12).toFloat()
+                setColor(pinkCard)
+                setStroke(dp(2), pinkBorder)
+            }
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(16) }
+        }
+        val sizes = TextView(this).apply {
+            text = "Cut clip  •  ${formatClock(cutEndMs - cutStartMs)}"
+            textSize = 17f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(getColor(R.color.hakunaa_text))
+            gravity = Gravity.CENTER
+        }
+        val detail = TextView(this).apply {
+            text = "${FileUtils.formatSize(after)}  •  ${formatClock(cutStartMs)} – ${formatClock(cutEndMs)}"
+            textSize = 13f
+            setTextColor(getColor(R.color.hakunaa_text_secondary))
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        }
+        card.addView(sizes)
+        card.addView(detail)
+        content.addView(card)
+        val bottom = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(20) }
+        }
+        val backBtn = popupPillButton("Back", false) {
+            showCutterScreen()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f)
+                .apply { marginEnd = dp(6) }
+        }
+        val saveBtn = popupPillButton("Save", true) {
+            saveVideoAndShow(out, "Movies/Hakunaa", "MP4", "video/mp4")
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f)
+                .apply { marginStart = dp(6) }
+        }
+        bottom.addView(backBtn)
+        bottom.addView(saveBtn)
+        content.addView(bottom)
     }
 
 
@@ -7201,133 +7481,6 @@ class VideoToolsActivity : AppCompatActivity() {
         )
     }
 
-    // ------------------------------------------------------------------
-    // Color Grading — sliders + one-frame preview, FFmpeg eq/hue.
-    // ------------------------------------------------------------------
-
-    private var cgBrightness = 0f
-    private var cgContrast = 1f
-    private var cgSaturation = 1f
-    private var cgHue = 0
-    private var cgSharpness = 0f
-    private var cgTemperature = 6500
-
-    private fun showColorScreen() {
-        val content = newToolOverlay("Color Grading")
-        content.addView(fileInfoCard())
-        content.addView(sliderRow("Brightness", 200, 100, { p -> "${p - 100}" }) { p ->
-            cgBrightness = (p - 100) / 100f
-        })
-        content.addView(sliderRow("Contrast", 200, 100, { p -> "${p / 100f}" }) { p ->
-            cgContrast = p / 100f
-        })
-        content.addView(sliderRow("Saturation", 300, 100, { p -> "${p / 100f}" }) { p ->
-            cgSaturation = p / 100f
-        })
-        content.addView(sliderRow("Hue", 360, 180, { p -> "${p - 180}°" }) { p ->
-            cgHue = p - 180
-        })
-        content.addView(sliderRow("Sharpness", 200, 0, { p -> "${p / 100f}" }) { p ->
-            cgSharpness = p / 100f
-        })
-        content.addView(sliderRow("Temperature", 80, 45, { p -> "${2000 + p * 100}K" }) { p ->
-            cgTemperature = 2000 + p * 100
-        })
-        val framePreview = ImageView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(180)
-            ).apply { topMargin = dp(16) }
-            scaleType = ImageView.ScaleType.CENTER_CROP
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                setColor(getColor(R.color.hakunaa_outline))
-                cornerRadius = dp(12).toFloat()
-            }
-            clipToOutline = true
-            visibility = View.GONE
-        }
-        content.addView(framePreview)
-        val pv = addProgressViews(content)
-        val previewBtn = popupPillButton("Preview One Frame", false) {
-            runColorFrame(pv, framePreview)
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
-            ).apply { topMargin = dp(16) }
-        }
-        content.addView(previewBtn)
-        val applyBtn = actionButton("Apply & Save") { runColorGrade(pv) }
-        content.addView(applyBtn)
-        val note = TextView(this).apply {
-            text = "Preview shows one frame (1 second in) with your settings. Apply re-encodes the whole video at CRF 28."
-            textSize = 13f
-            setTextColor(getColor(R.color.hakunaa_text_secondary))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(12) }
-        }
-        content.addView(note)
-    }
-
-    private fun currentColorFilter(): String {
-        return VideoToolsEngine.colorFilter(
-            cgBrightness, cgContrast, cgSaturation, cgHue, cgSharpness, cgTemperature
-        )
-    }
-
-    private fun runColorFrame(pv: ProgressViews, framePreview: ImageView) {
-        val input = inputFile ?: return
-        if (!engineGuard()) return
-        pv.status.text = "Rendering preview frame…"
-        val frame = File(cacheDir, "hakunaa_color_${System.currentTimeMillis()}.jpg")
-        VideoToolsEngine.colorFrame(
-            input.absolutePath, frame.absolutePath, 1000L, currentColorFilter()
-        ) { ok, msg ->
-            runOnUiThread {
-                if (ok && frame.exists() && frame.length() > 0) {
-                    try {
-                        val bmp = BitmapFactory.decodeFile(frame.absolutePath)
-                        if (bmp != null) {
-                            overlayBitmaps.add(bmp)
-                            framePreview.setImageBitmap(bmp)
-                            framePreview.visibility = View.VISIBLE
-                        }
-                    } catch (_: Throwable) {
-                    }
-                    pv.status.text = "Preview ready — adjust the sliders and preview again, or Apply & Save"
-                } else {
-                    pv.status.text = "Failed: $msg"
-                }
-            }
-        }
-    }
-
-    private fun runColorGrade(pv: ProgressViews) {
-        val input = inputFile ?: return
-        if (!engineGuard()) return
-        pv.progress.visibility = View.VISIBLE
-        pv.progress.progress = 0
-        pv.status.text = "Applying color grading…"
-        pv.result.text = ""
-        val out = File(cacheDir, "hakunaa_color_${System.currentTimeMillis()}.mp4")
-        VideoToolsEngine.colorGrade(
-            input.absolutePath, out.absolutePath, currentColorFilter(),
-            { p -> runOnUiThread { pv.progress.progress = p } },
-            { ok, msg ->
-                runOnUiThread {
-                    pv.progress.visibility = View.GONE
-                    if (ok && out.exists() && out.length() > 0) {
-                        pv.status.text = "Done — saved to Movies/Hakunaa"
-                        pv.result.text = "Graded: ${FileUtils.formatSize(out.length())}"
-                        saveVideoAndShow(out, "Movies/Hakunaa", "MP4", "video/mp4")
-                    } else {
-                        pv.status.text = "Failed: $msg"
-                    }
-                }
-            }
-        )
-    }
     // --------------------------------------------------------------
     // Multi Compress — screens (v0.1.217). Plan v2, user Build
     // 2026-12-01 14:04 IST. Flow: Pick -> List (Back/Next) ->
@@ -7350,6 +7503,12 @@ class VideoToolsActivity : AppCompatActivity() {
      *  a low-bitrate video is already compressed, so it needs a
      *  stronger CRF to save anything meaningful. */
     private fun multiSmartCrf(item: MultiItem): Int {
+        // v0.1.260 (audit H5): probe failed — duration unknown, so the
+        // bitrate can't be computed. The old code coerced the duration
+        // to 1s, making the bitrate look huge and forcing CRF 23 for
+        // most files (a guess from a fake bitrate). Return Balanced
+        // (28), the safe middle, instead of guessing.
+        if (item.durationMs <= 0) return 28 // Balanced
         val durSec = (item.durationMs / 1000.0).coerceAtLeast(1.0)
         val bitrateKbps = (item.size * 8.0 / 1000.0) / durSec
         return when {
@@ -7505,10 +7664,21 @@ class VideoToolsActivity : AppCompatActivity() {
                 ?: return null
             val w = bmp.width
             val h = bmp.height
-            if (w <= 0 || h <= 0) return null
+            if (w <= 0 || h <= 0) {
+                // v0.1.260 (audit L-V3): recycle the unusable frame.
+                bmp.recycle()
+                return null
+            }
             var sample = 1
             while (w / sample > 170 || h / sample > 128) sample *= 2
-            if (sample == 1) bmp else Bitmap.createScaledBitmap(bmp, w / sample, h / sample, true)
+            if (sample == 1) bmp else {
+                // v0.1.260 (audit L-V3): the scaled copy replaces the
+                // full-size frame — recycle the original (one per
+                // thumbnail, up to 20 per queue).
+                val scaled = Bitmap.createScaledBitmap(bmp, w / sample, h / sample, true)
+                bmp.recycle()
+                scaled
+            }
         } catch (_: Throwable) { null }
         finally { try { r?.release() } catch (_: Throwable) { } }
     }
@@ -9213,6 +9383,18 @@ class VideoToolsActivity : AppCompatActivity() {
                     label.setTextColor(Color.parseColor("#2E7D32"))
                     btn.setOnClickListener(null)
                     btn.isClickable = false
+                } else if (item.alreadyOptimized) {
+                    // (audit M-V2): already optimized = the output IS
+                    // the untouched original. No Save button — saving
+                    // it would write a byte-identical copy named
+                    // *_compressed. Same green "done" look as Saved.
+                    bg.setColor(Color.parseColor("#E8F5E9"))
+                    bg.setStroke(dp(1), Color.parseColor("#66BB6A"))
+                    fill.visibility = View.GONE
+                    label.text = "Already ✓"
+                    label.setTextColor(Color.parseColor("#2E7D32"))
+                    btn.setOnClickListener(null)
+                    btn.isClickable = false
                 } else {
                     bg.setColor(pinkDark)
                     bg.setStroke(0, pinkDark)
@@ -9345,8 +9527,10 @@ class VideoToolsActivity : AppCompatActivity() {
             val savedPct = if (doneIn > 0) ((1.0 - doneOut.toDouble() / doneIn.toDouble()) * 100.0).toInt() else 0
             "$total videos • ${FileUtils.formatSize(totalIn)} → ${FileUtils.formatSize(doneOut)} • Saved $savedPct%"
         }
-        // Save All is enabled only when a done, unsaved video exists.
-        val canSave = doneItems.any { !it.saved }
+        // Save All is enabled only when a done, unsaved, NOT
+        // already-optimized video exists (audit M-V2: an
+        // already-optimized row has nothing to save).
+        val canSave = doneItems.any { !it.saved && !it.alreadyOptimized }
         multiSaveAllBtn?.let { btn ->
             btn.isEnabled = canSave
             btn.alpha = if (canSave) 1f else 0.5f
@@ -9649,6 +9833,12 @@ class VideoToolsActivity : AppCompatActivity() {
         } finally {
             try { multiEngineLock.unlock() } catch (_: Throwable) { }
         }
+        if (isDestroyed || isFinishing) {
+            // v0.1.260 (audit L-V3): the activity went away while the
+            // encode was running — stop here instead of falling
+            // through and marking this item FAILED.
+            return
+        }
         if (multiCancelled) {
             // v0.1.218: FULL Cancel — this video is CANCELLED
             // (grey "Cancelled" state, Retry on its side button),
@@ -9797,6 +9987,14 @@ class VideoToolsActivity : AppCompatActivity() {
     private fun multiSaveItem(item: MultiItem) {
         val out = item.outFile ?: return
         if (item.status != MultiStatus.DONE || item.saved) return
+        // (audit M-V2): never save an already-optimized row — its
+        // outFile IS the original, so this would write a
+        // byte-identical copy named *_compressed. The row button is
+        // already disabled for these; this is the safety net.
+        if (item.alreadyOptimized) {
+            toast("Already optimized — nothing to save")
+            return
+        }
         val ext = if (multiEffectiveCodec(item) == VideoCompressor.Codec.H265) "mkv" else "mp4"
         val mime = if (ext == "mkv") "video/x-matroska" else "video/mp4"
         val displayName = multiOutputName(item, ext)
@@ -9821,7 +10019,10 @@ class VideoToolsActivity : AppCompatActivity() {
      *  DETECTION — videos already saved individually (their own
      *  Save button) are SKIPPED, never saved twice. */
     private fun multiSaveAll() {
-        val pending = multiSnapshot().filter { !it.removed && it.status == MultiStatus.DONE && !it.saved && it.outFile != null }
+        // (audit M-V2): already-optimized rows are NOT pending —
+        // their outFile is the untouched original, saving it would
+        // write a byte-identical *_compressed copy.
+        val pending = multiSnapshot().filter { !it.removed && it.status == MultiStatus.DONE && !it.saved && !it.alreadyOptimized && it.outFile != null }
         if (pending.isEmpty()) {
             toast("Nothing to save yet")
             return

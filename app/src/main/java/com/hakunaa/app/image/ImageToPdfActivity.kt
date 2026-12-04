@@ -87,6 +87,46 @@ class ImageToPdfActivity : AppCompatActivity() {
     private var saving = false
     /** The 3 built sizes (Normal / Compress / Extreme), for cleanup after save. */
     private var builtVariants = listOf<File>()
+    /** The size-step preview bitmap, tracked so it can be recycled
+     *  when replaced or when the activity is destroyed (v0.1.260,
+     *  audit M-I1 — it was never recycled). */
+    private var sizePreviewBitmap: Bitmap? = null
+
+    /** Delete the built size variants (best effort). Called when the
+     *  user leaves the size step without saving, and from onDestroy
+     *  — the variants are intermediates, not saved results, so they
+     *  are deleted rather than moved to Cache. saveChosen() already
+     *  deletes the non-chosen variants; this covers the rest. */
+    private fun cleanupBuiltVariants() {
+        for (file in builtVariants) {
+            try { file.delete() } catch (_: Throwable) { }
+        }
+        builtVariants = emptyList()
+        selectedSizeFile = null
+    }
+
+    /** Show a new size-step preview, recycling the previous bitmap. */
+    private fun setSizePreviewBitmap(bmp: Bitmap?) {
+        val old = sizePreviewBitmap
+        sizePreviewBitmap = bmp
+        sizePreview.setImageBitmap(bmp)
+        sizePreview.visibility = if (bmp != null) View.VISIBLE else View.GONE
+        old?.let { try { it.recycle() } catch (_: Throwable) { } }
+    }
+
+    /** Recycle the size-step preview bitmap, if one is showing. */
+    private fun recycleSizePreview() {
+        setSizePreviewBitmap(null)
+    }
+
+    override fun onDestroy() {
+        // v0.1.260 (audit M-I1): leaving without saving must not
+        // orphan the built PDFs in cacheDir. Skipped while a save
+        // is in flight — the save thread still needs the file.
+        if (!saving) cleanupBuiltVariants()
+        recycleSizePreview()
+        super.onDestroy()
+    }
 
     /** Page size: "A4" or "Letter". Orientation: "Portrait" or "Landscape". */
     private var pageSize = "A4"
@@ -138,7 +178,14 @@ class ImageToPdfActivity : AppCompatActivity() {
                 (40 * density).toInt(), (40 * density).toInt()
             )
         }
-        close.setOnClickListener { attemptLeave { finish() } }
+        close.setOnClickListener {
+            // v0.1.260 (audit L-I6): on the SIZE step the top X
+            // behaves like system Back — back to the pages step,
+            // NOT out of the tool. Only from the pages step does
+            // it ask "Leave this tool?" and exit.
+            if (sizeStep.visibility == View.VISIBLE) showPagesStep()
+            else attemptLeave { finish() }
+        }
         val title = TextView(this).apply {
             text = "Image to PDF"
             textSize = 20f
@@ -575,6 +622,12 @@ class ImageToPdfActivity : AppCompatActivity() {
     private fun showPagesStep() {
         sizeStep.visibility = View.GONE
         sizeSaveBtn.visibility = View.GONE
+        // v0.1.260 (audit M-I1): leaving the size step discards
+        // the built variants — they were built for this size step
+        // only, and Create PDF rebuilds them. Otherwise the three
+        // PDFs sat orphaned in cacheDir forever.
+        cleanupBuiltVariants()
+        recycleSizePreview()
         optionsBox.visibility = View.VISIBLE
         tvCount.visibility = View.VISIBLE
         pagesList.visibility = View.VISIBLE
@@ -788,18 +841,18 @@ class ImageToPdfActivity : AppCompatActivity() {
         val firstPage = pages.firstOrNull { it.selected } ?: pages.firstOrNull()
         if (firstPage != null) {
             try {
-                val bmp = FileUtils.decodeBitmapWithExif(firstPage.file.absolutePath)
-                if (bmp != null) {
-                    sizePreview.setImageBitmap(bmp)
-                    sizePreview.visibility = View.VISIBLE
-                } else {
-                    sizePreview.visibility = View.GONE
-                }
+                // v0.1.260 (audit H10): the thumbnail box is 200x260dp —
+                // decode capped at 512px, not full-res (a 50 MP photo
+                // decoded at full res is ~200 MB and crashes the app).
+                val bmp = FileUtils.decodeBitmapWithExif(firstPage.file.absolutePath, 512)
+                // v0.1.260 (audit M-I1): track + recycle the old
+                // preview bitmap instead of leaking one per rebuild.
+                setSizePreviewBitmap(bmp)
             } catch (_: Throwable) {
-                sizePreview.visibility = View.GONE
+                setSizePreviewBitmap(null)
             }
         } else {
-            sizePreview.visibility = View.GONE
+            setSizePreviewBitmap(null)
         }
         showSizeStep()
     }
@@ -827,6 +880,11 @@ class ImageToPdfActivity : AppCompatActivity() {
                     if (savedUri != null) {
                         savingToast?.cancel()
                         savingToast = null
+                        // v0.1.260 (audit M-I1): the save is done, so
+                        // onDestroy may now clean up the built
+                        // variants (including this cache copy — the
+                        // published MediaStore copy is what matters).
+                        saving = false
                         showSavedDialog(chosen, savedUri)
                     } else {
                         saving = false

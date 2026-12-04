@@ -21,7 +21,12 @@ import java.io.File
  *   storage is reclaimed then. Same visible effect, no background service.
  * - NEVER delete a file the user might still save — only files older
  *   than the chosen time are removed. Restore moves a file to Files.
- */
+ * - v0.1.260 (audit H20): the cache is the app's PRIVATE temp area —
+ *   EVERYTHING in it is a temp file, so cleaning covers ALL files
+ *   (recursive, any name), not just hakunaa_* in the root. WhatsApp
+ *   picks (wa_pick_), resize intermediates (wa_img_resize_), two-pass
+ *   logs, thumbnails, edit/scan/book temps, download temps and the
+ *   pdf/ subdir outputs all leaked forever before this. */
 object CacheManager {
 
     private const val PREFS = "hakunaa_cache"
@@ -69,54 +74,148 @@ object CacheManager {
         val lastModified: Long
     )
 
-    /** A tool output sitting in the cache (hakunaa_* temp files). */
+    /** All files under a directory, including subdirectories. */
+    private fun allCacheFiles(dir: File): List<File> {
+        val out = mutableListOf<File>()
+        val children = try { dir.listFiles() } catch (_: Throwable) { null } ?: return out
+        for (child in children) {
+            try {
+                if (child.isDirectory) out.addAll(allCacheFiles(child))
+                else if (child.isFile) out.add(child)
+            } catch (_: Throwable) {
+            }
+        }
+        return out
+    }
+
+    /** A tool output sitting in the cache — listed in the Cache tab.
+     *  v0.1.260 (audit H20): hakunaa_* outputs AND wa_* WhatsApp
+     *  files (picked file + resize intermediate), anywhere under the
+     *  cache dir. Internal-only temps (two-pass logs, thumbnails)
+     *  are cleaned but not listed. */
     private fun isCacheFile(file: File): Boolean {
         if (!file.isFile) return false
         val name = file.name
-        return name.startsWith("hakunaa_")
+        return name.startsWith("hakunaa_") || name.startsWith("wa_")
     }
 
-    /** Human tool name from a cache filename, e.g. hakunaa_multi_… → "Multi". */
+    /** Human tool name from a cache filename, e.g. hakunaa_multi_… → "Multi".
+     *  v0.1.260 (audit M-W3): nearly every PDF / image output fell
+     *  through to "Video Tools" — only the video prefixes were
+     *  mapped. Every real hakunaa_* prefix in the codebase is now
+     *  mapped (verified against the filename list), PDF outputs
+     *  say so, and "rotated" is disambiguated by extension
+     *  (video / image / PDF rotates are three different tools).
+     *  Unknown prefixes get the neutral "Hakunaa Tools", never a
+     *  wrong tool name. */
     fun toolNameFor(fileName: String): String {
-        val rest = fileName.removePrefix("hakunaa_")
-        val tool = rest.substringBefore("_").lowercase()
+        // WhatsApp files carry no hakunaa_ prefix (wa_pick_) or
+        // carry it as hakunaa_wa_* — both are WhatsApp Optimize.
+        if (fileName.startsWith("wa_") || fileName.startsWith("hakunaa_wa_")) {
+            return "WhatsApp Optimize"
+        }
+        val ext = fileName.substringAfterLast(".", "").lowercase()
+        // Strip repeated hakunaa_ prefixes (M-W1 double-prefixed
+        // files are hakunaa_hakunaa_*) before reading the tool word.
+        var rest = fileName
+        while (rest.startsWith("hakunaa_")) rest = rest.removePrefix("hakunaa_")
+        // "crf28" is the CRF tool — drop trailing digits from the
+        // tool word so prefixed numbers don't miss the mapping.
+        val tool = rest.substringBefore("_").lowercase().trimEnd { it.isDigit() }
+        val isVideo = ext in setOf(
+            "mp4", "mkv", "mov", "webm", "avi", "3gp", "m4v",
+            "ts", "flv", "wmv", "mpg"
+        )
         return when (tool) {
             "multi" -> "Multi Compress"
-            "smart" -> "Smart Compress"
+            "smart" -> if (ext == "pdf") "PDF Smart Compress" else "Smart Compress"
             "quick" -> "Quick Compress"
             "adv" -> "Advanced Compress"
+            "crf" -> "Video Compress"
             "convert" -> "Convert"
-            "rotate" -> "Rotate"
+            "converted" -> "Image Convert"
+            "rotate", "rotated" -> when {
+                ext == "pdf" -> "Rotate PDF"
+                isVideo -> "Rotate Video"
+                else -> "Rotate Image"
+            }
             "audio" -> "Video to Audio"
-            "crop" -> "Crop"
-            "cutter" -> "Cutter"
-            "thumb" -> "Thumbnail"
-            "wa" -> "WhatsApp Optimize"
-            else -> "Video Tools"
+            "crop" -> if (isVideo) "Video Crop" else "Image Crop"
+            "cropped" -> "Image Crop"
+            "cutter", "cut", "trim" -> "Cutter"
+            "thumb", "frame", "cover" -> "Thumbnail"
+            "pdf" -> "Image to PDF"
+            "compressed" -> "PDF Compress"
+            "merged" -> "PDF Merge"
+            "protected" -> "Protect PDF"
+            "unlocked" -> "Unlock PDF"
+            "signed" -> "Sign PDF"
+            "numbered" -> "Page Numbers"
+            "watermarked" -> "Watermark"
+            "organized" -> "Organize PDF"
+            "deleted" -> "Delete Pages"
+            "repaired" -> "Repair PDF"
+            "split", "page" -> "Split PDF"
+            "resized" -> if (ext == "pdf") "Resize PDF" else "Image Resize"
+            "clean" -> "Remove Metadata"
+            "target" -> "Target Size"
+            "fit" -> "Image Fit"
+            "hd" -> "Image Tools"
+            "webp" -> "Convert to WebP"
+            "avif", "heic" -> "Image Convert"
+            "dp" -> "DP Edit"
+            "edited" -> "Image Edit"
+            "image" -> "Extract Images"
+            "min" -> "Image Compress"
+            else -> "Hakunaa Tools"
         }
     }
 
-    /** Clean display name, e.g. hakunaa_smart_720p_1701500000.mp4 → "Smart 720p • .mp4". */
+    /** Clean display name, e.g. hakunaa_smart_720p_1701500000.mp4 → "Smart Compress • 720p.mp4".
+     *  v0.1.260 (audit M-W2): the old code appended " .$ext" with a
+     *  leading space (every row read " .pdf"), and its timestamp
+     *  regex only stripped 10+-digit runs, so short numeric
+     *  suffixes survived (Multi's nanoTime % 100000 → "multi
+     *  12345"). The extension is now glued on with no space, and
+     *  any trailing numeric run of 4+ digits (timestamp or nano
+     *  suffix) is stripped. Short meaningful numbers survive:
+     *  "720p" (3 digits + letter), "200 90" (DPI/quality) and
+     *  "split 1-5" are kept, because the strip only fires on a
+     *  4+-digit run. */
     private fun displayNameFor(file: File): String {
         val name = file.name
         val ext = name.substringAfterLast(".", "")
-        val rest = name.removePrefix("hakunaa_").substringBeforeLast(".")
-        // Drop the trailing timestamp digits, keep the readable part.
-        val readable = rest.replace(Regex("_?\\d{10,}.*$"), "").trim('_')
-            .replace("_", " ")
         val tool = toolNameFor(name)
+        // v0.1.260 (audit H20): WhatsApp files carry no readable
+        // name (just a timestamp), so label them by what they are.
+        val readable = when {
+            name.startsWith("wa_pick_") -> "Picked file"
+            name.startsWith("wa_img_resize_") -> "Resized image"
+            else -> {
+                var rest = name
+                while (rest.startsWith("hakunaa_") || rest.startsWith("wa_")) {
+                    rest = rest.removePrefix("hakunaa_").removePrefix("wa_")
+                }
+                rest = rest.substringBeforeLast(".")
+                // Drop the trailing timestamp / numeric suffix, keep the readable part.
+                rest.replace(Regex("_?\\d{4,}.*$"), "").trim('_')
+                    .replace("_", " ")
+            }
+        }
         return if (readable.isNotBlank() && !readable.equals(tool, ignoreCase = true)) {
             "$tool • $readable"
         } else {
             tool
-        } + if (ext.isNotBlank()) " .$ext" else ""
+        } + if (ext.isNotBlank()) ".$ext" else ""
     }
 
-    /** All cached tool outputs, newest first. */
+    /** All cached tool outputs, newest first.
+     *  v0.1.260 (audit H20): recursive — the pdf/ subdir outputs
+     *  were invisible before, and wa_* WhatsApp files are listed too. */
     fun listCacheFiles(context: Context): List<CacheFile> {
         val dir = context.cacheDir ?: return emptyList()
         val files = try {
-            dir.listFiles()?.filter { isCacheFile(it) } ?: return emptyList()
+            allCacheFiles(dir).filter { isCacheFile(it) }
         } catch (_: Throwable) {
             return emptyList()
         }
@@ -142,18 +241,19 @@ object CacheManager {
         }
     }
 
-    /** Delete every cached file older than the chosen time. Returns count deleted. */
+    /** Delete every cached file older than the chosen time. Returns count deleted.
+     *  v0.1.260 (audit H20): recursive and name-agnostic — the cache
+     *  dir is the app's private temp area, so EVERY expired file in
+     *  it is cleaned (wa_pick_ / wa_img_resize_ intermediates,
+     *  two-pass logs, thumbnails, edit/scan/book temps, download
+     *  temps, and the pdf/ subdir outputs), not just hakunaa_* in
+     *  the root. Empty directories left behind are removed too. */
     fun cleanExpired(context: Context): Int {
         val durationMs = getDurationMs(context)
         val now = System.currentTimeMillis()
         var deleted = 0
         val dir = context.cacheDir ?: return 0
-        val files = try {
-            dir.listFiles()?.filter { isCacheFile(it) } ?: return 0
-        } catch (_: Throwable) {
-            return 0
-        }
-        for (f in files) {
+        for (f in allCacheFiles(dir)) {
             try {
                 if (now - f.lastModified() > durationMs) {
                     if (f.delete()) deleted++
@@ -161,24 +261,67 @@ object CacheManager {
             } catch (_: Throwable) {
             }
         }
+        cleanEmptyDirs(dir)
         return deleted
     }
 
-    /** Kind + display name for restoring a cache file to Files. */
+    /** Remove directories left empty by the clean (trim / split /
+     *  images / jpg dirs). The cache root and the pdf/ dir are kept. */
+    private fun cleanEmptyDirs(dir: File) {
+        val children = try { dir.listFiles() } catch (_: Throwable) { null } ?: return
+        for (child in children) {
+            try {
+                if (child.isDirectory) {
+                    cleanEmptyDirs(child)
+                    if (child.name != "pdf" && (child.listFiles()?.isEmpty() == true)) {
+                        child.delete()
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    /** The cache file's own readable name: strip the hakunaa_ /
+     *  wa_ prefixes (twice — M-W1 double-prefixed files are
+     *  hakunaa_hakunaa_*) and any trailing timestamp / numeric
+     *  suffix (4+ digits, same rule as displayNameFor), so
+     *  "hakunaa_compressed_1701500000000.pdf" → "compressed" and
+     *  "hakunaa_smart_720p_1701500000000.mp4" → "smart_720p".
+     *  Short meaningful numbers survive ("720p", "split 1-5").
+     *  Returns "" when nothing readable is left. */
+    private fun cleanCacheBaseName(name: String): String {
+        var base = name.substringBeforeLast(".", name)
+        while (base.startsWith("hakunaa_") || base.startsWith("wa_")) {
+            base = base.removePrefix("hakunaa_").removePrefix("wa_")
+        }
+        base = base.replace(Regex("_?\\d{4,}.*$"), "").trim('_')
+        return base.replace(Regex("[^A-Za-z0-9._-]"), "_").trim('_')
+    }
+
+    /** Kind + display name for restoring a cache file to Files.
+     *  v0.1.260 (audit M-W9): the restore used to discard the
+     *  original name entirely — every restore became
+     *  Hakunaa_<timestamp>.<ext>, unidentifiable in Files. The
+     *  cleaned original name is now reused (see
+     *  [cleanCacheBaseName]); the generic Hakunaa_<timestamp>
+     *  name is only the fallback when nothing readable is left
+     *  (e.g. a bare timestamp file). */
     fun restoreTarget(file: File): Pair<MediaStoreSaver.Kind, String> {
         val ext = file.name.substringAfterLast(".", "").lowercase()
         val stamp = java.text.SimpleDateFormat(
             "yyyyMMdd_HHmmss", java.util.Locale.US
         ).format(java.util.Date())
+        val base = cleanCacheBaseName(file.name).ifBlank { null }
         return when (ext) {
             "mp3", "m4a", "wav", "ogg", "flac" ->
-                MediaStoreSaver.Kind.AUDIO to "Hakunaa_audio_$stamp.$ext"
+                MediaStoreSaver.Kind.AUDIO to "${base ?: "Hakunaa_audio_$stamp"}.$ext"
             "jpg", "jpeg", "png", "webp", "avif" ->
-                MediaStoreSaver.Kind.IMAGE to "Hakunaa_image_$stamp.$ext"
+                MediaStoreSaver.Kind.IMAGE to "${base ?: "Hakunaa_image_$stamp"}.$ext"
             "pdf" ->
-                MediaStoreSaver.Kind.DOCUMENT to "Hakunaa_$stamp.$ext"
+                MediaStoreSaver.Kind.DOCUMENT to "${base ?: "Hakunaa_$stamp"}.$ext"
             else ->
-                MediaStoreSaver.Kind.VIDEO to "Hakunaa_video_$stamp.${if (ext.isBlank()) "mp4" else ext}"
+                MediaStoreSaver.Kind.VIDEO to "${base ?: "Hakunaa_video_$stamp"}.${if (ext.isBlank()) "mp4" else ext}"
         }
     }
 

@@ -40,8 +40,28 @@ object MediaStoreSaver {
      *  type differs (e.g. a WebM video saved through the VIDEO kind). */
     fun save(context: Context, file: File, kind: Kind, displayName: String, mimeOverride: String? = null): Uri? {
         return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) saveViaMediaStore(context, file, kind, displayName, mimeOverride)
+            // v0.1.260 (audit H21): the file's REAL mime type wins — the
+            // Kind's default was stored even when the file was a different
+            // type (a WebM video saved as video/mp4, a WebP photo saved as
+            // image/jpeg), so the file opened in the wrong app. Derive it
+            // from the extension; the Kind default is only the fallback.
+            // An explicit mimeOverride still wins over the derivation.
+            val mime = mimeOverride
+                ?: mimeForExtension(file.name.substringAfterLast(".", "").lowercase())
+                ?: kind.mime
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) saveViaMediaStore(context, file, kind, displayName, mime)
             else saveViaFile(file, kind, displayName)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** MIME type for a file extension (e.g. "webm" → "video/webm"),
+     *  or null when unknown (caller falls back to the Kind default). */
+    private fun mimeForExtension(ext: String): String? {
+        if (ext.isBlank()) return null
+        return try {
+            android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
         } catch (_: Throwable) {
             null
         }
@@ -64,8 +84,23 @@ object MediaStoreSaver {
         }
         val uri = resolver.insert(collection, values) ?: return null
         try {
-            resolver.openOutputStream(uri)?.use { out ->
-                file.inputStream().use { it.copyTo(out) }
+            // v0.1.260 (audit M-W4): openOutputStream() can return
+            // null — the old code skipped the copy with ?.use,
+            // cleared IS_PENDING anyway and returned the URI as a
+            // success, leaving a 0-byte "saved" file. A null stream
+            // now deletes the entry and fails, and a copy that wrote
+            // 0 bytes from a non-empty source fails the same way.
+            val outStream = resolver.openOutputStream(uri) ?: run {
+                runCatching { resolver.delete(uri, null, null) }
+                return null
+            }
+            var copied = 0L
+            outStream.use { out ->
+                file.inputStream().use { copied = it.copyTo(out) }
+            }
+            if (file.length() > 0 && copied == 0L) {
+                runCatching { resolver.delete(uri, null, null) }
+                return null
             }
             ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
                 .also { resolver.update(uri, it, null, null) }
@@ -90,7 +125,15 @@ object MediaStoreSaver {
         val dest = File(dir, displayName)
         return try {
             file.copyTo(dest, overwrite = true)
-            Uri.fromFile(dest)
+            // v0.1.260 (audit M-W4, same rule as the MediaStore
+            // path): a 0-byte copy of a non-empty source is a
+            // failure, not a save.
+            if (file.length() > 0 && dest.length() == 0L) {
+                runCatching { dest.delete() }
+                null
+            } else {
+                Uri.fromFile(dest)
+            }
         } catch (_: Throwable) {
             null
         }

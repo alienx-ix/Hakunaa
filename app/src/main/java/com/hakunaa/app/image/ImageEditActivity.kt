@@ -91,7 +91,11 @@ class ImageEditActivity : AppCompatActivity() {
         Thread {
             try {
                 val file = FileUtils.copyUriToCache(this, Uri.parse(uriString), "input_image")
-                val bmp = BitmapFactory.decodeFile(file.absolutePath)
+                // v0.1.260 (audit H10): the preview is display-only
+                // (edits are applied to the FILE, not this bitmap) —
+                // decode capped at 2048px, not full-res. EXIF-aware
+                // too, so a portrait photo shows upright.
+                val bmp = FileUtils.decodeBitmapWithExif(file.absolutePath, 2048)
                 runOnUiThread {
                     if (bmp == null) {
                         Toast.makeText(this, "Couldn't open the image", Toast.LENGTH_SHORT).show()
@@ -233,10 +237,29 @@ class ImageEditActivity : AppCompatActivity() {
                 val ok = ImageCompressor.autoEnhance(input, out)
                 runOnUiThread {
                     if (ok && out.exists()) {
-                        val bmp = BitmapFactory.decodeFile(out.absolutePath)
+                        // v0.1.260 (audit H10): preview only — decode
+                        // capped at 2048px, not full-res.
+                        val bmp = FileUtils.decodeBitmapWithExif(out.absolutePath, 2048)
                         if (bmp != null) {
+                            // v0.1.260 (audit L-I4): recycle the
+                            // previous source bitmap before replacing
+                            // it, and drop the previous Auto temp file
+                            // (never the original input copy). The
+                            // pending preview is cancelled + its
+                            // generation bumped first, so no in-flight
+                            // preview thread can draw from the bitmap
+                            // being recycled (its stale post is
+                            // dropped by the gen check anyway).
+                            pendingPreview?.let { previewHandler.removeCallbacks(it) }
+                            previewGen++
+                            val oldBitmap = bitmap
+                            val oldBase = baseFile
                             baseFile = out
                             bitmap = bmp
+                            oldBitmap?.let { try { it.recycle() } catch (_: Throwable) { } }
+                            if (oldBase != null && oldBase != inputFile) {
+                                try { oldBase.delete() } catch (_: Throwable) { }
+                            }
                             displayedPreview?.recycle()
                             displayedPreview = null
                             for (t in tools) t.value = t.def

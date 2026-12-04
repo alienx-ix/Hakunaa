@@ -13,13 +13,8 @@
     <string name="card_whatsapp_subtitle">One tap — video, photo, PDF ready for WhatsApp</string>
     <string name="privacy_note">100% on-device. No account, no upload, no server.</string>
     <string name="pick_video">Pick a video</string>
-    <string name="pick_image">Pick an image</string>
-    <string name="pick_pdfs">Pick PDFs to merge</string>
     <string name="compress">Compress</string>
-    <string name="merge_pdfs">Merge PDFs</string>
-    <string name="quality_label">Quality — lower CRF = higher quality / bigger file</string>
     <string name="ready">Ready</string>
     <string name="pick_first_video">Pick a video first</string>
     <string name="pick_first_image">Pick an image first</string>
-    <string name="pick_first_pdfs">Pick at least 2 PDFs first</string>
 </resources>

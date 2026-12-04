@@ -18,13 +18,18 @@ android {
         // Latest: targets Android 16 (API 36), the newest stable Android.
         // Runs on newer Android versions too when they release.
         targetSdk = 36
-        versionCode = 259
-        versionName = "0.1.259"
+        versionCode = 260
+        versionName = "0.1.260"
     }
 
     buildTypes {
         release {
-            minifyEnabled = false
+            // v0.1.260 (audit M-C2): was false while the real
+            // (manual) build runs R8 with the same
+            // proguard-rules.pro — a Gradle build shipped the
+            // ~16 MB unshrunk DEX. Now true, so Gradle runs R8
+            // exactly like the manual build.
+            minifyEnabled = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -65,6 +70,18 @@ dependencies {
     // "Unknown encoder 'libx264'". full-gpl has x264/x265/aom.
     // GPL-3.0 applies; the repo is public, so source stays available.
     implementation("dev.ffmpegkit-maintained:ffmpeg-kit-full-gpl:8.1.9")
+
+    // Video playback: Media3 (ExoPlayer) — in-app video player for
+    // previews, Cutter, Crop and the result screens. v0.1.260
+    // (audit H24): these were missing from build.gradle, so the
+    // Gradle/AAB build (Play Store) failed — the manual build only
+    // worked because it uses pre-downloaded AARs. Version 1.4.1
+    // matches the manual build's artifacts.txt. exoplayer is the
+    // player, ui is PlayerView, common is MediaItem/Player
+    // (declared directly so a transitive change can't break it).
+    implementation("androidx.media3:media3-exoplayer:1.4.1")
+    implementation("androidx.media3:media3-ui:1.4.1")
+    implementation("androidx.media3:media3-common:1.4.1")
 
     // PDF: Apache PDFBox on Android (merge, split, image to PDF).
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")

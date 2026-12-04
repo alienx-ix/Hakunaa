@@ -224,6 +224,14 @@ class SignaturePadView @JvmOverloads constructor(
         val c = Canvas(full)
         c.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
         drawStrokes(c)
-        return Bitmap.createBitmap(full, left, top, right - left, bottom - top)
+        // v0.1.260 (audit M-P11): the full-pad bitmap leaked on
+        // every Done. Copy the cropped region into a fresh bitmap
+        // first — createBitmap(full, ...) shares the full bitmap's
+        // pixels, so recycling full would invalidate the crop —
+        // then recycle full.
+        val cropped = Bitmap.createBitmap(right - left, bottom - top, Bitmap.Config.ARGB_8888)
+        Canvas(cropped).drawBitmap(full, -left.toFloat(), -top.toFloat(), null)
+        try { full.recycle() } catch (_: Throwable) { }
+        return cropped
     }
 }

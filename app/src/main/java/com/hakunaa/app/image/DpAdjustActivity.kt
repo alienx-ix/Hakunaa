@@ -439,6 +439,36 @@ class DpAdjustActivity : AppCompatActivity() {
         }
     }
 
+    /** Scale a rect from the downsampled preview bitmap's pixels to
+     * full-res pixels (v0.1.260, audit H8). The preview bitmap is
+     * EXIF-rotated, so the full-res dimensions are EXIF-corrected
+     * too (swapped on 90°/270°). Returns the rect unchanged if the
+     * sizes can't be read. */
+    private fun scaleRectToFullRes(
+        rect: android.graphics.Rect, input: File
+    ): android.graphics.Rect {
+        val down = bitmap ?: return rect
+        if (down.width <= 0 || down.height <= 0) return rect
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(input.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return rect
+            val degrees = FileUtils.exifRotationDegrees(input.absolutePath)
+            val fullW = if (degrees == 90f || degrees == 270f) bounds.outHeight else bounds.outWidth
+            val fullH = if (degrees == 90f || degrees == 270f) bounds.outWidth else bounds.outHeight
+            val scaleX = fullW.toFloat() / down.width
+            val scaleY = fullH.toFloat() / down.height
+            android.graphics.Rect(
+                (rect.left * scaleX).toInt(),
+                (rect.top * scaleY).toInt(),
+                (rect.right * scaleX).toInt(),
+                (rect.bottom * scaleY).toInt()
+            )
+        } catch (_: Throwable) {
+            rect
+        }
+    }
+
     /** Save tap (v0.1.135, Batch 19): render the picked frame
      *  full-res, then show a PREVIEW of the cropped result — the
      *  user sees the actual DP before it is saved. Saving happens
@@ -457,7 +487,13 @@ class DpAdjustActivity : AppCompatActivity() {
                 // Crop tool (v0.1.133, Batch 17): the frame the
                 // user picked, in bitmap pixels — Circle masks it
                 // with the outer area, Square saves the crop.
-                val rect = adjustView.getCropRectPx()
+                // v0.1.260 (audit H8): the rect is in the DOWNSAMPLED
+                // bitmap's pixels (≤1600px), but dpCircleRect /
+                // dpSquareRect decode the FULL-RES file — passing the
+                // rect raw saved the wrong region (a centred frame on
+                // a 4000×3000 photo saved a top-left quarter-sized
+                // region). Scale it to full-res pixels first.
+                val rect = scaleRectToFullRes(adjustView.getCropRectPx(), input)
                 val ok = if (circle) {
                     ImageCompressor.dpCircleRect(
                         input, outFile, rect.left, rect.top, rect.width(),

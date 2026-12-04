@@ -298,9 +298,27 @@ class ImageCropActivity : AppCompatActivity() {
                     File(cacheDir, "hakunaa_cropped_${System.currentTimeMillis()}.jpg")
                 }
                 val ok = if (circleMode) {
-                    val size = minOf(rect.width(), rect.height())
+                    // v0.1.260 (audit H9): the rect is in the RAW
+                    // bitmap's pixels, but dpCircleRect decodes
+                    // EXIF-aware — on a rotated photo the rect landed
+                    // on the wrong region. Map it to EXIF-corrected
+                    // coordinates first. Only when rotation == 0
+                    // (sourceFile is the original file); a
+                    // user-rotated source is a fresh temp JPEG with no
+                    // EXIF, so its pixels already match the rect.
+                    val mapped = if (rotation == 0f) {
+                        val bmp = bitmap
+                        if (bmp != null && inputFile != null) {
+                            FileUtils.mapRectForExif(
+                                rect,
+                                FileUtils.exifOrientation(inputFile!!.absolutePath),
+                                bmp.width, bmp.height
+                            )
+                        } else rect
+                    } else rect
+                    val size = minOf(mapped.width(), mapped.height())
                     ImageCompressor.dpCircleRect(
-                        sourceFile, out, rect.left, rect.top, size, dpBackground, dpBgColor
+                        sourceFile, out, mapped.left, mapped.top, size, dpBackground, dpBgColor
                     )
                 } else {
                     ImageCompressor.crop(sourceFile, out, rect.left, rect.top, rect.right, rect.bottom)
@@ -308,21 +326,50 @@ class ImageCropActivity : AppCompatActivity() {
                 runOnUiThread {
                     saving = false
                     if (ok) {
-                        val saved = MediaStoreSaver.save(
-                            this, out, MediaStoreSaver.Kind.IMAGE, out.name,
-                            ImageCompressor.formatOf(out).mime
+                        // v0.1.260 (audit M-I3): preview BEFORE save,
+                        // like every sibling tool (Resize/Convert/Fit
+                        // show FullPreviewDialog first; DP Adjust shows
+                        // a zoomable preview). The crop used to save
+                        // straight to Pictures with no chance to see
+                        // the exact result. Save happens ONLY on the
+                        // Save tap inside the preview; dismissing it
+                        // saves nothing (the cache file is left for
+                        // CacheManager to clean up).
+                        val srcSize = sourceFile.length()
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeFile(sourceFile.absolutePath, bounds)
+                        val savingPct = if (srcSize > 0) ((1.0 - out.length().toDouble() / srcSize.toDouble()) * 100.0).toInt().coerceIn(0, 100) else 0
+                        val result = ImageCompressor.LevelResult(
+                            label = if (circleMode) "DP Circle" else "Cropped",
+                            format = ImageCompressor.formatOf(out),
+                            quality = 0,
+                            file = out,
+                            size = out.length(),
+                            savingPercent = savingPct
                         )
-                        if (saved != null) {
-                            // Professional Saved popup on EVERY save
-                            // (v0.1.124) — Crop / Fit to social / DP.
-                            tvStatus.text = ""
-                            SavedDialog.show(
-                                this, out, saved,
-                                ImageCompressor.formatOf(out), inputFile
+                        FullPreviewDialog(
+                            this, sourceFile, result, srcSize,
+                            ImageCompressor.formatOf(sourceFile),
+                            bounds.outWidth, bounds.outHeight
+                        ) {
+                            // Save ONLY here — the user tapped Save
+                            // in the preview.
+                            val saved = MediaStoreSaver.save(
+                                this, out, MediaStoreSaver.Kind.IMAGE, out.name,
+                                ImageCompressor.formatOf(out).mime
                             )
-                        } else {
-                            tvStatus.text = "Done, but couldn't save to Pictures — please try again"
-                        }
+                            if (saved != null) {
+                                // Professional Saved popup on EVERY save
+                                // (v0.1.124) — Crop / Fit to social / DP.
+                                tvStatus.text = ""
+                                SavedDialog.show(
+                                    this, out, saved,
+                                    ImageCompressor.formatOf(out), inputFile
+                                )
+                            } else {
+                                tvStatus.text = "Done, but couldn't save to Pictures — please try again"
+                            }
+                        }.show()
                     } else {
                         tvStatus.text = "Crop failed — try again"
                     }

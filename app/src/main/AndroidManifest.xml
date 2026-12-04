@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <!-- v0.1.260 (audit L-C1): Files queries MediaStore.Audio
+         (FilesActivity) but only VIDEO + IMAGES were declared. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.CAMERA" />
@@ -16,6 +19,7 @@
     <application
         android:name=".core.HakunaaApp"
         android:allowBackup="true"
+        android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:extractNativeLibs="false"
@@ -30,14 +34,22 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <activity android:name=".pdf.PdfToolsActivity" android:exported="false" />
-        <activity android:name=".image.ImageCompressActivity" android:exported="false" />
-        <activity android:name=".image.ImageToolActivity" android:exported="false" />
-        <activity android:name=".image.ImageCropActivity" android:exported="false" />
-        <activity android:name=".image.DpAdjustActivity" android:exported="false" />
-        <activity android:name=".image.ImageToPdfActivity" android:exported="false" />
-        <activity android:name=".image.ImageEditActivity" android:exported="false" />
-        <activity android:name=".video.VideoCompressActivity" android:exported="false" />
+        <activity android:name=".pdf.PdfToolsActivity" android:exported="false"
+            android:screenOrientation="portrait" />
+        <activity android:name=".image.ImageCompressActivity" android:exported="false"
+            android:screenOrientation="portrait" />
+        <activity android:name=".image.ImageToolActivity" android:exported="false"
+            android:screenOrientation="portrait" />
+        <activity android:name=".image.ImageCropActivity" android:exported="false"
+            android:screenOrientation="portrait" />
+        <activity android:name=".image.DpAdjustActivity" android:exported="false"
+            android:screenOrientation="portrait" />
+        <activity android:name=".image.ImageToPdfActivity" android:exported="false"
+            android:screenOrientation="portrait" />
+        <activity android:name=".image.ImageEditActivity" android:exported="false"
+            android:screenOrientation="portrait" />
+        <activity android:name=".video.VideoCompressActivity" android:exported="false"
+            android:screenOrientation="portrait" />
         <activity android:name=".video.VideoToolsActivity" android:exported="false"
             android:screenOrientation="portrait" />
         <!-- v0.1.225: portrait lock (Multi audit, CRITICAL) — rotation
@@ -52,7 +64,8 @@
             android:name=".video.MultiCompressService"
             android:exported="false"
             android:foregroundServiceType="mediaProcessing" />
-        <activity android:name=".whatsapp.WhatsAppOptimizeActivity" android:exported="false" />
+        <activity android:name=".whatsapp.WhatsAppOptimizeActivity" android:exported="false"
+            android:screenOrientation="portrait" />
         <activity android:name=".files.FilesActivity" android:exported="false"
             android:screenOrientation="portrait" />
         <activity android:name=".scanner.ScannerActivity" android:exported="false"

@@ -14,6 +14,7 @@ import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
 import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
 import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
 import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
+import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import com.tom_roush.pdfbox.multipdf.LayerUtility
@@ -34,16 +35,32 @@ import java.io.FileOutputStream
  * Extract Images, Sign, Repair and Resize Pages are all here.
  */
 object PdfTools {
-    /** Merge [inputs] in order into [output]. Returns true on success. */
+    /** Merge [inputs] in order into [output]. Returns true on success.
+     *  v0.1.260 (audit H15): the input streams are closed explicitly
+     *  (they leaked before — the only unclosed streams in this file),
+     *  and a FAILED merge deletes the output — a half-written file is
+     *  a corrupt PDF, never a result, and must not linger in Cache. */
     fun merge(inputs: List<File>, output: File): Boolean {
+        val streams = mutableListOf<java.io.InputStream>()
         return try {
             val merger = PDFMergerUtility()
-            inputs.forEach { merger.addSource(FileInputStream(it)) }
+            inputs.forEach { file ->
+                val stream = FileInputStream(file)
+                streams.add(stream)
+                merger.addSource(stream)
+            }
             merger.destinationFileName = output.absolutePath
             merger.mergeDocuments(null)
             true
         } catch (_: Throwable) {
+            // A failed merge leaves a half-written (corrupt) output —
+            // delete it so it never shows up as a result or in Cache.
+            try { output.delete() } catch (_: Throwable) { }
             false
+        } finally {
+            for (stream in streams) {
+                try { stream.close() } catch (_: Throwable) { }
+            }
         }
     }
 
@@ -65,6 +82,12 @@ object PdfTools {
                 }
             }
         } catch (_: Throwable) {
+            // A failed split must not leave invisible part files
+            // behind (v0.1.260, audit M-P9): delete every part
+            // already written — they are unusable on their own.
+            for (f in created) {
+                try { f.delete() } catch (_: Throwable) { }
+            }
             return emptyList()
         }
         return created
@@ -267,6 +290,10 @@ object PdfTools {
         var bestReplaced = -1
         var bestNote = ""
         var bestSize = Long.MAX_VALUE
+        // Best candidate whose rename/copy to [output] failed —
+        // kept on disk (never deleted) until a smaller one
+        // replaces it (v0.1.260, audit M-P13).
+        var keptCandidate: File? = null
         // Try every level and keep the smallest output.
         for ((dpi, quality, note) in attempts) {
             val candidate = File(
@@ -282,11 +309,44 @@ object PdfTools {
             if (size < inputSize && size < bestSize) {
                 // This is the smallest so far — keep it, drop the old best.
                 try { output.delete() } catch (_: Throwable) { }
-                try { candidate.renameTo(output) } catch (_: Throwable) { }
-                if (output.exists()) {
+                val renamed = try { candidate.renameTo(output) } catch (_: Throwable) { false }
+                var haveOutput = renamed && output.exists() && output.length() == size
+                if (!haveOutput) {
+                    // renameTo can fail (e.g. across filesystems) —
+                    // fall back to a stream copy instead of losing
+                    // the best result (v0.1.260, audit M-P13, L-W11).
+                    haveOutput = try {
+                        candidate.inputStream().use { inp ->
+                            FileOutputStream(output).use { out -> inp.copyTo(out) }
+                        }
+                        output.exists() && output.length() == size
+                    } catch (_: Throwable) {
+                        false
+                    }
+                }
+                if (haveOutput) {
+                    // A previously kept candidate is superseded.
+                    keptCandidate?.let { old ->
+                        if (old != candidate) try { old.delete() } catch (_: Throwable) { }
+                    }
+                    keptCandidate = null
+                    try { candidate.delete() } catch (_: Throwable) { }
                     bestReplaced = replaced
                     bestNote = note
                     bestSize = output.length()
+                } else {
+                    // Both rename and copy failed — KEEP the
+                    // candidate file (do NOT delete it) and do NOT
+                    // claim "already": a smaller result exists, it
+                    // just could not be moved to [output]. It stays
+                    // at its _try path until the cache expires.
+                    keptCandidate?.let { old ->
+                        if (old != candidate) try { old.delete() } catch (_: Throwable) { }
+                    }
+                    keptCandidate = candidate
+                    bestReplaced = replaced
+                    bestNote = note
+                    bestSize = size
                 }
             } else {
                 try { candidate.delete() } catch (_: Throwable) { }
@@ -503,57 +563,65 @@ object PdfTools {
         if (!needsDownscale && !needsReencode) return null
         return try {
             val bitmap = image.image ?: return null
-            val scaled = if (needsDownscale) {
-                val scale = minOf(
-                    maxW / bitmap.width.toFloat(),
-                    maxH / bitmap.height.toFloat()
-                )
-                Bitmap.createScaledBitmap(
-                    bitmap,
-                    (bitmap.width * scale).toInt().coerceAtLeast(1),
-                    (bitmap.height * scale).toInt().coerceAtLeast(1),
-                    true
-                )
-            } else {
-                bitmap
-            }
-            // v0.1.178 FIX (v0.1.177 regression — 26% became 1%):
-            // pick the better codec per image by comparing the
-            // ACTUAL factory outputs. v0.1.177 measured PNG bytes
-            // (which use per-row filters) as a proxy for
-            // LosslessFactory, but LosslessFactory writes raw RGB +
-            // Flate with NO predictor, so it was far bigger than the
-            // proxy said. Now both real outputs are created and
-            // their true stream lengths compared; the loser is
-            // closed (the pattern LosslessFactory itself uses, and
-            // PDFBox does not write unreferenced objects, verified
-            // by test — so no bloat). Photos win as JPEG;
-            // screenshots / line art win lossless. Lossless is only
-            // attempted for modest opaque sizes (<= 3 MP, no alpha)
-            // — for huge photos JPEG wins anyway and Flate would be
-            // very slow.
-            val jpeg = try { JPEGFactory.createFromImage(doc, scaled, quality) } catch (_: Throwable) { null }
-            var result = jpeg
-            val scaledPixels = scaled.width.toLong() * scaled.height.toLong()
-            if (!scaled.hasAlpha() && scaledPixels <= 3_000_000L) {
-                val lossless = try { LosslessFactory.createFromImage(doc, scaled) } catch (_: Throwable) { null }
-                if (lossless != null) {
-                    if (jpeg == null) {
-                        result = lossless
-                    } else {
-                        val jpegSize = try { jpeg.getCOSStream().getLength() } catch (_: Throwable) { -1L }
-                        val losslessSize = try { lossless.getCOSStream().getLength() } catch (_: Throwable) { -1L }
-                        if (losslessSize > 0 && (jpegSize <= 0 || losslessSize < jpegSize)) {
-                            try { jpeg.getCOSStream().close() } catch (_: Throwable) { }
+            try {
+                val scaled = if (needsDownscale) {
+                    val scale = minOf(
+                        maxW / bitmap.width.toFloat(),
+                        maxH / bitmap.height.toFloat()
+                    )
+                    Bitmap.createScaledBitmap(
+                        bitmap,
+                        (bitmap.width * scale).toInt().coerceAtLeast(1),
+                        (bitmap.height * scale).toInt().coerceAtLeast(1),
+                        true
+                    )
+                } else {
+                    bitmap
+                }
+                // v0.1.178 FIX (v0.1.177 regression — 26% became 1%):
+                // pick the better codec per image by comparing the
+                // ACTUAL factory outputs. v0.1.177 measured PNG bytes
+                // (which use per-row filters) as a proxy for
+                // LosslessFactory, but LosslessFactory writes raw RGB +
+                // Flate with NO predictor, so it was far bigger than the
+                // proxy said. Now both real outputs are created and
+                // their true stream lengths compared; the loser is
+                // closed (the pattern LosslessFactory itself uses, and
+                // PDFBox does not write unreferenced objects, verified
+                // by test — so no bloat). Photos win as JPEG;
+                // screenshots / line art win lossless. Lossless is only
+                // attempted for modest opaque sizes (<= 3 MP, no alpha)
+                // — for huge photos JPEG wins anyway and Flate would be
+                // very slow.
+                val jpeg = try { JPEGFactory.createFromImage(doc, scaled, quality) } catch (_: Throwable) { null }
+                var result = jpeg
+                val scaledPixels = scaled.width.toLong() * scaled.height.toLong()
+                if (!scaled.hasAlpha() && scaledPixels <= 3_000_000L) {
+                    val lossless = try { LosslessFactory.createFromImage(doc, scaled) } catch (_: Throwable) { null }
+                    if (lossless != null) {
+                        if (jpeg == null) {
                             result = lossless
                         } else {
-                            try { lossless.getCOSStream().close() } catch (_: Throwable) { }
+                            val jpegSize = try { jpeg.getCOSStream().getLength() } catch (_: Throwable) { -1L }
+                            val losslessSize = try { lossless.getCOSStream().getLength() } catch (_: Throwable) { -1L }
+                            if (losslessSize > 0 && (jpegSize <= 0 || losslessSize < jpegSize)) {
+                                try { jpeg.getCOSStream().close() } catch (_: Throwable) { }
+                                result = lossless
+                            } else {
+                                try { lossless.getCOSStream().close() } catch (_: Throwable) { }
+                            }
                         }
                     }
                 }
+                if (scaled !== bitmap) scaled.recycle()
+                result
+            } finally {
+                // v0.1.260 (audit H14): the decoded image bitmap leaked —
+                // every image in every page stayed in memory until GC.
+                // Recycle it now that the factories have encoded it
+                // into the PDF stream (they copy the pixels synchronously).
+                try { bitmap.recycle() } catch (_: Throwable) { }
             }
-            if (scaled !== bitmap) scaled.recycle()
-            result
         } catch (_: Throwable) {
             null
         }
@@ -585,23 +653,29 @@ object PdfTools {
             PDDocument().use { doc ->
                 for (imageFile in imageFiles) {
                     val bitmap = BitmapFactory.decodeFile(imageFile.absolutePath) ?: return false
-                    val page = PDPage(pageRect)
-                    doc.addPage(page)
-                    val image = LosslessFactory.createFromImage(doc, bitmap)
-                    PDPageContentStream(doc, page).use { content ->
-                        val pageWidth = page.mediaBox.width
-                        val pageHeight = page.mediaBox.height
-                        val scale = minOf(
-                            pageWidth / bitmap.width.toFloat(),
-                            pageHeight / bitmap.height.toFloat()
-                        ) * 0.95f
-                        val width = bitmap.width * scale
-                        val height = bitmap.height * scale
-                        val x = (pageWidth - width) / 2f
-                        val y = (pageHeight - height) / 2f
-                        content.drawImage(image, x, y, width, height)
+                    try {
+                        val page = PDPage(pageRect)
+                        doc.addPage(page)
+                        val image = LosslessFactory.createFromImage(doc, bitmap)
+                        PDPageContentStream(doc, page).use { content ->
+                            val pageWidth = page.mediaBox.width
+                            val pageHeight = page.mediaBox.height
+                            val scale = minOf(
+                                pageWidth / bitmap.width.toFloat(),
+                                pageHeight / bitmap.height.toFloat()
+                            ) * 0.95f
+                            val width = bitmap.width * scale
+                            val height = bitmap.height * scale
+                            val x = (pageWidth - width) / 2f
+                            val y = (pageHeight - height) / 2f
+                            content.drawImage(image, x, y, width, height)
+                        }
+                    } finally {
+                        // (v0.1.260, audit L-P6): recycle even when
+                        // the image factory throws — the old code
+                        // only recycled after a successful draw.
+                        try { bitmap.recycle() } catch (_: Throwable) { }
                     }
-                    bitmap.recycle()
                 }
                 doc.save(output)
             }
@@ -677,25 +751,37 @@ object PdfTools {
             PDDocument().use { doc ->
                 for (imageFile in imageFiles) {
                     val original = BitmapFactory.decodeFile(imageFile.absolutePath) ?: return false
-                    val bitmap = downscaleForPrint(original, maxSidePx)
-                    if (bitmap != original) original.recycle()
-                    val page = PDPage(pageRect)
-                    doc.addPage(page)
-                    val image = JPEGFactory.createFromImage(doc, bitmap, jpegQuality)
-                    PDPageContentStream(doc, page).use { content ->
-                        val pageWidth = page.mediaBox.width
-                        val pageHeight = page.mediaBox.height
-                        val scale = minOf(
-                            pageWidth / bitmap.width.toFloat(),
-                            pageHeight / bitmap.height.toFloat()
-                        ) * 0.95f
-                        val width = bitmap.width * scale
-                        val height = bitmap.height * scale
-                        val x = (pageWidth - width) / 2f
-                        val y = (pageHeight - height) / 2f
-                        content.drawImage(image, x, y, width, height)
+                    try {
+                        val bitmap = downscaleForPrint(original, maxSidePx)
+                        try {
+                            val page = PDPage(pageRect)
+                            doc.addPage(page)
+                            val image = JPEGFactory.createFromImage(doc, bitmap, jpegQuality)
+                            PDPageContentStream(doc, page).use { content ->
+                                val pageWidth = page.mediaBox.width
+                                val pageHeight = page.mediaBox.height
+                                val scale = minOf(
+                                    pageWidth / bitmap.width.toFloat(),
+                                    pageHeight / bitmap.height.toFloat()
+                                ) * 0.95f
+                                val width = bitmap.width * scale
+                                val height = bitmap.height * scale
+                                val x = (pageWidth - width) / 2f
+                                val y = (pageHeight - height) / 2f
+                                content.drawImage(image, x, y, width, height)
+                            }
+                        } finally {
+                            // (v0.1.260, audit L-P6): recycle the
+                            // downscaled copy even when the factory
+                            // throws; the original is recycled by
+                            // the outer finally below.
+                            if (bitmap !== original) {
+                                try { bitmap.recycle() } catch (_: Throwable) { }
+                            }
+                        }
+                    } finally {
+                        try { original.recycle() } catch (_: Throwable) { }
                     }
-                    bitmap.recycle()
                 }
                 doc.save(output)
             }
@@ -736,6 +822,11 @@ object PdfTools {
                         page.rotation = (page.rotation + degrees) % 360
                     }
                 } else {
+                    // (v0.1.260, audit L-P11): bounds-check the
+                    // single-page path — getPage throws out of
+                    // range, and this path is only called with null
+                    // today, so the check is latent protection.
+                    if (pageOneBased < 1 || pageOneBased > doc.numberOfPages) return false
                     val page = doc.getPage(pageOneBased - 1)
                     page.rotation = (page.rotation + degrees) % 360
                 }
@@ -809,9 +900,6 @@ object PdfTools {
                 val r = (opts.colorRgb shr 16) and 0xFF
                 val g = (opts.colorRgb shr 8) and 0xFF
                 val bl = opts.colorRgb and 0xFF
-                val angle = Math.toRadians(opts.rotationDeg.toDouble())
-                val cos = kotlin.math.cos(angle).toFloat()
-                val sin = kotlin.math.sin(angle).toFloat()
                 for (index in 0 until total) {
                     val pageNum = index + 1
                     if (pageNum < opts.fromPage || pageNum > to) continue
@@ -819,25 +907,51 @@ object PdfTools {
                         val page = doc.getPage(index)
                         val box = page.cropBox
                         val textW = font.getStringWidth(text) / 1000f * size
-                        // Centre point of the text, in page coordinates.
+                        // Rotation-aware (v0.1.260, audit M-P8):
+                        // the stamp used to be placed in unrotated
+                        // cropBox space, so on a 90°/270° page it
+                        // landed rotated/misplaced. Work in DISPLAY
+                        // coords (as the user sees the page) and
+                        // convert to PDF coords — the same conversion
+                        // pageNumbers already uses.
+                        val rot = ((page.rotation % 360) + 360) % 360
+                        val dispW = if (rot == 90 || rot == 270) box.height else box.width
+                        val dispH = if (rot == 90 || rot == 270) box.width else box.height
                         val margin = 36f
-                        val cx = when (opts.position) {
-                            4, 6 -> box.lowerLeftX + margin + textW / 2f
-                            5, 7 -> box.lowerLeftX + box.width - margin - textW / 2f
-                            else -> box.lowerLeftX + box.width / 2f
+                        // Wanted centre in DISPLAY coords (from the
+                        // top-left of the page as the user sees it).
+                        val dcx = when (opts.position) {
+                            4, 6 -> margin + textW / 2f
+                            5, 7 -> dispW - margin - textW / 2f
+                            else -> dispW / 2f
                         }
-                        val cy = when (opts.position) {
-                            2 -> box.lowerLeftY + box.height - margin - size / 2f
-                            3 -> box.lowerLeftY + margin + size / 2f
-                            4, 5 -> box.lowerLeftY + box.height - margin - size / 2f
-                            6, 7 -> box.lowerLeftY + margin + size / 2f
-                            else -> box.lowerLeftY + box.height / 2f
+                        val dcy = when (opts.position) {
+                            2 -> margin + size / 2f
+                            3 -> dispH - margin - size / 2f
+                            4, 5 -> margin + size / 2f
+                            6, 7 -> dispH - margin - size / 2f
+                            else -> dispH / 2f
                         }
+                        // Display centre -> PDF user-space point.
+                        val cx: Float
+                        val cy: Float
+                        when (rot) {
+                            90 -> { cx = box.lowerLeftX + (dispH - dcy); cy = box.lowerLeftY + dcx }
+                            180 -> { cx = box.lowerLeftX + (dispW - dcx); cy = box.lowerLeftY + dcy }
+                            270 -> { cx = box.lowerLeftX + dcy; cy = box.lowerLeftY + (dispW - dcx) }
+                            else -> { cx = box.lowerLeftX + dcx; cy = box.lowerLeftY + (dispH - dcy) }
+                        }
+                        // Text matrix angle in PDF space: the viewer
+                        // adds the page rotation on top, so subtract
+                        // it here to land at the wanted visual angle.
+                        val pdfAngle = Math.toRadians((opts.rotationDeg - rot).toDouble())
+                        val pdfCos = kotlin.math.cos(pdfAngle).toFloat()
+                        val pdfSin = kotlin.math.sin(pdfAngle).toFloat()
                         // Text origin = centre moved back half the width
                         // along the rotated text direction, so the text is
                         // centred on (cx, cy) whatever the rotation is.
-                        val ox = cx - (textW / 2f) * cos
-                        val oy = cy - (textW / 2f) * sin
+                        val ox = cx - (textW / 2f) * pdfCos
+                        val oy = cy - (textW / 2f) * pdfSin
                         PDPageContentStream(
                             doc, page,
                             PDPageContentStream.AppendMode.APPEND, true, true
@@ -849,7 +963,7 @@ object PdfTools {
                             content.beginText()
                             content.setFont(font, size)
                             content.setTextMatrix(
-                                Matrix.getRotateInstance(angle, ox, oy)
+                                Matrix.getRotateInstance(pdfAngle, ox, oy)
                             )
                             content.showText(text)
                             content.endText()
@@ -987,6 +1101,9 @@ object PdfTools {
      * Returns the number of pages removed, or -1 on failure.
      */
     fun deletePages(input: File, output: File, pages: Set<Int>): Int {
+        // (v0.1.260, audit L-P12): an empty set deletes nothing —
+        // return without loading the document or saving a full copy.
+        if (pages.isEmpty()) return 0
         return try {
             var removed = 0
             PDDocument.load(input).use { doc ->
@@ -1036,12 +1153,16 @@ object PdfTools {
      */
     fun extractImages(input: File, outputDir: File): List<File> {
         val created = mutableListOf<File>()
+        // Identity keys of images already extracted (v0.1.260,
+        // audit M-P12): a logo repeated on every page is one
+        // stored stream — extract it once, not once per page.
+        val seen = mutableSetOf<String>()
         try {
             PDDocument.load(input).use { doc ->
                 var index = 1
                 for (page in doc.pages) {
                     index = extractImagesFromResources(
-                        page.resources, outputDir, index, created
+                        page.resources, outputDir, index, created, seen
                     )
                 }
             }
@@ -1055,7 +1176,8 @@ object PdfTools {
         resources: PDResources?,
         outputDir: File,
         startIndex: Int,
-        created: MutableList<File>
+        created: MutableList<File>,
+        seen: MutableSet<String>
     ): Int {
         if (resources == null) return startIndex
         var index = startIndex
@@ -1069,6 +1191,17 @@ object PdfTools {
             when (xObject) {
                 is PDImageXObject -> {
                     try {
+                        // Dedupe (v0.1.260, audit M-P12): the same
+                        // embedded image has one stored stream, so
+                        // identical bytes hash identically — skip
+                        // repeats. A null key means the identity
+                        // could not be read; extract it (safe).
+                        val key = try {
+                            imageIdentityKey(xObject.cosStream)
+                        } catch (_: Throwable) {
+                            null
+                        }
+                        if (key != null && !seen.add(key)) continue
                         val suffix = try {
                             xObject.suffix?.lowercase() ?: "png"
                         } catch (_: Throwable) {
@@ -1077,13 +1210,20 @@ object PdfTools {
                         val ext = if (suffix == "jpg" || suffix == "jpeg") "jpg" else "png"
                         val out = File(outputDir, "hakunaa_image_$index.$ext")
                         val bitmap = xObject.image ?: continue
-                        val stream = java.io.FileOutputStream(out)
-                        stream.use {
-                            bitmap.compress(
-                                if (ext == "jpg") Bitmap.CompressFormat.JPEG
-                                else Bitmap.CompressFormat.PNG,
-                                90, it
-                            )
+                        try {
+                            val stream = java.io.FileOutputStream(out)
+                            stream.use {
+                                bitmap.compress(
+                                    if (ext == "jpg") Bitmap.CompressFormat.JPEG
+                                    else Bitmap.CompressFormat.PNG,
+                                    90, it
+                                )
+                            }
+                        } finally {
+                            // Recycle even when compress throws
+                            // (v0.1.260, audit M-P12) — the decoded
+                            // bitmap leaked on every image before.
+                            try { bitmap.recycle() } catch (_: Throwable) { }
                         }
                         created.add(out)
                         index++
@@ -1092,7 +1232,7 @@ object PdfTools {
                     }
                 }
                 is PDFormXObject -> index = extractImagesFromResources(
-                    xObject.resources, outputDir, index, created
+                    xObject.resources, outputDir, index, created, seen
                 )
             }
         }
@@ -1140,12 +1280,26 @@ object PdfTools {
                 val base = input.nameWithoutExtension
                 for (page in 0 until doc.numberOfPages) {
                     val bitmap = renderer.renderImageWithDPI(page, dpi)
-                    val out = File(outputDir, "${base}_page${page + 1}.jpg")
-                    FileOutputStream(out).use { stream ->
-                        bitmap.compress(Bitmap.CompressFormat.JPEG, 90, stream)
+                    var out: File? = null
+                    try {
+                        out = File(outputDir, "${base}_page${page + 1}.jpg")
+                        FileOutputStream(out).use { stream ->
+                            bitmap.compress(Bitmap.CompressFormat.JPEG, 90, stream)
+                        }
+                        created.add(out)
+                    } catch (e: Throwable) {
+                        // A failed page leaves a partial JPG — delete
+                        // it so the caller only ever sees complete
+                        // pages, then let the outer catch return the
+                        // pages converted so far (v0.1.260, M-P10).
+                        try { out?.delete() } catch (_: Throwable) { }
+                        throw e
+                    } finally {
+                        // Recycle even when compress throws (v0.1.260,
+                        // audit M-P10) — the old code only recycled
+                        // after a successful compress.
+                        try { bitmap.recycle() } catch (_: Throwable) { }
                     }
-                    bitmap.recycle()
-                    created.add(out)
                 }
             }
             created
@@ -1158,6 +1312,23 @@ object PdfTools {
      * Extract TXT: pull all text out of the PDF. Returns the text,
      * or null on failure. The caller saves it as a .txt file.
      */
+
+    /**
+     * True if [input] is a password-locked PDF (v0.1.260, audit
+     * L-P10): loading it without a password throws
+     * InvalidPasswordException. A corrupt or unreadable file
+     * returns false — the caller reports its own failure for
+     * those, so "locked" is never claimed on a guess.
+     */
+    fun isLocked(input: File): Boolean {
+        return try {
+            PDDocument.load(input).use { false }
+        } catch (e: InvalidPasswordException) {
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
 
     /**
      * Protect PDF: lock the PDF with a user [password]. Anyone
@@ -1260,16 +1431,28 @@ object PdfTools {
                     val layer = LayerUtility(dst)
                     for (page in src.pages) {
                         val srcBox = page.mediaBox
+                        // Rotation-aware (v0.1.260, audit M-P8):
+                        // importPageAsForm bakes the page rotation
+                        // into the form (verified in the PDFBox
+                        // bytecode: it applies the page's rotation
+                        // to the form matrix), so the form renders
+                        // at the DISPLAYED size — swapped for
+                        // 90°/270°. Fit by the displayed size, not
+                        // the raw mediaBox, or a rotated page
+                        // overflows the target.
+                        val rot = ((page.rotation % 360) + 360) % 360
+                        val dispW = if (rot == 90 || rot == 270) srcBox.height else srcBox.width
+                        val dispH = if (rot == 90 || rot == 270) srcBox.width else srcBox.height
                         val form = layer.importPageAsForm(src, page)
                         val newPage = PDPage(target)
                         dst.addPage(newPage)
                         val fitScale = minOf(
-                            target.width / srcBox.width,
-                            target.height / srcBox.height
+                            target.width / dispW,
+                            target.height / dispH
                         )
                         val scale = if (fit) fitScale else minOf(fitScale, 1f)
-                        val w = srcBox.width * scale
-                        val h = srcBox.height * scale
+                        val w = dispW * scale
+                        val h = dispH * scale
                         val x = (target.width - w) / 2f
                         val y = (target.height - h) / 2f
                         PDPageContentStream(dst, newPage).use { cs ->
@@ -1290,14 +1473,23 @@ object PdfTools {
     }
 
     /** Page info for the Sign screen: (pageCount, widthPt, heightPt)
-     * of [pageIndex] (0-based), or null if the file won't open. */
+     * of [pageIndex] (0-based), or null if the file won't open.
+     * Width/height are the DISPLAYED size (v0.1.260, audit M-P8):
+     * PDFRenderer renders pages rotation-applied, so a 90°/270°
+     * rotated page shows W/H swapped — Sign, the Page Numbers
+     * paper and the Resize preview all need the displayed size,
+     * not the raw mediaBox. */
     fun pageInfo(input: File, pageIndex: Int): Triple<Int, Float, Float>? {
         return try {
             PDDocument.load(input).use { doc ->
                 val total = doc.numberOfPages
                 if (pageIndex !in 0 until total) return null
-                val box = doc.getPage(pageIndex).mediaBox
-                Triple(total, box.width, box.height)
+                val page = doc.getPage(pageIndex)
+                val box = page.mediaBox
+                val rot = ((page.rotation % 360) + 360) % 360
+                val w = if (rot == 90 || rot == 270) box.height else box.width
+                val h = if (rot == 90 || rot == 270) box.width else box.height
+                Triple(total, w, h)
             }
         } catch (_: Throwable) {
             null
@@ -1317,18 +1509,26 @@ object PdfTools {
         return try {
             val bitmap = BitmapFactory.decodeFile(signaturePng.absolutePath)
                 ?: return false
-            PDDocument.load(input).use { doc ->
-                val page = doc.getPage(pageIndex)
-                val img = LosslessFactory.createFromImage(doc, bitmap)
-                PDPageContentStream(
-                    doc, page,
-                    PDPageContentStream.AppendMode.APPEND, true, true
-                ).use { cs ->
-                    cs.drawImage(img, x, y, w, h)
+            try {
+                PDDocument.load(input).use { doc ->
+                    val page = doc.getPage(pageIndex)
+                    val img = LosslessFactory.createFromImage(doc, bitmap)
+                    PDPageContentStream(
+                        doc, page,
+                        PDPageContentStream.AppendMode.APPEND, true, true
+                    ).use { cs ->
+                        cs.drawImage(img, x, y, w, h)
+                    }
+                    doc.save(output)
                 }
-                doc.save(output)
+                true
+            } finally {
+                // (v0.1.260, audit L-P6): the decoded bitmap
+                // leaked — the factory copies the pixels
+                // synchronously, so it can be recycled once the
+                // document is saved (or the factory throws).
+                try { bitmap.recycle() } catch (_: Throwable) { }
             }
-            true
         } catch (_: Throwable) {
             false
         }
@@ -1391,7 +1591,14 @@ object PdfTools {
         return try {
             PDDocument.load(input).use { doc ->
                 if (pageIndex !in 0 until doc.numberOfPages) return null
-                val pageW = doc.getPage(pageIndex).mediaBox.width
+                val page = doc.getPage(pageIndex)
+                val box = page.mediaBox
+                // Rotation-aware (v0.1.260, audit M-P8): the
+                // renderer applies the page rotation, so the
+                // bitmap's width is the DISPLAYED width — size
+                // the DPI from that, not the raw mediaBox.
+                val rot = ((page.rotation % 360) + 360) % 360
+                val pageW = if (rot == 90 || rot == 270) box.height else box.width
                 if (pageW <= 0) return null
                 val dpi = (72f * maxWidthPx / pageW).coerceIn(36f, 150f)
                 PDFRenderer(doc).renderImageWithDPI(pageIndex, dpi)

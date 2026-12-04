@@ -40,7 +40,7 @@ import com.hakunaa.app.core.StatusBar
  * WhatsApp Optimize — one tap: pick a video, photo or PDF, see its
  * details + preview, confirm, and get a copy that fits WhatsApp.
  * Targets: video ≤ 16 MB (WhatsApp's media limit — bigger videos
- * get re-compressed by WhatsApp itself), photo ≤ 300 KB at max
+ * get re-compressed by WhatsApp itself), photo ≤ 200 KB at max
  * 1600 px (WhatsApp downscales photos anyway), PDF ≤ 16 MB via
  * Smart Compress. Output is never bigger than the input — if a
  * file is already within limits, it is saved as-is and shared.
@@ -151,7 +151,26 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
                 // v0.1.255: back on the Detail screen returns to the
                 // Pick screen (does not exit the tool).
                 if (fullScreenRoot != null) closeFullScreenPlayer()
-                else if (showingDetail) showPickScreen()
+                else if (optimizing) {
+                    // v0.1.260 (audit H22): Back DURING Optimize used
+                    // to drop to the Pick screen while the run kept
+                    // going — when it finished, showResult() updated
+                    // views inside the HIDDEN detail screen, so the
+                    // result was invisible / lost. There is no cancel,
+                    // so stay on the Detail screen until it finishes.
+                    toast("Optimizing — please wait")
+                } else if (resultFile != null && savedUri == null && showingDetail) {
+                    // v0.1.260 (audit H22): Back with an UNSAVED
+                    // result used to drop to the Pick screen and lose
+                    // it (Save / Share unreachable). Ask first — the
+                    // file stays in Cache either way.
+                    androidx.appcompat.app.AlertDialog.Builder(this@WhatsAppOptimizeActivity)
+                        .setTitle("Result not saved yet?")
+                        .setMessage("Go back and lose this optimized file? It stays in Files → Cache, but you will need to optimize again to save or share it from here.")
+                        .setPositiveButton("Leave") { _, _ -> showPickScreen() }
+                        .setNegativeButton("Stay", null)
+                        .show()
+                } else if (showingDetail) showPickScreen()
                 else finish()
             }
         })
@@ -175,6 +194,16 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
             toast("Couldn't read that file")
             return
         }
+        // v0.1.260 (audit M-W8): copyUriToCache returns the File
+        // even when the source could not be read (openInputStream()
+        // null) — a phantom 0-byte pick would otherwise be
+        // "optimized" and "saved". Abort here, before any state
+        // is set, if the copy does not exist or is empty.
+        if (!file.exists() || file.length() == 0L) {
+            try { file.delete() } catch (_: Throwable) { }
+            toast("Couldn't read that file")
+            return
+        }
         pickedFile = file
         pickedKind = kind
         pickedName = name
@@ -195,12 +224,25 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         showDetailScreen()
     }
 
+    /** Recycle the bitmap a preview ImageView currently holds
+     *  (if any) before it is replaced or cleared — v0.1.260
+     *  (audit L-W2): the old previews were dropped with
+     *  setImageBitmap(null) and never recycled, leaking one full
+     *  preview bitmap per pick / result. */
+    private fun recyclePreviewBitmap(view: ImageView) {
+        val old = (view.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+        if (old != null && !old.isRecycled) {
+            try { old.recycle() } catch (_: Throwable) { }
+        }
+        view.setImageBitmap(null)
+    }
+
     private fun showDetails(file: File, kind: Kind, name: String) {
         val details = StringBuilder()
         details.append(name).append("\n").append(FileUtils.formatSize(file.length()))
         val preview = findViewById<ImageView>(R.id.ivPreview)
         val playOverlay = findViewById<ImageView>(R.id.ivPlayOverlay)
-        preview.setImageBitmap(null)
+        recyclePreviewBitmap(preview)
         preview.visibility = View.GONE
         playOverlay.visibility = View.GONE
         // v0.1.256: the preview card now holds BOTH the picked file
@@ -231,11 +273,22 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
                     "Target: under 16 MB, H.264 — so WhatsApp sends it as-is instead of re-compressing it."
             }
             Kind.IMAGE -> {
+                // v0.1.260 (audit M-W5): the preview used raw
+                // BitmapFactory.decodeFile, which ignores EXIF —
+                // a portrait phone photo showed sideways / as a
+                // thin band. decodeBitmapWithExif (cap 800px, the
+                // same preview size as before, H10 pattern) shows
+                // it upright. The details line keeps the ORIGINAL
+                // dimensions, swapped when the EXIF rotation is
+                // 90°/270° (the displayed width/height swap).
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(file.absolutePath, bounds)
-                details.append(" • ${bounds.outWidth}x${bounds.outHeight} px")
-                val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, 800) }
-                BitmapFactory.decodeFile(file.absolutePath, opts)?.let {
+                val swapped = FileUtils.exifRotationDegrees(file.absolutePath) == 90f ||
+                    FileUtils.exifRotationDegrees(file.absolutePath) == 270f
+                val w = if (swapped) bounds.outHeight else bounds.outWidth
+                val h = if (swapped) bounds.outWidth else bounds.outHeight
+                details.append(" • ${w}x${h} px")
+                FileUtils.decodeBitmapWithExif(file.absolutePath, 800)?.let {
                     preview.setImageBitmap(it)
                     preview.visibility = View.VISIBLE
                 }
@@ -243,13 +296,14 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
                     "Target: under 200 KB, max 1600 px — WhatsApp downscales photos anyway."
             }
             Kind.PDF -> {
-                var pages = -1
-                try {
-                    PDDocument.load(file).use { doc -> pages = doc.numberOfPages }
-                } catch (_: Throwable) { }
-                if (pages > 0) details.append(" • $pages pages")
+                // v0.1.260 (audit L-W1): the document was loaded
+                // TWICE — once for the page count, once for the
+                // first-page render. One load now serves both;
+                // the single .use still closes it correctly.
                 try {
                     PDDocument.load(file).use { doc ->
+                        val pages = doc.numberOfPages
+                        if (pages > 0) details.append(" • $pages pages")
                         val bmp = PDFRenderer(doc).renderImageWithDPI(0, 72f)
                         preview.setImageBitmap(bmp)
                         preview.visibility = View.VISIBLE
@@ -388,6 +442,17 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
 
     /** The file is already within WhatsApp's limits — show it as-is. */
     private fun finishWithOriginal(file: File, kind: Kind, message: String) {
+        // v0.1.260 (audit M-W8): never publish a phantom pick —
+        // if the file is missing or 0 bytes, stop here instead of
+        // showing (and letting the user save) an empty file.
+        if (!file.exists() || file.length() == 0L) {
+            optimizing = false
+            hideProgress()
+            findViewById<Button>(R.id.btnOptimize).visibility = View.VISIBLE
+            setStatus("Couldn't optimize — the file couldn't be read.")
+            toast("Couldn't read that file")
+            return
+        }
         val ext = pickedName.substringAfterLast('.', "").ifBlank {
             when (kind) {
                 Kind.VIDEO -> "mp4"
@@ -448,7 +513,7 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
     private fun showResultPreview(file: File, kind: Kind) {
         val preview = findViewById<ImageView>(R.id.ivResultPreview)
         val playOverlay = findViewById<ImageView>(R.id.ivResultPlayOverlay)
-        preview.setImageBitmap(null)
+        recyclePreviewBitmap(preview)
         preview.visibility = View.GONE
         playOverlay.visibility = View.GONE
         when (kind) {
@@ -467,10 +532,10 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
                 }
             }
             Kind.IMAGE -> {
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(file.absolutePath, bounds)
-                val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, 800) }
-                BitmapFactory.decodeFile(file.absolutePath, opts)?.let {
+                // v0.1.260 (audit M-W5): EXIF-aware preview, same
+                // as showDetails — raw decodeFile showed portrait
+                // photos sideways here too.
+                FileUtils.decodeBitmapWithExif(file.absolutePath, 800)?.let {
                     preview.setImageBitmap(it)
                     preview.visibility = View.VISIBLE
                 }
@@ -650,14 +715,22 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         val tick = object : Runnable {
             override fun run() {
                 val p = fullScreenPlayer ?: return
-                if (p === player && p.duration > 0) {
+                if (p !== player) return
+                if (p.duration > 0) {
                     if (!userSeeking) {
                         seek.progress = ((p.currentPosition.toLong() * 1000) / p.duration).toInt()
                     }
                     time.text = "${formatClock(p.currentPosition.toLong())} / ${formatClock(p.duration)}"
                     playPause.text = if (p.isPlaying()) "❚❚" else "▶"
-                    playerHandler.postDelayed(this, 500)
                 }
+                // v0.1.260 (audit L-W10): keep re-posting even
+                // while the duration is still 0 (not ready yet) —
+                // the old code only re-posted when duration > 0,
+                // so a video whose duration wasn't ready left the
+                // time stuck at "00:00 / 00:00". The tick stops
+                // when the player is closed (closeFullScreenPlayer
+                // removes the callbacks).
+                playerHandler.postDelayed(this, 500)
             }
         }
         player.onPrepared = {
@@ -734,13 +807,6 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
     private fun formatClock(ms: Long): String {
         val totalSeconds = (ms / 1000).toInt()
         return "%02d:%02d".format(totalSeconds / 60, totalSeconds % 60)
-    }
-
-    private fun sampleSize(width: Int, height: Int, maxDim: Int): Int {
-        var sample = 1
-        val largest = maxOf(width, height)
-        while (largest / sample > maxDim) sample *= 2
-        return sample
     }
 
     private fun dp(value: Int): Int {

@@ -96,6 +96,11 @@ class FilesActivity : AppCompatActivity() {
     private var savedFiles: List<SavedFile> = emptyList()
     private var cacheFiles: List<CacheManager.CacheFile> = emptyList()
 
+    // L-W9 sequence guards: a newer refresh drops a stale
+    // background result (see refreshFilesTab / refreshCacheTab).
+    private var refreshFilesSeq = 0
+    private var refreshCacheSeq = 0
+
     // Save As: the file being saved, set just before launching the picker.
     private var pendingSaveAsUri: Uri? = null
     private val createDocLauncher = registerForActivityResult(
@@ -103,7 +108,17 @@ class FilesActivity : AppCompatActivity() {
     ) { uri ->
         val src = pendingSaveAsUri
         pendingSaveAsUri = null
-        if (uri == null || src == null) return@registerForActivityResult
+        // v0.1.260 (audit L-W5): a null src used to return
+        // silently — the user saw nothing after picking a
+        // destination. The src is now saved/restored (see
+        // onSaveInstanceState), so this only fires if the state
+        // itself was lost; say so instead of dying silently.
+        // uri == null is the user cancelling the picker — no toast.
+        if (uri == null) return@registerForActivityResult
+        if (src == null) {
+            toast("Couldn't save — please try Save As again")
+            return@registerForActivityResult
+        }
         Thread {
             val ok = try {
                 contentResolver.openInputStream(src)?.use { input ->
@@ -121,6 +136,14 @@ class FilesActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // v0.1.260 (audit L-W5): restore the pending Save As
+        // source if the activity was recreated while the system
+        // picker was open (process death / multi-window resize —
+        // rotation itself can't recreate this activity, it is
+        // portrait-locked in the manifest, H23).
+        savedInstanceState?.getString("pending_save_as_uri")?.let {
+            pendingSaveAsUri = try { Uri.parse(it) } catch (_: Throwable) { null }
+        }
         StatusBar.setup(this, true)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -147,6 +170,12 @@ class FilesActivity : AppCompatActivity() {
             textSize = 22f
             setTypeface(null, Typeface.BOLD)
             setTextColor(getColor(R.color.hakunaa_text))
+            // v0.1.260 (audit L-W6): 48dp touch target (was ~30dp:
+            // 22sp text + 4dp padding, no min size).
+            gravity = Gravity.CENTER
+            minimumWidth = dp(48)
+            minimumHeight = dp(48)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
             setOnClickListener { finish() }
         })
         header.addView(TextView(this).apply {
@@ -264,6 +293,13 @@ class FilesActivity : AppCompatActivity() {
         showTab(false)
     }
 
+    // v0.1.260 (audit L-W5): keep the pending Save As source
+    // across recreation (see onCreate restore).
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingSaveAsUri?.let { outState.putString("pending_save_as_uri", it.toString()) }
+    }
+
     private fun tabButton(text: String, selected: Boolean, onClick: () -> Unit): TextView {
         return TextView(this).apply {
             this.text = text
@@ -305,9 +341,21 @@ class FilesActivity : AppCompatActivity() {
             val total = stat.blockCountLong * stat.blockSizeLong
             val free = stat.availableBlocksLong * stat.blockSizeLong
             val used = total - free
-            val cacheBytes = CacheManager.listCacheFiles(this).sumOf { it.size }
-            storageText.text = "${FileUtils.formatSize(used)} of ${FileUtils.formatSize(total)}  •  Cache ${FileUtils.formatSize(cacheBytes)}"
             val frac = if (total > 0) (used.toDouble() / total.toDouble()).coerceIn(0.0, 1.0) else 0.0
+            // v0.1.260 (audit L-W9): the cache listing (a recursive
+            // walk) ran on the main thread inside this call. StatFs
+            // is cheap and stays here; the cache sum moves
+            // off-thread and posts the text back.
+            Thread {
+                val cacheBytes = try {
+                    CacheManager.listCacheFiles(this).sumOf { it.size }
+                } catch (_: Throwable) {
+                    0L
+                }
+                runOnUiThread {
+                    storageText.text = "${FileUtils.formatSize(used)} of ${FileUtils.formatSize(total)}  •  Cache ${FileUtils.formatSize(cacheBytes)}"
+                }
+            }.start()
             storageBarFill.post {
                 val w = (storageBarFill.parent as? View)?.width ?: 0
                 if (w > 0) {
@@ -374,8 +422,20 @@ class FilesActivity : AppCompatActivity() {
     }
 
     private fun refreshFilesTab() {
-        savedFiles = querySavedFiles()
-        renderFilesList()
+        // v0.1.260 (audit L-W9): the MediaStore queries ran on the
+        // main thread (onCreate / tab switch) — jank on large
+        // libraries. Query off-thread, post the same list in the
+        // same order to the UI. The sequence guard drops a stale
+        // result if a newer refresh started meanwhile.
+        val seq = ++refreshFilesSeq
+        Thread {
+            val files = querySavedFiles()
+            runOnUiThread {
+                if (seq != refreshFilesSeq) return@runOnUiThread
+                savedFiles = files
+                renderFilesList()
+            }
+        }.start()
     }
 
     private fun renderFilesList() {
@@ -625,6 +685,15 @@ class FilesActivity : AppCompatActivity() {
                 if (bmp != null) {
                     val finalBmp = bmp
                     view.post {
+                        // v0.1.260 (audit L-W2): recycle the bitmap
+                        // this view held before replacing it — rows
+                        // were re-bound without recycling, leaking
+                        // one thumbnail per bind.
+                        (view.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap?.let {
+                            if (!it.isRecycled) {
+                                try { it.recycle() } catch (_: Throwable) { }
+                            }
+                        }
                         view.setImageBitmap(finalBmp)
                         view.visibility = View.VISIBLE
                     }
@@ -669,6 +738,14 @@ class FilesActivity : AppCompatActivity() {
                 if (bmp != null) {
                     val finalBmp = bmp
                     view.post {
+                        // v0.1.260 (audit L-W2): recycle the bitmap
+                        // this view held before replacing it (same
+                        // leak as loadThumb above).
+                        (view.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap?.let {
+                            if (!it.isRecycled) {
+                                try { it.recycle() } catch (_: Throwable) { }
+                            }
+                        }
                         view.setImageBitmap(finalBmp)
                         view.visibility = View.VISIBLE
                     }
@@ -814,6 +891,13 @@ class FilesActivity : AppCompatActivity() {
                     toast("Name cannot be empty")
                     return@setPositiveButton
                 }
+                // v0.1.260 (audit L-W4): "/" (or "\") in a DISPLAY_NAME
+                // just fails the update opaquely ("Rename failed").
+                // Reject it up front with the reason.
+                if (newBase.contains("/") || newBase.contains("\\")) {
+                    toast("Name can't contain /")
+                    return@setPositiveButton
+                }
                 if (newBase == base) return@setPositiveButton
                 val newName = if (ext.isNotEmpty()) "$newBase.$ext" else newBase
                 try {
@@ -857,8 +941,16 @@ class FilesActivity : AppCompatActivity() {
                     toast("Download failed")
                     return@runOnUiThread
                 }
+                // v0.1.260 (audit H19/H21): pass the file's REAL mime
+                // type — Kind.LOG defaults to "text/plain", so a
+                // downloaded video was stored as text: it never showed
+                // under the Video chip and opened in a text viewer.
+                // Fall back to the extension when MediaStore has no mime.
+                val mime = f.mime.takeIf { it != "*/*" && it.isNotBlank() }
+                    ?: android.webkit.MimeTypeMap.getSingleton()
+                        .getMimeTypeFromExtension(f.name.substringAfterLast(".", "").lowercase())
                 val saved = MediaStoreSaver.save(
-                    this, tmp, MediaStoreSaver.Kind.LOG, f.name
+                    this, tmp, MediaStoreSaver.Kind.LOG, f.name, mime
                 )
                 try { tmp.delete() } catch (_: Throwable) { }
                 if (saved != null) toast("Downloaded to Downloads/Hakunaa")
@@ -1010,13 +1102,30 @@ class FilesActivity : AppCompatActivity() {
     }
 
     private fun refreshCacheTab() {
-        // Cycle: clear expired first, then list what is left.
-        val cleared = CacheManager.cleanExpired(this)
-        cacheFiles = CacheManager.listCacheFiles(this)
-        timerValueText.text =
-            "Clears ${CacheManager.durationLabel(CacheManager.getDurationMinutes(this))} after saving"
-        renderCacheList(cleared)
-        refreshStorage()
+        // v0.1.260 (audit L-W9): clean + list ran on the main thread
+        // (tab switch) — same jank risk as the Files tab. Off-thread,
+        // same lists and order, posted back to the UI.
+        val seq = ++refreshCacheSeq
+        Thread {
+            val cleared = CacheManager.cleanExpired(this)
+            val files = CacheManager.listCacheFiles(this)
+            runOnUiThread {
+                if (seq != refreshCacheSeq) return@runOnUiThread
+                cacheFiles = files
+                // v0.1.260 (audit M-W7): the old label promised
+                // "after saving", but expiry is computed from
+                // file.lastModified() — moveUnsavedToCache resets
+                // it to the move time, while direct hakunaa_*
+                // outputs keep their creation time (a WhatsApp
+                // result optimized for 4 min with a 5-min timer
+                // expired 1 min after appearing in Cache). The
+                // wording now matches the real behaviour.
+                timerValueText.text =
+                    "Clears ${CacheManager.durationLabel(CacheManager.getDurationMinutes(this))} after the file was last modified"
+                renderCacheList(cleared)
+                refreshStorage()
+            }
+        }.start()
     }
 
     private fun renderCacheList(cleared: Int = 0) {
@@ -1042,7 +1151,8 @@ class FilesActivity : AppCompatActivity() {
 
     /** Cache rows display exactly like Files rows (v0.1.251): white card,
      * small square thumbnail, name + meta, 3-dot menu. The menu holds
-     * Open, Restore, Share, Delete — Restore moves the file to Files. */
+     * Open, Rename, Restore, Share, Download, Save As, Delete —
+     * Restore moves the file to Files. */
     private fun cacheRow(entry: CacheManager.CacheFile): LinearLayout {
         val mime = CacheManager.mimeFor(entry.file)
         val (icon, color) = typeIcon(mime)
@@ -1106,6 +1216,10 @@ class FilesActivity : AppCompatActivity() {
             text = "${FileUtils.formatSize(entry.size)} • ${entry.tool} • $dateTime • ${CacheManager.formatTimeLeft(leftMs)}"
             textSize = 13f
             setTextColor(getColor(R.color.hakunaa_text_secondary))
+            // v0.1.260 (audit L-W3): the four-part meta line wrapped
+            // to 3 lines on a 360dp screen — cap it at 2 lines.
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -1127,23 +1241,106 @@ class FilesActivity : AppCompatActivity() {
         return row
     }
 
-    /** Cache 3-dot menu: Open, Restore, Share, Delete. */
+    /** Cache 3-dot menu: Open, Rename, Restore, Share, Download, Save As, Delete.
+     *  v0.1.260 (audit L-W8): the Cache menu had no Rename /
+     *  Download / Save As while the Files menu had all three.
+     *  Download and Save As reuse the Files implementations
+     *  (via a SavedFile built on the cache file's FileProvider
+     *  URI); Rename renames the file on disk (a MediaStore
+     *  DISPLAY_NAME update does not apply to cache files). */
     private fun showCacheMenu(anchor: View, entry: CacheManager.CacheFile) {
         val popup = PopupMenu(this, anchor)
         popup.menu.add("Open")
+        popup.menu.add("Rename")
         popup.menu.add("Restore")
         popup.menu.add("Share")
+        popup.menu.add("Download")
+        popup.menu.add("Save As")
         popup.menu.add("Delete")
         popup.setOnMenuItemClickListener { item ->
             when (item.title.toString()) {
                 "Open" -> viewFile(entry.file)
+                "Rename" -> renameCacheFile(entry)
                 "Restore" -> restoreFile(entry)
                 "Share" -> shareCacheFile(entry.file)
+                "Download" -> downloadCacheFile(entry)
+                "Save As" -> saveAsCacheFile(entry)
                 "Delete" -> deleteCacheFile(entry.file)
             }
             true
         }
         popup.show()
+    }
+
+    /** A SavedFile view of a cache file, so the Files tab's
+     *  Download / Save As implementations can be reused as-is
+     *  (they only need a readable URI + name + mime). */
+    private fun cacheSavedFile(entry: CacheManager.CacheFile): SavedFile? {
+        return try {
+            val uri = FileProvider.getUriForFile(
+                this, "${packageName}.fileprovider", entry.file
+            )
+            SavedFile(
+                uri, entry.file.name, entry.size,
+                entry.lastModified, CacheManager.mimeFor(entry.file)
+            )
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun downloadCacheFile(entry: CacheManager.CacheFile) {
+        val f = cacheSavedFile(entry)
+        if (f == null) toast("Download failed") else downloadFile(f)
+    }
+
+    private fun saveAsCacheFile(entry: CacheManager.CacheFile) {
+        val f = cacheSavedFile(entry)
+        if (f == null) toast("Save failed") else saveAsFile(f)
+    }
+
+    /** Rename a cached file (v0.1.260, audit L-W8): same dialog
+     *  and rules as the Files rename (extension fixed, blank
+     *  and "/" rejected up front), but a plain on-disk rename —
+     *  cache files have no MediaStore row to update. */
+    private fun renameCacheFile(entry: CacheManager.CacheFile) {
+        val base = entry.file.nameWithoutExtension
+        val ext = entry.file.name.substringAfterLast('.', "")
+        val input = android.widget.EditText(this).apply {
+            setText(base)
+            setSelection(text.length)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Rename file")
+            .setView(input)
+            .setPositiveButton("Rename") { _, _ ->
+                val newBase = input.text.toString().trim()
+                if (newBase.isEmpty()) {
+                    toast("Name cannot be empty")
+                    return@setPositiveButton
+                }
+                if (newBase.contains("/") || newBase.contains("\\")) {
+                    toast("Name can't contain /")
+                    return@setPositiveButton
+                }
+                if (newBase == base) return@setPositiveButton
+                val newName = if (ext.isNotEmpty()) "$newBase.$ext" else newBase
+                try {
+                    val dest = File(entry.file.parentFile, newName)
+                    if (entry.file.renameTo(dest)) {
+                        toast("Renamed")
+                        refreshCacheTab()
+                    } else {
+                        toast("Rename failed — please try again")
+                    }
+                } catch (_: Throwable) {
+                    toast("Rename failed — please try again")
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun shareCacheFile(file: File) {
@@ -1281,6 +1478,11 @@ class FilesActivity : AppCompatActivity() {
         query(audioUri, "Music/Hakunaa/", null, "Audio")
         query(imageUri, "Pictures/Hakunaa/", null, "Image")
         query(filesUri, "Documents/Hakunaa/", "application/pdf", "PDF")
+        // v0.1.260 (audit H19): the Downloads folder was never
+        // queried, so a downloaded copy never appeared in the Files
+        // tab. The Files collection covers Download/ too, so no new
+        // collection (and no API-29-only Downloads class) is needed.
+        query(filesUri, "Download/Hakunaa/", null, "Download")
         return out.sortedByDescending { it.date }
     }
 

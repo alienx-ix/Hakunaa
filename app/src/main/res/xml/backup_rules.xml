@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v0.1.260 (audit L-C4): allowBackup is true with no rules, so
+     cache / unsaved files could be backed up to the user's Google
+     account. Exclude the app cache dir (root domain: the cache
+     directory lives under the app's private root). NOTE: Android
+     already excludes getCacheDir() from Auto Backup by default,
+     so this is explicit defence-in-depth, not a behaviour change
+     for cache files — it documents the intent and covers the
+     cache dir even if the platform default ever changes. -->
+<full-backup-content>
+    <exclude domain="root" path="cache/" />
+</full-backup-content>
