@@ -1605,7 +1605,7 @@ class ScannerActivity : AppCompatActivity() {
                     // A cancelled ring (the hold broke) must not fire.
                     if (!ringCancelled) {
                         findViewById<TextView>(R.id.tvStatus).text = "Document found — capturing…"
-                        capturePhoto()
+                        capturePhoto(fromAuto = true)
                     }
                 }
             })
@@ -1918,7 +1918,7 @@ class ScannerActivity : AppCompatActivity() {
         }
     }
 
-    private fun capturePhoto() {
+    private fun capturePhoto(fromAuto: Boolean = false) {
         val capture = imageCapture
         if (capture == null || isCapturing) {
             if (capture == null) {
@@ -1934,10 +1934,12 @@ class ScannerActivity : AppCompatActivity() {
         confirmCount = 0
         edgeOverlay().clear()
         cancelCaptureRing()
-        // Capture sweep (v0.1.263): the Sky Blue arc sweeps
-        // around the button while the photo is taken; the
-        // auto-capture ring is already cancelled above.
-        captureRing().startCaptureSweep()
+        // Capture sweep (v0.1.263, auto only — v0.1.264):
+        // the Sky Blue arc sweeps around the button while
+        // the photo is taken, but ONLY for auto capture.
+        // A manual tap captures instantly with no loading
+        // animation — just the press shrink on the button.
+        if (fromAuto) captureRing().startCaptureSweep()
         hideFocusUi()
         val status = findViewById<TextView>(R.id.tvStatus)
         status.text = "Capturing…"
@@ -1950,16 +1952,18 @@ class ScannerActivity : AppCompatActivity() {
                 override fun onError(exception: ImageCaptureException) {
                     isCapturing = false
                     // Failed capture: cancel the sweep with no
-                    // flash (v0.1.263).
-                    captureRing().cancelCaptureSweep()
+                    // flash (v0.1.263) — only if one was started
+                    // (auto capture, v0.1.264).
+                    if (fromAuto) captureRing().cancelCaptureSweep()
                     runOnUiThread { status.text = "Capture failed — try again" }
                 }
 
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
                     isCapturing = false
                     // Capture done: complete the arc + soft white
-                    // flash, then open Crop (v0.1.263).
-                    captureRing().finishCaptureSweep()
+                    // flash, then open Crop (v0.1.263) — only
+                    // when the sweep ran (auto capture, v0.1.264).
+                    if (fromAuto) captureRing().finishCaptureSweep()
                     // The shutter click — only now that the
                     // capture succeeded, and only when the Sound
                     // setting is on. A failed capture stays

@@ -1,12 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Pill outline, Sky Blue stroke (v0.1.263) — top-bar AUTO pill
+<!-- Pill outline, Sky Blue stroke (v0.1.264) — top-bar AUTO pill
      (on state) and any Sky Blue pill text. Transparent fill,
-     18dp corners = a full pill at the 36dp bar height. -->
+     4dp corners = sharp rounded rect (user pick #3).
+     1.5dp stroke keeps the outline crisp at 32dp height. -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
-    <corners android:radius="18dp" />
+    <corners android:radius="4dp" />
     <stroke
-        android:width="1dp"
+        android:width="1.5dp"
         android:color="#03A9F4" />
     <solid android:color="@android:color/transparent" />
 </shape>
