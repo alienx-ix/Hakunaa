@@ -19,6 +19,7 @@ import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
@@ -93,18 +94,43 @@ class BookScannerActivity : AppCompatActivity() {
     /** Apply Enhance's result (v0.1.77): for each returned
      *  (source, enhanced) pair, find the page whose raw file
      *  is that source and replace it with the enhanced file,
-     *  remembering the raw file for next time. */
+     *  remembering the raw file for next time.
+     *
+     *  A re-cropped page's new file matches NO source path
+     *  (H16): fall back to matching BY POSITION — the
+     *  returned lists run in the same page order Enhance
+     *  received, so index i is page i — but only when the
+     *  counts line up; if Enhance skipped a page, positions
+     *  shift and a positional match would put a page in the
+     *  wrong slot. Placements are computed first and applied
+     *  only when every entry placed: if any entry cannot be
+     *  placed, return false (no partial swaps) so the
+     *  caller's single-path fallback runs. */
     private fun applyEnhancedPages(
         enhanced: ArrayList<String>?,
         sources: ArrayList<String>?
     ): Boolean {
         if (enhanced == null || sources == null) return false
+        if (enhanced.isEmpty()) return false
+        if (sources.size < enhanced.size) return false
+        // Compute every placement before mutating anything.
+        val placements = mutableListOf<Triple<Int, File, String>>()
+        val claimed = mutableSetOf<Int>()
         for (i in enhanced.indices) {
-            val src = sources.getOrNull(i) ?: continue
+            val src = sources.getOrNull(i) ?: return false
             val newFile = File(enhanced[i])
-            if (!newFile.exists()) continue
-            val idx = pages.indexOfFirst { rawPathFor(it) == src }
-            if (idx < 0) continue
+            if (!newFile.exists()) return false
+            var idx = pages.indexOfFirst { rawPathFor(it) == src }
+            if (idx < 0 && enhanced.size == pages.size && i < pages.size) {
+                // Re-cropped page: no source path matches, so
+                // place it by position (same index).
+                idx = i
+            }
+            if (idx < 0 || idx in claimed) return false
+            claimed.add(idx)
+            placements.add(Triple(idx, newFile, src))
+        }
+        for ((idx, newFile, src) in placements) {
             val old = pages[idx]
             rawPaths.remove(old.absolutePath)
             pages[idx] = newFile
@@ -221,6 +247,7 @@ class BookScannerActivity : AppCompatActivity() {
                     }
                 }
                 docName = result.data?.getStringExtra("doc_name") ?: docName
+                saveBookDraft()
                 openPagesAfterEnhance()
             }
         }
@@ -255,6 +282,7 @@ class BookScannerActivity : AppCompatActivity() {
             if (returned != null) {
                 syncPages(returned)
             }
+            if (pages.isEmpty()) clearBookDraft() else saveBookDraft()
         }
 
     /** Replace the batch with the page list Pages returns
@@ -282,6 +310,7 @@ class BookScannerActivity : AppCompatActivity() {
         pages.clear()
         pages.addAll(kept)
         updateLabels()
+        saveBookDraft()
     }
 
     /** "Discard this book?" warning (v0.1.92, same as the
@@ -321,6 +350,7 @@ class BookScannerActivity : AppCompatActivity() {
         dialog.findViewById<View>(R.id.btnDiscardCancel).setOnClickListener { dialog.dismiss() }
         dialog.findViewById<View>(R.id.btnDiscardConfirm).setOnClickListener {
             dialog.dismiss()
+            clearBookDraft()
             finish()
         }
         dialog.setCancelable(true)
@@ -329,13 +359,18 @@ class BookScannerActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    override fun onBackPressed() {
-        attemptLeave()
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_book_scanner)
+
+        // Back (L-S4): OnBackPressedDispatcher, not the
+        // deprecated onBackPressed() override — same
+        // behaviour (leave warning when pages exist).
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                attemptLeave()
+            }
+        })
 
         // Status bar (v0.1.108): HIDDEN in Book — the user
         // does not want the clock / battery strip on the
@@ -404,6 +439,109 @@ class BookScannerActivity : AppCompatActivity() {
             requestCameraPermission.launch(Manifest.permission.CAMERA)
         }
         updateLabels()
+        restoreBookState(savedInstanceState)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putStringArrayList(
+            "page_paths", ArrayList(pages.map { it.absolutePath })
+        )
+        outState.putStringArrayList(
+            "raw_paths", ArrayList(pages.map { rawPathFor(it) })
+        )
+        outState.putString("doc_name", docName)
+        outState.putFloat("spine_fraction", spineFraction)
+        outState.putBoolean("double_mode", doubleMode)
+        outState.putInt("selected_side", selectedSide)
+        outState.putBoolean("torch_on", torchOn)
+    }
+
+    /** Restore after rotation / background kill (M-S8):
+     *  the system-saved bundle first (same fields Scanner
+     *  saves, plus Book's spine/mode/side/torch); the draft
+     *  file only on a fresh launch with no bundle. */
+    private fun restoreBookState(savedInstanceState: Bundle?) {
+        if (savedInstanceState != null) {
+            savedInstanceState.getStringArrayList("page_paths")?.let { paths ->
+                pages.clear()
+                pages.addAll(paths.map { File(it) }.filter { it.exists() })
+                savedInstanceState.getStringArrayList("raw_paths")?.let { raws ->
+                    for (i in pages.indices) {
+                        val raw = raws.getOrNull(i) ?: continue
+                        rawPaths[pages[i].absolutePath] = raw
+                    }
+                }
+            }
+            savedInstanceState.getString("doc_name")?.let { docName = it }
+            spineFraction = savedInstanceState.getFloat("spine_fraction", 0.5f)
+            doubleMode = savedInstanceState.getBoolean("double_mode", true)
+            selectedSide = savedInstanceState.getInt("selected_side", SpineLineView.SIDE_LEFT)
+            torchOn = savedInstanceState.getBoolean("torch_on", false)
+            spineLine().setSpineFraction(spineFraction)
+            setDoubleMode(doubleMode)
+            findViewById<ImageButton>(R.id.btnTorch).setImageResource(
+                if (torchOn) R.drawable.ic_bolt_on else R.drawable.ic_bolt
+            )
+            updateLabels()
+            return
+        }
+        loadBookDraft()
+    }
+
+    /** Book draft (M-S8): the page list lives in a small
+     *  text file in filesDir (not cache — the OS may evict
+     *  cache), rewritten on every change to the book and
+     *  cleared on save / discard / confirmed leave. The
+     *  pages themselves are already files; only their paths
+     *  are stored, so this costs nothing and cannot lose
+     *  image data — a missing file is simply skipped on
+     *  restore. Only a fallback: the bundle above covers
+     *  rotation and a normal background kill. */
+    private fun draftFile(): File = File(filesDir, "book_draft.txt")
+
+    private fun saveBookDraft() {
+        try {
+            val sb = StringBuilder()
+            sb.append(docName ?: "").append('\n')
+            for (page in pages) {
+                sb.append(page.absolutePath).append('|')
+                    .append(rawPathFor(page)).append('\n')
+            }
+            draftFile().writeText(sb.toString())
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun clearBookDraft() {
+        try { draftFile().delete() } catch (_: Throwable) { }
+    }
+
+    private fun loadBookDraft() {
+        try {
+            val file = draftFile()
+            if (!file.exists()) return
+            val lines = file.readLines().filter { it.isNotEmpty() }
+            if (lines.isEmpty()) return
+            val restored = mutableListOf<File>()
+            val raws = mutableMapOf<String, String>()
+            for (line in lines.drop(1)) {
+                val sep = line.lastIndexOf('|')
+                if (sep < 0) continue
+                val page = File(line.substring(0, sep))
+                if (!page.exists()) continue
+                restored.add(page)
+                raws[page.absolutePath] = line.substring(sep + 1)
+            }
+            if (restored.isEmpty()) return
+            docName = lines[0].ifEmpty { docName }
+            pages.clear()
+            pages.addAll(restored)
+            rawPaths.clear()
+            rawPaths.putAll(raws)
+            updateLabels()
+        } catch (_: Throwable) {
+        }
     }
 
     override fun onResume() {
@@ -578,8 +716,6 @@ class BookScannerActivity : AppCompatActivity() {
         isCapturing = true
         val photoFile = File(cacheDir, "book_capture_${System.currentTimeMillis()}.jpg")
         val outputOptions = ImageCapture.OutputFileOptions.Builder(photoFile).build()
-        // The shutter click — only when the Sound setting is on.
-        ShutterSound.play(this)
         capture.takePicture(
             outputOptions,
             ContextCompat.getMainExecutor(this),
@@ -590,6 +726,14 @@ class BookScannerActivity : AppCompatActivity() {
                 }
 
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                    // The shutter click (L-S4) — only on a
+                    // SUCCESSFUL capture, and only when the
+                    // Sound setting is on. Book has no Sound
+                    // setting of its own, so the Scanner
+                    // preference is read explicitly here.
+                    if (ShutterSound.isOn(this@BookScannerActivity)) {
+                        ShutterSound.play(this@BookScannerActivity)
+                    }
                     Thread { processBookPhoto(photoFile) }.start()
                 }
             }
@@ -769,6 +913,7 @@ class BookScannerActivity : AppCompatActivity() {
                 // Freshly split pages are raw — each is its own
                 // raw source (v0.1.77).
                 for (file in newPages) rawPaths[file.absolutePath] = file.absolutePath
+                saveBookDraft()
                 // The count ticks up only when the thumbnail
                 // lands on the Pages button (v0.1.73) — the
                 // fly animation finishes that (or, if the
@@ -869,21 +1014,13 @@ class BookScannerActivity : AppCompatActivity() {
     }
 
     private fun saveAsPdf() {
-        // Save PDF (v0.1.104) — straight to the Preview,
-        // showing the pages from the FIRST one. The Preview's
-        // Save goes to Export. Filters are still available
-        // through the Pages button, which goes via Enhance.
-        if (pages.isEmpty()) {
-            Toast.makeText(this, "Scan at least one page first", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val intent = Intent(this, PagesActivity::class.java)
-        intent.putStringArrayListExtra(
-            PagesActivity.EXTRA_PAGE_PATHS,
-            ArrayList(pages.map { it.absolutePath })
-        )
-        intent.putExtra(PagesActivity.EXTRA_DOC_NAME, docName)
-        intent.putExtra(PagesActivity.EXTRA_BATCH_ENHANCE, false)
-        pagesLauncher.launch(intent)
+        // Save PDF (v0.1.104, H18 fix): through Enhance first,
+        // exactly like the Pages button — so the saved PDF is
+        // filtered like the Pages flow instead of exporting
+        // raw unfiltered pages. Enhance's result opens Pages
+        // (openPagesAfterEnhance), whose Save goes to Export,
+        // so the destination — a saved PDF — is unchanged.
+        // openBookEnhance() already warns when no page exists.
+        openBookEnhance()
     }
 }

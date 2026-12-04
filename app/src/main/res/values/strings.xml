@@ -11,6 +11,10 @@
     <string name="card_video_subtitle">H.264 / H.265, keeps 1080p, CRF quality</string>
     <string name="card_whatsapp_title">WhatsApp Optimize</string>
     <string name="card_whatsapp_subtitle">One tap — video, photo, PDF ready for WhatsApp</string>
+    <string name="card_scanner_title">PDF Scanner</string>
+    <string name="card_scanner_subtitle">Scan documents to PDF — Color, Grayscale, B&amp;W</string>
+    <string name="card_files_title">Files</string>
+    <string name="card_files_subtitle">Saved files and cache — view, restore, auto-clear</string>
     <string name="privacy_note">100% on-device. No account, no upload, no server.</string>
     <string name="pick_video">Pick a video</string>
     <string name="compress">Compress</string>

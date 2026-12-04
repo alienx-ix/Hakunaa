@@ -38,9 +38,16 @@
              right end of the "Apply to all pages" row
              (tvPageIndicatorBottom), slightly bigger, so the
              top bar is just the document name + Compare. -->
+        <!-- Compare (L-S2): press-and-hold shows the
+             ORIGINAL (unfiltered) page; release restores the
+             filtered preview. Wired in EnhanceActivity. -->
         <TextView
+            android:id="@+id/btnCompare"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:clickable="true"
+            android:focusable="true"
+            android:padding="8dp"
             android:text="Compare"
             android:textColor="#B0B0B0"
             android:textSize="14sp" />
@@ -558,8 +565,8 @@
         android:background="#1A1A1A"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="8dp"
-        android:paddingEnd="8dp">
+        android:paddingStart="4dp"
+        android:paddingEnd="4dp">
 
         <!-- Back — returns to the camera to capture more
              pages (v0.1.96, thumbnail mode only). The pages
@@ -570,7 +577,7 @@
             android:id="@+id/btnBackToCapture"
             android:layout_width="56dp"
             android:layout_height="56dp"
-            android:layout_marginEnd="4dp"
+            android:layout_marginEnd="0dp"
             android:background="@drawable/bg_teal_button"
             android:contentDescription="Back to capture"
             android:src="@drawable/ic_arrow_back"
@@ -588,8 +595,8 @@
             android:orientation="vertical">
 
             <ImageView
-                android:layout_width="28dp"
-                android:layout_height="28dp"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
                 android:src="@drawable/ic_rotate_left"
                 android:tint="#FFFFFF" />
 
@@ -599,7 +606,7 @@
                 android:layout_marginTop="3dp"
                 android:text="Rotate"
                 android:textColor="#FFFFFF"
-                android:textSize="11sp" />
+                android:textSize="10sp" />
         </LinearLayout>
 
         <!-- Crop — re-crop the current page from the Filter
@@ -618,8 +625,8 @@
             android:orientation="vertical">
 
             <ImageView
-                android:layout_width="28dp"
-                android:layout_height="28dp"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
                 android:src="@drawable/ic_crop"
                 android:tint="#FFFFFF" />
 
@@ -629,7 +636,7 @@
                 android:layout_marginTop="3dp"
                 android:text="Crop"
                 android:textColor="#FFFFFF"
-                android:textSize="11sp" />
+                android:textSize="10sp" />
         </LinearLayout>
 
         <!-- Adjust — the menu button for the Adjust panel
@@ -648,8 +655,8 @@
 
             <ImageView
                 android:id="@+id/ivAdjustIcon"
-                android:layout_width="28dp"
-                android:layout_height="28dp"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
                 android:src="@drawable/ic_tune"
                 android:tint="#FFFFFF" />
 
@@ -660,7 +667,7 @@
                 android:layout_marginTop="3dp"
                 android:text="Adjust"
                 android:textColor="#FFFFFF"
-                android:textSize="11sp" />
+                android:textSize="10sp" />
         </LinearLayout>
 
         <!-- Draw — freehand markup on the page (v0.1.82):
@@ -677,8 +684,8 @@
 
             <ImageView
                 android:id="@+id/ivDrawIcon"
-                android:layout_width="28dp"
-                android:layout_height="28dp"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
                 android:src="@drawable/ic_markup"
                 android:tint="#FFFFFF" />
 
@@ -689,7 +696,7 @@
                 android:layout_marginTop="3dp"
                 android:text="Draw"
                 android:textColor="#FFFFFF"
-                android:textSize="11sp" />
+                android:textSize="10sp" />
         </LinearLayout>
 
         <!-- Erase — rubs out drawn strokes (v0.1.83): touch
@@ -704,8 +711,8 @@
 
             <ImageView
                 android:id="@+id/ivEraseIcon"
-                android:layout_width="28dp"
-                android:layout_height="28dp"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
                 android:src="@drawable/ic_eraser"
                 android:tint="#FFFFFF" />
 
@@ -716,7 +723,7 @@
                 android:layout_marginTop="3dp"
                 android:text="Erase"
                 android:textColor="#FFFFFF"
-                android:textSize="11sp" />
+                android:textSize="10sp" />
         </LinearLayout>
 
         <!-- Text — type text and place it on the page
@@ -733,8 +740,8 @@
 
             <ImageView
                 android:id="@+id/ivTextIcon"
-                android:layout_width="28dp"
-                android:layout_height="28dp"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
                 android:src="@drawable/ic_text"
                 android:tint="#FFFFFF" />
 
@@ -745,7 +752,7 @@
                 android:layout_marginTop="3dp"
                 android:text="Text"
                 android:textColor="#FFFFFF"
-                android:textSize="11sp" />
+                android:textSize="10sp" />
         </LinearLayout>
 
         <!-- Sign — draw a signature and place it on the page
@@ -762,8 +769,8 @@
 
             <ImageView
                 android:id="@+id/ivSignIcon"
-                android:layout_width="28dp"
-                android:layout_height="28dp"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
                 android:src="@drawable/ic_sign"
                 android:tint="#FFFFFF" />
 
@@ -774,7 +781,7 @@
                 android:layout_marginTop="3dp"
                 android:text="Sign"
                 android:textColor="#FFFFFF"
-                android:textSize="11sp" />
+                android:textSize="10sp" />
         </LinearLayout>
 
         <!-- Confirm — symbol only, no text (user pick):
@@ -787,7 +794,7 @@
             android:id="@+id/btnSave"
             android:layout_width="56dp"
             android:layout_height="56dp"
-            android:layout_marginStart="4dp"
+            android:layout_marginStart="0dp"
             android:background="@drawable/bg_teal_button"
             android:contentDescription="Save"
             android:src="@drawable/ic_check"

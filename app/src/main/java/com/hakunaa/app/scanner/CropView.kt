@@ -103,8 +103,15 @@ class CropView @JvmOverloads constructor(
         invalidate()
     }
 
-    fun setBitmap(bmp: Bitmap) {
+    /** Set a new bitmap. When [recyclePrevious] is true, the
+     *  bitmap this view was showing is recycled — only the
+     *  owner (CropActivity, which also drops its own reference
+     *  first) may ask for that, so no other holder can be left
+     *  pointing at a recycled bitmap. */
+    fun setBitmap(bmp: Bitmap, recyclePrevious: Boolean = false) {
+        val old = bitmap
         bitmap = bmp
+        if (recyclePrevious && old != null && old != bmp && !old.isRecycled) old.recycle()
         if (aspectRatio != null) {
             resetToAspect()
             updateMatrix()

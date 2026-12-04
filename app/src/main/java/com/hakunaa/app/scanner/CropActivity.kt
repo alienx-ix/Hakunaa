@@ -48,6 +48,16 @@ class CropActivity : AppCompatActivity() {
     private var photoFile: File? = null
     private var pagePaths: List<String> = emptyList()
     private var skipEnhance = false
+    /** Total rotation applied to the decoded photo (M-S3/M-S8):
+     *  rotate() only transforms the in-memory bitmap, so the
+     *  file still holds the unrotated photo — this is re-applied
+     *  after a recreation so the restored corners still fit. */
+    private var rotationDegrees = 0f
+    /** Auto-detect generation (L-S7): a newer detection (or the
+     *  8 s timeout) invalidates an older thread's late result. */
+    private var detectGeneration = 0
+    private var detectRunning = false
+    private val detectHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
     private val enhanceLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -58,6 +68,13 @@ class CropActivity : AppCompatActivity() {
                     EXTRA_CROPPED_PATH,
                     result.data?.getStringExtra(EnhanceActivity.EXTRA_ENHANCED_PATH)
                 )
+                // L-S5: the document name typed in Enhance must
+                // travel back too — Scanner reads "doc_name"
+                // from the Crop result, same key the Batch flow
+                // already uses (Enhance puts it, Scanner reads it).
+                result.data?.getStringExtra("doc_name")?.let {
+                    data.putExtra("doc_name", it)
+                }
                 setResult(RESULT_OK, data)
                 finish()
             }
@@ -73,11 +90,18 @@ class CropActivity : AppCompatActivity() {
         findViewById<ImageButton>(R.id.btnBack).setOnClickListener { finish() }
 
         val path = intent.getStringExtra(EXTRA_PHOTO_PATH)
+            ?: savedInstanceState?.getString("photo_path")
         if (path == null) {
             Toast.makeText(this, "Photo not found", Toast.LENGTH_SHORT).show()
             finish()
             return
         }
+        // M-S8: restored after a recreation (rotation / kill) —
+        // the corners are in the rotated bitmap's coordinates,
+        // so the rotation is re-applied to the fresh decode
+        // before the corners are put back.
+        val restoredCorners = savedInstanceState?.getFloatArray("corners")
+        val restoredRotation = savedInstanceState?.getFloat("rotation_degrees", 0f) ?: 0f
         photoFile = File(path)
         skipEnhance = intent.getBooleanExtra(EXTRA_SKIP_ENHANCE, false)
         // Pass-through: the batch so far (for "Apply to all
@@ -100,9 +124,35 @@ class CropActivity : AppCompatActivity() {
                     }
                     bitmap = bmp
                     val cropView = findViewById<CropView>(R.id.cropView)
-                    cropView.setBitmap(bmp)
-                    // Auto-detect the document edges right away.
-                    autoDetect()
+                    if (restoredRotation != 0f) {
+                        // M-S8: the file holds the unrotated photo —
+                        // re-apply the user's rotation taps so the
+                        // restored corners still line up.
+                        try {
+                            val matrix = Matrix()
+                            matrix.postRotate(restoredRotation)
+                            val rotated = Bitmap.createBitmap(
+                                bmp, 0, 0, bmp.width, bmp.height, matrix, true
+                            )
+                            bmp.recycle()
+                            bitmap = rotated
+                            rotationDegrees = restoredRotation
+                            cropView.setBitmap(rotated)
+                        } catch (_: Throwable) {
+                            rotationDegrees = 0f
+                            cropView.setBitmap(bmp)
+                            autoDetect()
+                            return@runOnUiThread
+                        }
+                    } else {
+                        cropView.setBitmap(bmp)
+                    }
+                    if (restoredCorners != null) {
+                        cropView.setCorners(restoredCorners)
+                    } else {
+                        // Auto-detect the document edges right away.
+                        autoDetect()
+                    }
                 }
             } catch (_: Throwable) {
                 runOnUiThread {
@@ -121,10 +171,28 @@ class CropActivity : AppCompatActivity() {
     private fun autoDetect() {
         val bmp = bitmap ?: return
         val status = findViewById<TextView>(R.id.tvStatus)
+        // L-S7: show progress while detection runs — it already
+        // runs off the UI thread and already downsamples to
+        // 800 px inside DocumentDetector, but a busy 12 MP
+        // frame can still stall with no feedback and no way out.
+        status.text = "Detecting document…"
+        val generation = ++detectGeneration
+        detectRunning = true
+        // Timeout: after 8 s, fall back to the full-frame
+        // corners and ignore the late result when it arrives.
+        detectHandler.postDelayed({
+            if (detectRunning && detectGeneration == generation) {
+                detectRunning = false
+                detectGeneration++
+                status.text = "Couldn't detect the page — drag the corners yourself"
+            }
+        }, 8000)
         Thread {
             try {
                 val corners = DocumentDetector.detectCorners(bmp)
                 runOnUiThread {
+                    if (detectGeneration != generation) return@runOnUiThread
+                    detectRunning = false
                     if (corners != null) {
                         findViewById<CropView>(R.id.cropView).setCorners(corners)
                         status.text = "Document detected — drag the corners to adjust"
@@ -133,7 +201,11 @@ class CropActivity : AppCompatActivity() {
                     }
                 }
             } catch (_: Throwable) {
-                runOnUiThread { status.text = "Couldn't detect the page — drag the corners yourself" }
+                runOnUiThread {
+                    if (detectGeneration != generation) return@runOnUiThread
+                    detectRunning = false
+                    status.text = "Couldn't detect the page — drag the corners yourself"
+                }
             }
         }.start()
     }
@@ -148,14 +220,26 @@ class CropActivity : AppCompatActivity() {
         finish()
     }
 
+    /** M-S3: rotate guarded — the old full-res bitmap is
+     *  recycled once the rotated one is safely assigned
+     *  (CropView recycles the bitmap it was showing), and a
+     *  failed rotation (OOM on a 12 MP page) shows a toast
+     *  instead of crashing. */
     private fun rotate(degrees: Float) {
         val bmp = bitmap ?: return
-        val matrix = Matrix()
-        matrix.postRotate(degrees)
-        val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
-        bitmap = rotated
-        findViewById<CropView>(R.id.cropView).setBitmap(rotated)
-        autoDetect()
+        try {
+            val matrix = Matrix()
+            matrix.postRotate(degrees)
+            val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
+            rotationDegrees = ((rotationDegrees + degrees) % 360f + 360f) % 360f
+            bitmap = rotated
+            findViewById<CropView>(R.id.cropView).setBitmap(rotated, recyclePrevious = true)
+            autoDetect()
+        } catch (_: OutOfMemoryError) {
+            Toast.makeText(this, "Not enough memory to rotate", Toast.LENGTH_SHORT).show()
+        } catch (_: Throwable) {
+            Toast.makeText(this, "Rotate failed", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun next() {
@@ -200,7 +284,19 @@ class CropActivity : AppCompatActivity() {
         }.start()
     }
 
+    /** M-S8: a rotation (or a background kill) used to reset
+     *  the corners and the rotation taps to auto-detect. */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        photoFile?.absolutePath?.let { outState.putString("photo_path", it) }
+        outState.putFloat("rotation_degrees", rotationDegrees)
+        findViewById<CropView>(R.id.cropView)?.let {
+            outState.putFloatArray("corners", it.getCorners())
+        }
+    }
+
     override fun onDestroy() {
+        detectHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
         bitmap?.recycle()
     }

@@ -60,8 +60,12 @@ class PagePreviewActivity : AppCompatActivity() {
 
         // Status bar (v0.1.97): keep it visible, no overlap.
         StatusBar.setup(this, false)
-        val path = intent.getStringExtra(EXTRA_PAGE_PATH)
-        val label = intent.getStringExtra(EXTRA_PAGE_LABEL) ?: "Page"
+        // M-S8: restore the page after a rotation (or a
+        // background kill) instead of only trusting the intent.
+        val path = savedInstanceState?.getString(EXTRA_PAGE_PATH)
+            ?: intent.getStringExtra(EXTRA_PAGE_PATH)
+        val label = savedInstanceState?.getString(EXTRA_PAGE_LABEL)
+            ?: intent.getStringExtra(EXTRA_PAGE_LABEL) ?: "Page"
         if (path.isNullOrEmpty()) {
             Toast.makeText(this, "Page not found", Toast.LENGTH_SHORT).show()
             finish()
@@ -140,6 +144,15 @@ class PagePreviewActivity : AppCompatActivity() {
                 }
             }
         }.start()
+    }
+
+    /** M-S8: the preview used to lose its page on rotation —
+     *  the path and label are small, so they are saved and the
+     *  bitmap is simply re-decoded from the file. */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(EXTRA_PAGE_PATH, intent.getStringExtra(EXTRA_PAGE_PATH))
+        outState.putString(EXTRA_PAGE_LABEL, intent.getStringExtra(EXTRA_PAGE_LABEL))
     }
 
     override fun onDestroy() {

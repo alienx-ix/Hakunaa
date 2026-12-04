@@ -651,8 +651,12 @@ object PdfTools {
     fun imageToPdf(imageFiles: List<File>, output: File, pageRect: PDRectangle): Boolean {
         return try {
             PDDocument().use { doc ->
+                var added = 0
                 for (imageFile in imageFiles) {
-                    val bitmap = BitmapFactory.decodeFile(imageFile.absolutePath) ?: return false
+                    // (L-S6): one undecodable page must not
+                    // fail the whole export — skip it and
+                    // keep the remaining pages.
+                    val bitmap = BitmapFactory.decodeFile(imageFile.absolutePath) ?: continue
                     try {
                         val page = PDPage(pageRect)
                         doc.addPage(page)
@@ -676,7 +680,11 @@ object PdfTools {
                         // only recycled after a successful draw.
                         try { bitmap.recycle() } catch (_: Throwable) { }
                     }
+                    added++
                 }
+                // (L-S6): only fail when NO page could be
+                // added at all — never save an empty PDF.
+                if (added == 0) return false
                 doc.save(output)
             }
             true
@@ -749,8 +757,12 @@ object PdfTools {
     ): Boolean {
         return try {
             PDDocument().use { doc ->
+                var added = 0
                 for (imageFile in imageFiles) {
-                    val original = BitmapFactory.decodeFile(imageFile.absolutePath) ?: return false
+                    // (L-S6): one undecodable page must not
+                    // fail the whole tier — skip it and keep
+                    // the remaining pages.
+                    val original = BitmapFactory.decodeFile(imageFile.absolutePath) ?: continue
                     try {
                         val bitmap = downscaleForPrint(original, maxSidePx)
                         try {
@@ -782,7 +794,11 @@ object PdfTools {
                     } finally {
                         try { original.recycle() } catch (_: Throwable) { }
                     }
+                    added++
                 }
+                // (L-S6): only fail when NO page could be
+                // added at all — never save an empty PDF.
+                if (added == 0) return false
                 doc.save(output)
             }
             true

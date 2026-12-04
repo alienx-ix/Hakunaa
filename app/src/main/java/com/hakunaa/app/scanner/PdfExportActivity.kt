@@ -15,6 +15,7 @@ import com.hakunaa.app.core.FileUtils
 import com.hakunaa.app.core.MediaStoreSaver
 import com.hakunaa.app.pdf.PdfTools
 import java.io.File
+import kotlin.concurrent.Volatile
 import com.hakunaa.app.core.StatusBar
 
 /**
@@ -67,6 +68,13 @@ class PdfExportActivity : AppCompatActivity() {
     private var finished = false
     private var pageCount = 0
     private var discardDialog: Dialog? = null
+    /** Unique per-session export files (M-S5): two Export
+     *  screens must never share filenames, so a backing-out
+     *  build cannot delete or overwrite the new screen's
+     *  temps. */
+    private val sessionTag = System.currentTimeMillis().toString()
+    private var sessionFiles: List<File> = emptyList()
+    @Volatile private var buildCancelled = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -94,29 +102,79 @@ class PdfExportActivity : AppCompatActivity() {
         }
         pageCount = pages.size
 
+        // Restore after rotation (M-S8): a finished build
+        // comes back with its files and shows the options
+        // at once. A mid-build restore restarts the build —
+        // the old thread is cancelled in onDestroy, and the
+        // new build uses a new session tag, so the two
+        // never share files.
+        savedInstanceState?.let { state ->
+            safeName = state.getString("safe_name", safeName)
+            pageCount = state.getInt("page_count", pageCount)
+            sessionFiles = state.getStringArrayList("session_files")
+                ?.map { File(it) }?.filter { it.exists() } ?: emptyList()
+            val restored = state.getStringArrayList("built")?.mapNotNull { entry ->
+                val sep = entry.indexOf('|')
+                if (sep < 0) return@mapNotNull null
+                val tier = try {
+                    Tier.valueOf(entry.substring(0, sep))
+                } catch (_: Throwable) {
+                    return@mapNotNull null
+                }
+                val file = File(entry.substring(sep + 1))
+                if (file.exists()) tier to file else null
+            } ?: emptyList()
+            if (restored.isNotEmpty()) {
+                built = restored
+                showOptions()
+            }
+        }
+
         findViewById<View>(R.id.btnCancelExport).setOnClickListener { askDiscard() }
-        buildVariants(pages)
+        if (built.isEmpty()) buildVariants(pages)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putStringArrayList(
+            "built",
+            ArrayList(built.map { (tier, file) -> "${tier.name}|${file.absolutePath}" })
+        )
+        outState.putStringArrayList(
+            "session_files", ArrayList(sessionFiles.map { it.absolutePath })
+        )
+        outState.putString("safe_name", safeName)
+        outState.putInt("page_count", pageCount)
     }
 
     private fun buildVariants(pages: List<File>) {
         Thread {
             try {
                 val variants = listOf(
-                    Tier.ORIGINAL to File(cacheDir, "export_original.pdf"),
-                    Tier.COMPRESSED to File(cacheDir, "export_compressed.pdf"),
-                    Tier.EXTREME to File(cacheDir, "export_extreme.pdf")
+                    Tier.ORIGINAL to File(cacheDir, "export_original_${sessionTag}.pdf"),
+                    Tier.COMPRESSED to File(cacheDir, "export_compressed_${sessionTag}.pdf"),
+                    Tier.EXTREME to File(cacheDir, "export_extreme_${sessionTag}.pdf")
                 )
+                sessionFiles = variants.map { it.second }
                 val done = mutableListOf<Pair<Tier, File>>()
                 for ((tier, file) in variants) {
+                    // M-S5: stop early if this screen is gone —
+                    // a backing-out build must not keep writing
+                    // files (or post results) for a dead screen.
+                    if (buildCancelled || isFinishing || isDestroyed) return@Thread
                     val ok = when (tier) {
                         Tier.ORIGINAL -> PdfTools.imageToPdfOriginal(pages, file)
                         Tier.COMPRESSED -> PdfTools.imageToPdfOptimized(pages, file)
                         Tier.EXTREME -> PdfTools.imageToPdfExtreme(pages, file)
                     }
+                    if (buildCancelled || isFinishing || isDestroyed) {
+                        try { file.delete() } catch (_: Throwable) { }
+                        return@Thread
+                    }
                     if (ok && file.exists()) done.add(tier to file)
                 }
                 runOnUiThread {
-                    if (isFinishing) return@runOnUiThread
+                    if (buildCancelled || isFinishing || isDestroyed) return@runOnUiThread
                     if (done.isEmpty()) {
                         Toast.makeText(this, "Couldn't make the PDF — try again", Toast.LENGTH_SHORT).show()
                         finish()
@@ -127,7 +185,7 @@ class PdfExportActivity : AppCompatActivity() {
                 }
             } catch (_: Throwable) {
                 runOnUiThread {
-                    if (isFinishing) return@runOnUiThread
+                    if (buildCancelled || isFinishing || isDestroyed) return@runOnUiThread
                     Toast.makeText(this, "Couldn't make the PDF — try again", Toast.LENGTH_SHORT).show()
                     finish()
                 }
@@ -227,15 +285,21 @@ class PdfExportActivity : AppCompatActivity() {
     }
 
     private fun deleteTemps() {
-        for ((_, file) in built) {
+        // M-S5: only this session's files (built + in-progress
+        // variants) — never another Export screen's temps.
+        for (file in (built.map { it.second } + sessionFiles).distinct()) {
             try { file.delete() } catch (_: Throwable) { }
         }
     }
 
     override fun onDestroy() {
+        // M-S5: stop the build thread (it checks this flag
+        // between tiers) before deleting anything.
+        buildCancelled = true
         super.onDestroy()
         // If the system killed the screen mid-build, the temps
         // are cache files and the OS clears them anyway.
+        // deleteTemps() removes ONLY this session's files.
         if (!finished) deleteTemps()
     }
 }

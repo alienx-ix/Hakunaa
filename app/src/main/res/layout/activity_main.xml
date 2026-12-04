@@ -213,7 +213,7 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="PDF Scanner"
+                            android:text="@string/card_scanner_title"
                             android:textColor="@color/hakunaa_text"
                             android:textSize="17sp"
                             android:textStyle="bold" />
@@ -221,7 +221,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:text="Scan documents to PDF — Color, Grayscale, B&amp;W"
+                            android:text="@string/card_scanner_subtitle"
                             android:textColor="@color/hakunaa_text_secondary"
                             android:textSize="14sp" />
                     </LinearLayout>
@@ -307,7 +307,7 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="Files"
+                            android:text="@string/card_files_title"
                             android:textColor="@color/hakunaa_text"
                             android:textSize="17sp"
                             android:textStyle="bold" />
@@ -315,7 +315,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:text="Saved files and cache — view, restore, auto-clear"
+                            android:text="@string/card_files_subtitle"
                             android:textColor="@color/hakunaa_text_secondary"
                             android:textSize="14sp" />
                     </LinearLayout>

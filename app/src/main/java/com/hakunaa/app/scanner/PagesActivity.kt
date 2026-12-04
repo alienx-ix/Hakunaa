@@ -59,6 +59,9 @@ class PagesActivity : AppCompatActivity() {
     private lateinit var adapter: PagesAdapter
     private var batchEnhance = false
     private var batchEnhanced = false
+    /** M-S6: one rotate at a time — a second tap while the
+     *  first thread is still writing is ignored. */
+    private var rotateInProgress = false
 
     // The filters-at-the-end step: the Enhance screen for the
     // first page, with "Apply to all pages" already ticked, so
@@ -67,19 +70,61 @@ class PagesActivity : AppCompatActivity() {
     private val enhanceLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             if (result.resultCode == RESULT_OK) {
-                val enhancedPath =
-                    result.data?.getStringExtra(EnhanceActivity.EXTRA_ENHANCED_PATH)
-                if (enhancedPath != null && pages.isNotEmpty()) {
-                    val file = File(enhancedPath)
-                    if (file.exists()) {
-                        pages[0] = file
-                        adapter.notifyItemChanged(0)
+                // M-S7: Enhance returns one file per page
+                // (EXTRA_ENHANCED_PATHS, matched to its source
+                // by EXTRA_ENHANCED_SOURCE_PATHS) — replace each
+                // page in its own slot, never just pages[0].
+                // Without source paths, replace in order; fall
+                // back to the single-path result for old callers.
+                val enhancedPaths =
+                    result.data?.getStringArrayListExtra(EnhanceActivity.EXTRA_ENHANCED_PATHS)
+                val sourcePaths =
+                    result.data?.getStringArrayListExtra(EnhanceActivity.EXTRA_ENHANCED_SOURCE_PATHS)
+                var replaced = 0
+                if (enhancedPaths != null) {
+                    for (i in enhancedPaths.indices) {
+                        val file = File(enhancedPaths[i])
+                        if (!file.exists()) continue
+                        val idx = if (sourcePaths != null) {
+                            val src = sourcePaths.getOrNull(i) ?: continue
+                            pages.indexOfFirst { it.absolutePath == src }
+                        } else {
+                            // Positional fallback: i-th result
+                            // replaces the i-th page.
+                            if (i < pages.size) i else -1
+                        }
+                        if (idx < 0) continue
+                        pages[idx] = file
+                        adapter.notifyItemChanged(idx)
+                        replaced++
+                    }
+                }
+                if (replaced == 0) {
+                    val enhancedPath =
+                        result.data?.getStringExtra(EnhanceActivity.EXTRA_ENHANCED_PATH)
+                    if (enhancedPath != null && pages.isNotEmpty()) {
+                        val file = File(enhancedPath)
+                        if (file.exists()) {
+                            pages[0] = file
+                            adapter.notifyItemChanged(0)
+                            replaced++
+                        }
                     }
                 }
                 docName = result.data?.getStringExtra("doc_name") ?: docName
                 updateTitle()
-                batchEnhanced = true
-                openExport()
+                // M-S7: a null/absent enhanced path used to set
+                // batchEnhanced=true and open Export anyway —
+                // now it stays on the pages screen with a toast.
+                if (replaced > 0) {
+                    batchEnhanced = true
+                    openExport()
+                } else {
+                    Toast.makeText(
+                        this, "Enhance didn't return a page — nothing saved",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             }
         }
 
@@ -134,9 +179,16 @@ class PagesActivity : AppCompatActivity() {
             finish()
         }
 
-        val paths = intent.getStringArrayListExtra(EXTRA_PAGE_PATHS)
-        docName = intent.getStringExtra(EXTRA_DOC_NAME)
-        batchEnhance = intent.getBooleanExtra(EXTRA_BATCH_ENHANCE, false)
+        // M-S8: restore the page order / deletions after a
+        // rotation (or a background kill) instead of rebuilding
+        // from the intent extras and undoing the user's work.
+        val paths = savedInstanceState?.getStringArrayList("page_paths")
+            ?: intent.getStringArrayListExtra(EXTRA_PAGE_PATHS)
+        docName = savedInstanceState?.getString("doc_name")
+            ?: intent.getStringExtra(EXTRA_DOC_NAME)
+        batchEnhance = savedInstanceState?.getBoolean("batch_enhance")
+            ?: intent.getBooleanExtra(EXTRA_BATCH_ENHANCE, false)
+        batchEnhanced = savedInstanceState?.getBoolean("batch_enhanced", false) ?: false
         if (paths.isNullOrEmpty()) {
             Toast.makeText(this, "No pages", Toast.LENGTH_SHORT).show()
             finish()
@@ -152,17 +204,25 @@ class PagesActivity : AppCompatActivity() {
             onOpen = { index -> openPreview(index) },
             onRotate = { index -> rotatePage(index) },
             onDelete = { index ->
-                try { pages[index].delete() } catch (_: Throwable) { }
-                pages.removeAt(index)
-                if (pages.isEmpty()) {
-                    Toast.makeText(this, "No pages left", Toast.LENGTH_SHORT).show()
-                    // No pages left — tell the caller the list
-                    // is empty, so it drops the batch too.
-                    setResult(RESULT_CANCELED, pagesResultData())
-                    finish()
-                } else {
-                    adapter.notifyItemRemoved(index)
-                    updateTitle()
+                if (index in pages.indices) {
+                    try {
+                        // L-S7: clear this page's overlays here —
+                        // relying on the caller leaves stale overlays
+                        // behind if Pages is killed by the system.
+                        OverlayStore.remove(pages[index].absolutePath)
+                        pages[index].delete()
+                    } catch (_: Throwable) { }
+                    pages.removeAt(index)
+                    if (pages.isEmpty()) {
+                        Toast.makeText(this, "No pages left", Toast.LENGTH_SHORT).show()
+                        // No pages left — tell the caller the list
+                        // is empty, so it drops the batch too.
+                        setResult(RESULT_CANCELED, pagesResultData())
+                        finish()
+                    } else {
+                        adapter.notifyItemRemoved(index)
+                        updateTitle()
+                    }
                 }
             }
         )
@@ -183,6 +243,7 @@ class PagesActivity : AppCompatActivity() {
             ): Boolean {
                 val from = viewHolder.adapterPosition
                 val to = target.adapterPosition
+                if (from !in pages.indices || to !in pages.indices) return false
                 Collections.swap(pages, from, to)
                 adapter.notifyItemMoved(from, to)
                 return true
@@ -219,6 +280,7 @@ class PagesActivity : AppCompatActivity() {
     // double-tap to zoom in/out), so the user can read it and
     // check the scan before saving the PDF.
     private fun openPreview(index: Int) {
+        if (index !in pages.indices) return
         val file = pages[index]
         val intent = Intent(this, PagePreviewActivity::class.java)
         intent.putExtra(PagePreviewActivity.EXTRA_PAGE_PATH, file.absolutePath)
@@ -226,26 +288,77 @@ class PagesActivity : AppCompatActivity() {
         startActivity(intent)
     }
 
+    /** M-S6: guarded, identity-based rotate. A second tap
+     *  while one rotate is running is ignored; the target is
+     *  re-resolved by file path at completion, so a
+     *  drag-reorder or delete mid-rotate can no longer rotate
+     *  or refresh the wrong page. The rotated JPEG is written
+     *  to a temp file and renamed over the original, so the
+     *  adapter's thumbnail decode never reads a half-written
+     *  file (rename falls back to an in-place write). */
     private fun rotatePage(index: Int) {
+        if (rotateInProgress) {
+            Toast.makeText(this, "Rotate already in progress", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (index !in pages.indices) return
         val file = pages[index]
+        val targetPath = file.absolutePath
+        rotateInProgress = true
         Thread {
+            var ok = false
             try {
-                val bmp = BitmapFactory.decodeFile(file.absolutePath) ?: return@Thread
-                val matrix = Matrix()
-                matrix.postRotate(90f)
-                val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
-                file.outputStream().use { stream ->
-                    rotated.compress(Bitmap.CompressFormat.JPEG, 95, stream)
+                val bmp = BitmapFactory.decodeFile(targetPath)
+                if (bmp != null) {
+                    val matrix = Matrix()
+                    matrix.postRotate(90f)
+                    val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
+                    val tmp = File(file.parentFile, ".rotate_${System.currentTimeMillis()}.jpg")
+                    var wrote = false
+                    try {
+                        tmp.outputStream().use { stream ->
+                            rotated.compress(Bitmap.CompressFormat.JPEG, 95, stream)
+                        }
+                        wrote = tmp.renameTo(file)
+                        if (!wrote) tmp.delete()
+                    } catch (_: Throwable) {
+                        tmp.delete()
+                    }
+                    if (!wrote) {
+                        file.outputStream().use { stream ->
+                            rotated.compress(Bitmap.CompressFormat.JPEG, 95, stream)
+                        }
+                    }
+                    bmp.recycle()
+                    rotated.recycle()
+                    ok = true
                 }
-                bmp.recycle()
-                rotated.recycle()
-                runOnUiThread { adapter.notifyItemChanged(index) }
             } catch (_: Throwable) {
-                runOnUiThread {
+                ok = false
+            }
+            runOnUiThread {
+                rotateInProgress = false
+                if (ok) {
+                    val currentIndex = pages.indexOfFirst { it.absolutePath == targetPath }
+                    if (currentIndex >= 0) adapter.notifyItemChanged(currentIndex)
+                } else {
                     Toast.makeText(this, "Rotate failed", Toast.LENGTH_SHORT).show()
                 }
             }
         }.start()
+    }
+
+    /** M-S8: a rotation (or a background kill) used to undo a
+     *  reorder, a delete, or a rotate — the list was rebuilt
+     *  from the intent extras. */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putStringArrayList(
+            "page_paths", ArrayList(pages.map { it.absolutePath })
+        )
+        outState.putString("doc_name", docName)
+        outState.putBoolean("batch_enhance", batchEnhance)
+        outState.putBoolean("batch_enhanced", batchEnhanced)
     }
 
     /** Save: a Batch picks its filters at the end — the
@@ -296,6 +409,13 @@ class PagesActivity : AppCompatActivity() {
             val label: TextView = view.findViewById(R.id.tvPageLabel)
             val btnRotate: ImageButton = view.findViewById(R.id.btnRotate)
             val btnDelete: ImageButton = view.findViewById(R.id.btnDelete)
+            /** The thumbnail currently shown by this holder, so
+             *  it can be recycled when replaced (M-S4). */
+            var currentThumb: Bitmap? = null
+            /** Bind generation (M-S4): bumped on every bind, so
+             *  a decode that finishes after a rebind — even to
+             *  the same file — is recognised as stale. */
+            var bindToken = 0
         }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PageViewHolder {
@@ -307,13 +427,39 @@ class PagesActivity : AppCompatActivity() {
         override fun onBindViewHolder(holder: PageViewHolder, position: Int) {
             val file = pages[position]
             holder.label.text = "Page ${position + 1}"
+            // M-S4: tag the holder with this page's identity and
+            // bump the bind generation — a decode that finishes
+            // after a scroll/reorder rebind must never land on
+            // the wrong card. The previous thumbnail is recycled
+            // (after detaching it) instead of leaking per bind.
+            holder.thumb.tag = file.absolutePath
+            val token = ++holder.bindToken
             holder.thumb.setImageDrawable(null)
+            holder.currentThumb?.let { old ->
+                if (!old.isRecycled) old.recycle()
+                holder.currentThumb = null
+            }
             Thread {
                 try {
                     val options = BitmapFactory.Options()
                     options.inSampleSize = 4
                     val bmp = BitmapFactory.decodeFile(file.absolutePath, options)
-                    holder.thumb.post { holder.thumb.setImageBitmap(bmp) }
+                    if (bmp == null) return@Thread
+                    holder.thumb.post {
+                        if (holder.bindToken != token ||
+                            holder.thumb.tag != file.absolutePath
+                        ) {
+                            // Stale: the holder was rebound while
+                            // this decode was running.
+                            bmp.recycle()
+                            return@post
+                        }
+                        holder.currentThumb?.let { old ->
+                            if (old != bmp && !old.isRecycled) old.recycle()
+                        }
+                        holder.currentThumb = bmp
+                        holder.thumb.setImageBitmap(bmp)
+                    }
                 } catch (_: Throwable) {
                 }
             }.start()
@@ -324,6 +470,16 @@ class PagesActivity : AppCompatActivity() {
             holder.thumb.setOnClickListener { onOpen(holder.adapterPosition) }
             holder.btnRotate.setOnClickListener { onRotate(holder.adapterPosition) }
             holder.btnDelete.setOnClickListener { onDelete(holder.adapterPosition) }
+        }
+
+        /** M-S4: a recycled holder drops its identity and its
+         *  thumbnail, so no pending decode can resurrect it. */
+        override fun onViewRecycled(holder: PageViewHolder) {
+            super.onViewRecycled(holder)
+            holder.thumb.tag = null
+            holder.currentThumb?.let { if (!it.isRecycled) it.recycle() }
+            holder.currentThumb = null
+            holder.thumb.setImageDrawable(null)
         }
 
         override fun getItemCount(): Int = pages.size

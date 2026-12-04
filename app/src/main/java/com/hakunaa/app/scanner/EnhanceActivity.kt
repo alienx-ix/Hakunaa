@@ -24,6 +24,7 @@ import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import com.hakunaa.app.R
@@ -32,6 +33,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import com.hakunaa.app.core.StatusBar
 
 /**
@@ -96,6 +98,23 @@ class EnhanceActivity : AppCompatActivity() {
         // put in the wrong slot.
         const val EXTRA_ENHANCED_PATHS = "enhanced_paths"
         const val EXTRA_ENHANCED_SOURCE_PATHS = "enhanced_source_paths"
+
+        // Rotation state keys (H17): the session saved in
+        // onSaveInstanceState so a rotation loses nothing.
+        private const val KEY_PAGES = "pages"
+        private const val KEY_PAGE_PATHS = "page_paths"
+        private const val KEY_PAGE_INDEX = "page_index"
+        private const val KEY_FILTER_PATHS = "filter_paths"
+        private const val KEY_FILTER_NAMES = "filter_names"
+        private const val KEY_ADJ_PATHS = "adj_paths"
+        private const val KEY_ADJ_BRIGHTNESS = "adj_brightness"
+        private const val KEY_ADJ_CONTRAST = "adj_contrast"
+        private const val KEY_ADJ_SHARPNESS = "adj_sharpness"
+        private const val KEY_RECROP_NEW = "recrop_new"
+        private const val KEY_RECROP_OLD = "recrop_old"
+        private const val KEY_DRAW_LOCKED = "draw_locked"
+        private const val KEY_DRAW_COLOR = "draw_color"
+        private const val KEY_DRAW_SIZE = "draw_size"
     }
 
     private var bitmap: Bitmap? = null
@@ -203,12 +222,46 @@ class EnhanceActivity : AppCompatActivity() {
                 if (croppedPath != null) {
                     val file = File(croppedPath)
                     if (file.exists()) {
+                        // Capture the on-screen drawing first —
+                        // it is only stored on swipe / save /
+                        // tool-exit, so live strokes would
+                        // otherwise stay keyed to the old path.
+                        storeCurrentOverlays()
                         val oldPath = imagePath
                         imagePath = croppedPath
                         if (oldPath != null) {
                             allPages = allPages.map { if (it == oldPath) croppedPath else it }
                             pagePaths = pagePaths.map { if (it == oldPath) croppedPath else it }
                             pageFilters.remove(oldPath)
+                            // H16: a re-crop must not silently
+                            // discard the page's work — migrate
+                            // the drawing, signatures, texts,
+                            // per-page adjustments (M-S2) and
+                            // the draw lock (L-S2) from the old
+                            // path to the new cropped path, and
+                            // move the shared-store entry too.
+                            pageDrawings.remove(oldPath)?.let { pageDrawings[croppedPath] = it }
+                            pageSignatures.remove(oldPath)?.let { pageSignatures[croppedPath] = it }
+                            pageTexts.remove(oldPath)?.let { pageTexts[croppedPath] = it }
+                            pageBrightness.remove(oldPath)?.let { pageBrightness[croppedPath] = it }
+                            pageContrast.remove(oldPath)?.let { pageContrast[croppedPath] = it }
+                            pageSharpness.remove(oldPath)?.let { pageSharpness[croppedPath] = it }
+                            if (pageDrawLocked.remove(oldPath)) pageDrawLocked.add(croppedPath)
+                            OverlayStore.get(oldPath)?.let {
+                                OverlayStore.put(croppedPath, it)
+                                OverlayStore.remove(oldPath)
+                            }
+                            // H16: the caller matches a returned
+                            // page by its SOURCE (raw) path, so
+                            // remember the original path the
+                            // cropped file came from — the save
+                            // result reports that as the source,
+                            // and the enhanced file itself is
+                            // built from the new cropped file.
+                            // (A second re-crop chains through
+                            // the first one's source.)
+                            recropSources[croppedPath] =
+                                recropSources.remove(oldPath) ?: oldPath
                         }
                         pageFilters[croppedPath] = selectedFilter
                         loadPageBitmap(croppedPath)
@@ -217,22 +270,71 @@ class EnhanceActivity : AppCompatActivity() {
             }
         }
 
-    // Manual adjustments (the Adjust panel), on top of the filter.
-    // Sharpness starts at 40, not 0 (v0.1.58 set 20, raised to
-    // 40 in v0.1.59): the user asked for a little more sharpness
-    // by default, everywhere, so text is always clearly visible
-    // — and 20 was too subtle to see, so it did not look like it
-    // worked at all. 40 is the level the user themself set by
-    // hand (39) — clearly crisp, without halos. Every filter
-    // gets this sharpen boost unless the user moves the slider.
     // Two Enhance modes (v0.1.96): true when opened from the
     // Batch thumbnail (review — back-arrow shows, Adjust
     // lives on the selected filter), false from the Export
     // button (back-arrow hidden, Adjust in the bar).
     private var fromThumbnail = false
-    private var brightness = 0f
-    private var contrast = 1f
-    private var sharpness = 40f
+
+    // Manual adjustments (the Adjust panel), on top of the
+    // filter — PER PAGE (M-S2), parallel to pageFilters, so
+    // each page keeps its own Brightness / Contrast /
+    // Sharpness instead of one global set applied to every
+    // page on save. Sharpness starts at 40, not 0 (v0.1.58
+    // set 20, raised to 40 in v0.1.59): the user asked for a
+    // little more sharpness by default, everywhere, so text
+    // is always clearly visible — and 20 was too subtle to
+    // see, so it did not look like it worked at all. 40 is
+    // the level the user themself set by hand (39) — clearly
+    // crisp, without halos. Every filter gets this sharpen
+    // boost unless the user moves the slider.
+    private val pageBrightness = mutableMapOf<String, Float>()
+    private val pageContrast = mutableMapOf<String, Float>()
+    private val pageSharpness = mutableMapOf<String, Float>()
+
+    /** This page's Brightness / Contrast / Sharpness (M-S2),
+     *  defaulting to 0 / 1 / 40 for a page never adjusted. */
+    private fun adjustmentsFor(path: String?): Triple<Float, Float, Float> =
+        Triple(
+            pageBrightness[path] ?: 0f,
+            pageContrast[path] ?: 1f,
+            pageSharpness[path] ?: 40f
+        )
+
+    /** Store the current page's Brightness / Contrast /
+     *  Sharpness (M-S2). */
+    private fun setCurrentAdjustments(b: Float, c: Float, s: Float) {
+        val path = imagePath ?: return
+        pageBrightness[path] = b
+        pageContrast[path] = c
+        pageSharpness[path] = s
+    }
+
+    // Save race guard (M-S1): save() runs on a raw thread —
+    // a second tick, a Back press or a navigation mid-save
+    // must not start a second save or finish the screen
+    // under the thread. The thread itself is kept so
+    // onDestroy can tell whether it is still running.
+    @Volatile
+    private var isSaving = false
+    private var saveThread: Thread? = null
+    // Rotate race guard (M-S1): rotateLeft() reads `bitmap`
+    // on a background thread while loadPageBitmap() can
+    // recycle it — the load must not recycle it mid-rotate.
+    @Volatile
+    private var rotateInFlight = false
+    // Compare hold (L-S2): true while the Compare button is
+    // held down (the original image is showing).
+    private var comparing = false
+    // Re-crop source map (H16): cropped path -> the original
+    // raw path the caller knows, so the save result's source
+    // list still matches the caller's page.
+    private val recropSources = mutableMapOf<String, String>()
+    // Draw lock (L-S2): pages whose drawing was finished
+    // with Done — re-entering Draw / Erase cannot add or
+    // erase strokes on them, like Sign / Text lock their
+    // overlays on Done.
+    private val pageDrawLocked = mutableSetOf<String>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -240,7 +342,24 @@ class EnhanceActivity : AppCompatActivity() {
 
         // Status bar (v0.1.97): keep it visible, no overlap.
         StatusBar.setup(this, false)
-        findViewById<ImageButton>(R.id.btnBack).setOnClickListener { finish() }
+        // M-S1: Back during a save must wait — finishing the
+        // screen under the save thread corrupts the save.
+        // The top-bar back button and the back-to-capture
+        // button are guarded the same way.
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (!finishIfNotSaving()) {
+                    Toast.makeText(
+                        this@EnhanceActivity, "Saving — please wait", Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        })
+        findViewById<ImageButton>(R.id.btnBack).setOnClickListener {
+            if (!finishIfNotSaving()) {
+                Toast.makeText(this, "Saving — please wait", Toast.LENGTH_SHORT).show()
+            }
+        }
 
         // Default document name, CamScanner style: "Hakunaa 11-12-2026 19.53".
         val name = "Hakunaa " + SimpleDateFormat("dd-MM-yyyy HH.mm", Locale.getDefault()).format(Date())
@@ -258,7 +377,38 @@ class EnhanceActivity : AppCompatActivity() {
             if (fromThumbnail) View.VISIBLE else View.GONE
         findViewById<LinearLayout>(R.id.btnAdjust).visibility =
             if (fromThumbnail) View.GONE else View.VISIBLE
-        findViewById<ImageButton>(R.id.btnBackToCapture).setOnClickListener { finish() }
+        findViewById<ImageButton>(R.id.btnBackToCapture).setOnClickListener {
+            if (!finishIfNotSaving()) {
+                Toast.makeText(this, "Saving — please wait", Toast.LENGTH_SHORT).show()
+            }
+        }
+        // Compare (L-S2): press-and-hold shows the ORIGINAL
+        // (unfiltered) page; release restores the filtered
+        // preview. Standard photo-editor Compare.
+        val btnCompare = findViewById<TextView>(R.id.btnCompare)
+        btnCompare.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    comparing = true
+                    previewBitmap?.let {
+                        findViewById<ImageView>(R.id.ivPage).setImageBitmap(it)
+                    }
+                    btnCompare.setTextColor(getColor(R.color.hakunaa_teal))
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    comparing = false
+                    currentPreview?.let {
+                        findViewById<ImageView>(R.id.ivPage).setImageBitmap(it)
+                    } ?: previewBitmap?.let {
+                        findViewById<ImageView>(R.id.ivPage).setImageBitmap(it)
+                    }
+                    btnCompare.setTextColor(Color.parseColor("#B0B0B0"))
+                    true
+                }
+                else -> false
+            }
+        }
         // Every page, in order, without duplicates — the
         // current page first. (pagePaths may or may not
         // already contain it, depending on the caller.)
@@ -269,6 +419,24 @@ class EnhanceActivity : AppCompatActivity() {
             listOf(first) + pagePaths.filter { it != first }
         }
         currentPageIndex = 0
+        // H17: rotation — restore the pre-rotation session
+        // instead of rebuilding from the intent (which loses
+        // re-crops, the current page, filters and
+        // adjustments). The overlays themselves were written
+        // to the store in onSaveInstanceState and load back
+        // in loadOverlaysFromStore() below.
+        if (savedInstanceState != null) {
+            savedInstanceState.getStringArrayList(KEY_PAGES)?.let { restored ->
+                if (restored.isNotEmpty()) allPages = restored
+            }
+            savedInstanceState.getStringArrayList(KEY_PAGE_PATHS)?.let { restored ->
+                if (restored.isNotEmpty()) pagePaths = restored
+            }
+            currentPageIndex = savedInstanceState.getInt(KEY_PAGE_INDEX, 0)
+                .coerceIn(0, (allPages.size - 1).coerceAtLeast(0))
+            imagePath = allPages.getOrNull(currentPageIndex) ?: imagePath
+            restoreSavedState(savedInstanceState)
+        }
         if (allPages.size > 1) {
             findViewById<View>(R.id.applyAllRow).visibility = View.VISIBLE
             findViewById<TextView>(R.id.tvApplyAllCount).text =
@@ -385,6 +553,101 @@ class EnhanceActivity : AppCompatActivity() {
         setupAdjustSliders()
     }
 
+    /** M-S1: finish only when no save is running — true
+     *  when the screen was finished, false while saving. */
+    private fun finishIfNotSaving(): Boolean {
+        if (isSaving) return false
+        finish()
+        return true
+    }
+
+    /** H17: rotation must not lose the session. The
+     *  in-progress overlays are written to the store first
+     *  (the store survives recreation — the bitmaps are
+     *  re-decoded from its PNG files on restore), then the
+     *  lightweight state goes in the bundle. */
+    override fun onSaveInstanceState(outState: Bundle) {
+        storeCurrentOverlays()
+        writeAllOverlaysToStore()
+        outState.putStringArrayList(KEY_PAGES, ArrayList(allPages))
+        outState.putStringArrayList(KEY_PAGE_PATHS, ArrayList(pagePaths))
+        outState.putInt(KEY_PAGE_INDEX, currentPageIndex)
+        val filterPaths = ArrayList<String>()
+        val filterNames = ArrayList<String>()
+        for ((path, filter) in pageFilters) {
+            filterPaths.add(path)
+            filterNames.add(filter.name)
+        }
+        outState.putStringArrayList(KEY_FILTER_PATHS, filterPaths)
+        outState.putStringArrayList(KEY_FILTER_NAMES, filterNames)
+        // Per-page adjustments (M-S2), parallel to
+        // KEY_ADJ_PATHS.
+        val adjPaths = ArrayList<String>()
+        val adjBrightness = FloatArray(allPages.size)
+        val adjContrast = FloatArray(allPages.size)
+        val adjSharpness = FloatArray(allPages.size)
+        for ((i, path) in allPages.withIndex()) {
+            adjPaths.add(path)
+            val (b, c, s) = adjustmentsFor(path)
+            adjBrightness[i] = b
+            adjContrast[i] = c
+            adjSharpness[i] = s
+        }
+        outState.putStringArrayList(KEY_ADJ_PATHS, adjPaths)
+        outState.putFloatArray(KEY_ADJ_BRIGHTNESS, adjBrightness)
+        outState.putFloatArray(KEY_ADJ_CONTRAST, adjContrast)
+        outState.putFloatArray(KEY_ADJ_SHARPNESS, adjSharpness)
+        val recropNew = ArrayList<String>()
+        val recropOld = ArrayList<String>()
+        for ((newPath, oldPath) in recropSources) {
+            recropNew.add(newPath)
+            recropOld.add(oldPath)
+        }
+        outState.putStringArrayList(KEY_RECROP_NEW, recropNew)
+        outState.putStringArrayList(KEY_RECROP_OLD, recropOld)
+        outState.putStringArrayList(KEY_DRAW_LOCKED, ArrayList(pageDrawLocked))
+        outState.putInt(KEY_DRAW_COLOR, drawColorIndex)
+        outState.putInt(KEY_DRAW_SIZE, drawSizeIndex)
+        super.onSaveInstanceState(outState)
+    }
+
+    /** H17: restore the maps saved in onSaveInstanceState
+     *  (the page list + index are restored in onCreate). */
+    private fun restoreSavedState(saved: Bundle) {
+        val filterPaths = saved.getStringArrayList(KEY_FILTER_PATHS)
+        val filterNames = saved.getStringArrayList(KEY_FILTER_NAMES)
+        if (filterPaths != null && filterNames != null) {
+            for (i in filterPaths.indices) {
+                val name = filterNames.getOrNull(i) ?: continue
+                try {
+                    pageFilters[filterPaths[i]] = ImageEnhancer.Filter.valueOf(name)
+                } catch (_: IllegalArgumentException) {
+                }
+            }
+        }
+        val adjPaths = saved.getStringArrayList(KEY_ADJ_PATHS)
+        val adjB = saved.getFloatArray(KEY_ADJ_BRIGHTNESS)
+        val adjC = saved.getFloatArray(KEY_ADJ_CONTRAST)
+        val adjS = saved.getFloatArray(KEY_ADJ_SHARPNESS)
+        if (adjPaths != null && adjB != null && adjC != null && adjS != null) {
+            for (i in adjPaths.indices) {
+                pageBrightness[adjPaths[i]] = adjB.getOrNull(i) ?: 0f
+                pageContrast[adjPaths[i]] = adjC.getOrNull(i) ?: 1f
+                pageSharpness[adjPaths[i]] = adjS.getOrNull(i) ?: 40f
+            }
+        }
+        val recropNew = saved.getStringArrayList(KEY_RECROP_NEW)
+        val recropOld = saved.getStringArrayList(KEY_RECROP_OLD)
+        if (recropNew != null && recropOld != null) {
+            for (i in recropNew.indices) {
+                recropSources[recropNew[i]] = recropOld.getOrNull(i) ?: continue
+            }
+        }
+        saved.getStringArrayList(KEY_DRAW_LOCKED)?.let { pageDrawLocked.addAll(it) }
+        drawColorIndex = saved.getInt(KEY_DRAW_COLOR, drawColorIndex)
+        drawSizeIndex = saved.getInt(KEY_DRAW_SIZE, drawSizeIndex)
+    }
+
     /** Load one page (by path) into the preview: decode it,
      *  restore that page's own filter, show the raw page at
      *  once, then swap in the filtered version when ready.
@@ -412,14 +675,22 @@ class EnhanceActivity : AppCompatActivity() {
                         finish()
                         return@runOnUiThread
                     }
-                    bitmap?.recycle()
+                    // M-S1: a rotate may still be reading the
+                    // old bitmap on its thread — do not
+                    // recycle it under the rotate. (The one
+                    // skipped bitmap is reclaimed by GC.)
+                    if (!rotateInFlight) bitmap?.recycle()
                     previewBitmap?.recycle()
                     currentPreview?.recycle()
                     currentPreview = null
                     bitmap = bmp
                     previewBitmap = preview
+                    // A page load ends any Compare hold (L-S2).
+                    comparing = false
                     // This page's own filter (default NO_SHADOW).
                     selectedFilter = pageFilters[path] ?: ImageEnhancer.Filter.NO_SHADOW
+                    // M-S2: this page's own slider values.
+                    syncAdjustSliders()
                     // Show the downsampled preview at once, then
                     // swap in the filtered version when it is
                     // ready. Never put the full-res bitmap on
@@ -512,6 +783,10 @@ class EnhanceActivity : AppCompatActivity() {
     private var pageAnimating = false
 
     private fun showPage(index: Int) {
+        // M-S1: swiping mid-save would recycle the bitmap
+        // the save thread is filtering from — stay put
+        // until the save finishes.
+        if (isSaving) return
         if (allPages.isEmpty() || pageAnimating) return
         val next = index.coerceIn(0, allPages.size - 1)
         if (next == currentPageIndex) return
@@ -556,6 +831,12 @@ class EnhanceActivity : AppCompatActivity() {
     /** Re-crop the current page: the Crop screen opens for
      *  this page and returns the cropped file here. */
     private fun openCrop() {
+        // M-S1: a re-crop mid-save would swap the page out
+        // from under the save thread.
+        if (isSaving) {
+            Toast.makeText(this, "Saving — please wait", Toast.LENGTH_SHORT).show()
+            return
+        }
         val path = imagePath ?: return
         val intent = Intent(this, CropActivity::class.java)
         intent.putExtra(CropActivity.EXTRA_PHOTO_PATH, path)
@@ -605,11 +886,13 @@ class EnhanceActivity : AppCompatActivity() {
         // only changes the filter. The panel opens only from
         // its own menu button.
         val generation = ++previewGeneration
+        // M-S2: this page's own adjustments, not the globals.
+        val (adjB, adjC, adjS) = adjustmentsFor(imagePath)
         Thread {
             try {
                 val filtered = ImageEnhancer.apply(bmp, filter)
                 val adjusted = ImageEnhancer.applyAdjustments(
-                    filtered, brightness, contrast, sharpness
+                    filtered, adjB, adjC, adjS
                 )
                 if (adjusted != filtered) filtered.recycle()
                 runOnUiThread {
@@ -621,7 +904,12 @@ class EnhanceActivity : AppCompatActivity() {
                     }
                     currentPreview?.recycle()
                     currentPreview = adjusted
-                    findViewById<ImageView>(R.id.ivPage).setImageBitmap(adjusted)
+                    // L-S2: while Compare is held, keep showing
+                    // the original — the filtered preview waits
+                    // for the release.
+                    if (!comparing) {
+                        findViewById<ImageView>(R.id.ivPage).setImageBitmap(adjusted)
+                    }
                     updateFilterSelection()
                 }
             } catch (_: Throwable) {
@@ -672,9 +960,12 @@ class EnhanceActivity : AppCompatActivity() {
             override fun onStartTrackingTouch(seekBar: SeekBar) {}
 
             override fun onStopTrackingTouch(seekBar: SeekBar) {
-                brightness = (brightnessSeek.progress - 100).toFloat()
-                contrast = 0.5f + contrastSeek.progress / 100f
-                sharpness = sharpnessSeek.progress.toFloat()
+                // M-S2: the values belong to THIS page only.
+                setCurrentAdjustments(
+                    (brightnessSeek.progress - 100).toFloat(),
+                    0.5f + contrastSeek.progress / 100f,
+                    sharpnessSeek.progress.toFloat()
+                )
                 refreshPreview()
             }
         }
@@ -683,17 +974,27 @@ class EnhanceActivity : AppCompatActivity() {
         sharpnessSeek.setOnSeekBarChangeListener(listener)
     }
 
+    /** M-S2: reset THIS page's adjustments to the defaults
+     *  (0 / 1.00 / 40) — other pages are untouched. */
     private fun resetAdjustments() {
-        brightness = 0f
-        contrast = 1f
-        sharpness = 40f
-        findViewById<SeekBar>(R.id.seekBrightness).progress = 100
-        findViewById<SeekBar>(R.id.seekContrast).progress = 50
-        findViewById<SeekBar>(R.id.seekSharpness).progress = 40
-        findViewById<TextView>(R.id.tvBrightnessValue).text = "0"
-        findViewById<TextView>(R.id.tvContrastValue).text = "1.00"
-        findViewById<TextView>(R.id.tvSharpnessValue).text = "40"
+        setCurrentAdjustments(0f, 1f, 40f)
+        syncAdjustSliders()
         refreshPreview()
+    }
+
+    /** M-S2: show the current page's own slider values
+     *  (each page keeps its own Brightness / Contrast /
+     *  Sharpness) — called when a page loads and after a
+     *  reset, so swiping to another page shows ITS values. */
+    private fun syncAdjustSliders() {
+        val (b, c, s) = adjustmentsFor(imagePath)
+        findViewById<SeekBar>(R.id.seekBrightness).progress = (b + 100).roundToInt()
+        findViewById<SeekBar>(R.id.seekContrast).progress = ((c - 0.5f) * 100).roundToInt()
+        findViewById<SeekBar>(R.id.seekSharpness).progress = s.roundToInt()
+        findViewById<TextView>(R.id.tvBrightnessValue).text = "${b.toInt()}"
+        findViewById<TextView>(R.id.tvContrastValue).text =
+            String.format(Locale.US, "%.2f", c)
+        findViewById<TextView>(R.id.tvSharpnessValue).text = "${s.toInt()}"
     }
 
     /** The filter strip's thumbnails, from a 160px source
@@ -771,11 +1072,21 @@ class EnhanceActivity : AppCompatActivity() {
     private fun rotateLeft() {
         val bmp = bitmap ?: return
         val path = imagePath
+        // M-S1: no rotate while a save is running (the save
+        // thread is reading this bitmap), and no second
+        // rotate on top of one already running.
+        if (isSaving || rotateInFlight) {
+            if (isSaving) {
+                Toast.makeText(this, "Saving — please wait", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
         // Rotate + downsample off the UI thread (v0.1.78):
         // both touch every pixel of the full-res page and
         // stall the screen when done on the UI thread. The
         // result is applied only if this is still the page
         // being shown (the user may have swiped meanwhile).
+        rotateInFlight = true
         Thread {
             try {
                 val matrix = Matrix()
@@ -799,6 +1110,7 @@ class EnhanceActivity : AppCompatActivity() {
                     }
                 }
                 runOnUiThread {
+                    rotateInFlight = false
                     if (imagePath != path || bitmap !== bmp) {
                         rotated.recycle()
                         preview.recycle()
@@ -835,6 +1147,7 @@ class EnhanceActivity : AppCompatActivity() {
                     applyFilterToPreview(selectedFilter)
                 }
             } catch (_: Throwable) {
+                rotateInFlight = false
             }
         }.start()
     }
@@ -906,11 +1219,23 @@ class EnhanceActivity : AppCompatActivity() {
      *  again. */
     private fun setToolMode(mode: ToolMode) {
         // Tapping the active tool again leaves it.
+        val leaving = toolMode
         toolMode = if (toolMode == mode) ToolMode.NONE else mode
         val drawView = findViewById<DrawView>(R.id.drawView)
         val panel = findViewById<View>(R.id.drawPanel)
         val colorRow = findViewById<View>(R.id.colorRow)
         if (toolMode == ToolMode.DRAW || toolMode == ToolMode.ERASE) {
+            // L-S2: a drawing finished with Done is LOCKED —
+            // it can no longer be added to or erased, like
+            // Sign / Text lock their overlays on Done.
+            val path = imagePath
+            if (path != null && pageDrawLocked.contains(path)) {
+                toolMode = ToolMode.NONE
+                Toast.makeText(
+                    this, "Drawing is locked — finished with Done", Toast.LENGTH_SHORT
+                ).show()
+                return
+            }
             // Close the Adjust panel first — the two panels
             // never show together.
             setAdjustPanelVisible(false)
@@ -931,6 +1256,18 @@ class EnhanceActivity : AppCompatActivity() {
             panel.visibility = View.VISIBLE
             updateToolButtonTints()
         } else {
+            // L-S2: leaving Draw finishes the drawing — lock
+            // this page (Done button and tapping Draw again
+            // both leave Draw), so a later re-entry cannot
+            // add or erase strokes on it. Leaving Erase does
+            // not lock: erasing is still editing, and the
+            // lock belongs to the finished drawing.
+            if (leaving == ToolMode.DRAW) {
+                val path = imagePath
+                if (path != null && drawView.hasStrokes()) {
+                    pageDrawLocked.add(path)
+                }
+            }
             storeCurrentOverlays()
             drawView.drawEnabled = false
             drawView.eraseMode = false
@@ -1751,8 +2088,17 @@ class EnhanceActivity : AppCompatActivity() {
     // ---------- end Draw + Sign ----------
 
     private fun save() {
+        // M-S1: ignore a second tick while a save is running
+        // — double-tapping used to run two full saves.
+        if (isSaving) return
         val bmp = bitmap ?: return
         val currentPath = imagePath
+        // L-S7: read the document name on the UI thread
+        // BEFORE the background thread starts — EditText is
+        // not thread-safe, so the thread must never touch it.
+        val docName = findViewById<EditText>(R.id.etDocName).text.toString()
+            .trim().ifEmpty { "Hakunaa Scan" }
+        val safeName = docName.replace(Regex("[^A-Za-z0-9 _.-]"), "_")
         // Keep the on-screen drawing in this page's slot
         // before the background thread reads it.
         storeCurrentOverlays()
@@ -1772,11 +2118,12 @@ class EnhanceActivity : AppCompatActivity() {
         val drawingsSnapshot = pageDrawings.mapValues { it.value.toList() }
         val signaturesSnapshot = pageSignatures.toMap()
         val textsSnapshot = pageTexts.mapValues { it.value.toList() }
-        Thread {
+        // M-S2: snapshot each page's own adjustments too.
+        val adjustmentsSnapshot = allPages.associateWith { adjustmentsFor(it) }
+        isSaving = true
+        findViewById<ImageButton>(R.id.btnSave).isEnabled = false
+        val thread = Thread {
             try {
-                val docName = findViewById<EditText>(R.id.etDocName).text.toString()
-                    .trim().ifEmpty { "Hakunaa Scan" }
-                val safeName = docName.replace(Regex("[^A-Za-z0-9 _.-]"), "_")
                 // Every page is enhanced from its SOURCE file
                 // into a NEW file (v0.1.77) — never re-encoded
                 // in place. The old code overwrote the other
@@ -1806,8 +2153,13 @@ class EnhanceActivity : AppCompatActivity() {
                     if (pageBmp == null) continue
                     try {
                         val filtered = ImageEnhancer.apply(pageBmp, pageFilter)
+                        // M-S2: this page's own adjustments —
+                        // "Apply to all" governs the filter
+                        // only, never the sliders.
+                        val (pageB, pageC, pageS) =
+                            adjustmentsSnapshot[path] ?: Triple(0f, 1f, 40f)
                         var final = ImageEnhancer.applyAdjustments(
-                            filtered, brightness, contrast, sharpness
+                            filtered, pageB, pageC, pageS
                         )
                         if (final != filtered) filtered.recycle()
                         // Draw + Sign + Text (v0.1.82/83): the
@@ -1872,13 +2224,25 @@ class EnhanceActivity : AppCompatActivity() {
                         final.recycle()
                         if (pageBmp != bmp) pageBmp.recycle()
                         enhancedPaths.add(out.absolutePath)
-                        sourcePaths.add(path)
+                        // H16: the source the caller matches is
+                        // the ORIGINAL raw path — a re-cropped
+                        // page still belongs to its raw page,
+                        // so the caller can place the enhanced
+                        // file in the right slot. The enhanced
+                        // file itself was built from the new
+                        // cropped file above.
+                        sourcePaths.add(recropSources[path] ?: path)
                         if (path == currentPath) currentEnhanced = out.absolutePath
                     } catch (_: Throwable) {
                         if (pageBmp != bmp) pageBmp.recycle()
                     }
                 }
                 runOnUiThread {
+                    // M-S1: the work is done — clear the guard
+                    // before finishing, so onDestroy may
+                    // recycle the bitmaps again.
+                    isSaving = false
+                    saveThread = null
                     val data = Intent()
                     data.putExtra(EXTRA_ENHANCED_PATH, currentEnhanced)
                     data.putStringArrayListExtra(EXTRA_ENHANCED_PATHS, enhancedPaths)
@@ -1889,14 +2253,24 @@ class EnhanceActivity : AppCompatActivity() {
                 }
             } catch (_: Throwable) {
                 runOnUiThread {
+                    isSaving = false
+                    saveThread = null
+                    findViewById<ImageButton>(R.id.btnSave).isEnabled = true
                     Toast.makeText(this, "Save failed — try again", Toast.LENGTH_SHORT).show()
                 }
             }
-        }.start()
+        }
+        saveThread = thread
+        thread.start()
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        // M-S1: a save in flight is still filtering and
+        // drawing from these bitmaps — do not recycle them
+        // under it. The bitmaps are reclaimed by GC once the
+        // save thread ends.
+        if (isSaving) return
         bitmap?.recycle()
         previewBitmap?.recycle()
         currentPreview?.recycle()

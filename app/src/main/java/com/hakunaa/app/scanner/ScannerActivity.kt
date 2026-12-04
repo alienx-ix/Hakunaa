@@ -136,25 +136,52 @@ class ScannerActivity : AppCompatActivity() {
     /** Apply Enhance's result (v0.1.77): for each returned
      *  (source, enhanced) pair, find the page whose raw file
      *  is that source and replace it with the enhanced file,
-     *  remembering the raw file for next time. Returns true
-     *  when the list result was used. */
+     *  remembering the raw file for next time. A returned file
+     *  whose source matches NO page (a re-crop inside Enhance
+     *  gives the page a new path) is matched BY POSITION
+     *  instead — the same index in the returned list as in
+     *  the pages list. Returns true only when EVERY returned
+     *  file was placed; false when any file could not be
+     *  placed (missing file, or an index past the pages),
+     *  so the caller can run its fallback instead of
+     *  silently showing the old un-enhanced page. */
     private fun applyEnhancedPages(
         enhanced: ArrayList<String>?,
         sources: ArrayList<String>?
     ): Boolean {
         if (enhanced == null || sources == null) return false
+        var allPlaced = true
         for (i in enhanced.indices) {
-            val src = sources.getOrNull(i) ?: continue
+            val src = sources.getOrNull(i)
             val newFile = File(enhanced[i])
-            if (!newFile.exists()) continue
-            val idx = pages.indexOfFirst { rawPathFor(it) == src }
-            if (idx < 0) continue
+            if (!newFile.exists()) {
+                allPlaced = false
+                continue
+            }
+            // 1) Match by raw source path.
+            var idx = if (src != null) {
+                pages.indexOfFirst { rawPathFor(it) == src }
+            } else {
+                -1
+            }
+            // 2) No source match — match by position (a
+            // re-cropped page's new path matches nothing).
+            if (idx < 0) idx = if (i < pages.size) i else -1
+            if (idx < 0) {
+                allPlaced = false
+                continue
+            }
             val old = pages[idx]
             rawPaths.remove(old.absolutePath)
             pages[idx] = newFile
-            rawPaths[newFile.absolutePath] = src
+            // The returned source is the page's raw file when
+            // known (for a position match it is the re-cropped
+            // file, which is its own raw); otherwise keep the
+            // replaced page's raw so a later Enhance still
+            // filters from raw, never from a filtered file.
+            rawPaths[newFile.absolutePath] = src ?: rawPathFor(old)
         }
-        return true
+        return allPlaced
     }
 
     private var docName: String? = null
@@ -716,6 +743,12 @@ class ScannerActivity : AppCompatActivity() {
         setMode(mode)
         setupTapToFocus()
         updatePagesLabel()
+        // Restored batch (rotation / killed activity): the
+        // pages are back but the small thumbnail beside the
+        // count is still blank — refreshPagesThumb() only ran
+        // after captures. Redraw it from the last page so the
+        // user does not see an empty white box.
+        refreshPagesThumb()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -1753,8 +1786,6 @@ class ScannerActivity : AppCompatActivity() {
         status.text = "Capturing…"
         val photoFile = File(cacheDir, "scan_capture_${System.currentTimeMillis()}.jpg")
         val outputOptions = ImageCapture.OutputFileOptions.Builder(photoFile).build()
-        // The shutter click — only when the Sound setting is on.
-        ShutterSound.play(this)
         capture.takePicture(
             outputOptions,
             ContextCompat.getMainExecutor(this),
@@ -1766,6 +1797,11 @@ class ScannerActivity : AppCompatActivity() {
 
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
                     isCapturing = false
+                    // The shutter click — only now that the
+                    // capture succeeded, and only when the Sound
+                    // setting is on. A failed capture stays
+                    // silent (it used to click first, then fail).
+                    ShutterSound.play(this@ScannerActivity)
                     openCrop(photoFile)
                 }
             }
@@ -1938,26 +1974,6 @@ class ScannerActivity : AppCompatActivity() {
                 }
             }
         }.start()
-    }
-
-    /** Batch mode: review, reorder and save all pages. */
-    private fun openPages() {
-        if (pages.isEmpty()) {
-            Toast.makeText(this, "Scan at least one page first", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val intent = Intent(this, PagesActivity::class.java)
-        intent.putStringArrayListExtra(
-            PagesActivity.EXTRA_PAGE_PATHS,
-            ArrayList(pages.map { it.absolutePath })
-        )
-        intent.putExtra(PagesActivity.EXTRA_DOC_NAME, docName)
-        // A Batch from this scanner picks its filters at the
-        // end (on Save, in the Pages screen); a Book Scan batch
-        // picks them earlier, in its own Enhance step before
-        // the Preview (v0.1.71).
-        intent.putExtra(PagesActivity.EXTRA_BATCH_ENHANCE, true)
-        pagesLauncher.launch(intent)
     }
 
     /** Batch after Enhance (v0.1.69): the Preview screen.
