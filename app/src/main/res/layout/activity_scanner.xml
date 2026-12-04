@@ -116,14 +116,14 @@
         <TextView
             android:id="@+id/btnAuto"
             android:layout_width="wrap_content"
-            android:layout_height="32dp"
-            android:paddingStart="12dp"
-            android:paddingEnd="12dp"
+            android:layout_height="26dp"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
             android:background="@drawable/pill_sky"
             android:gravity="center"
             android:text="AUTO"
             android:textColor="#03A9F4"
-            android:textSize="13sp"
+            android:textSize="11sp"
             android:textStyle="bold" />
 
         <View
@@ -134,14 +134,14 @@
         <TextView
             android:id="@+id/btnHd"
             android:layout_width="wrap_content"
-            android:layout_height="32dp"
-            android:paddingStart="12dp"
-            android:paddingEnd="12dp"
+            android:layout_height="26dp"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
             android:background="@drawable/pill_sky"
             android:gravity="center"
             android:text="HD"
             android:textColor="#03A9F4"
-            android:textSize="13sp"
+            android:textSize="11sp"
             android:textStyle="bold" />
 
         <View

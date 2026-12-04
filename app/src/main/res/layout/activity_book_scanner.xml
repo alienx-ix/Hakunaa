@@ -147,7 +147,8 @@
             android:layout_width="match_parent"
             android:layout_height="48dp"
             android:text="Pages (0)"
-            android:textSize="14sp" />
+            android:textSize="14sp"
+            app:backgroundTint="@color/scanner_sky_blue" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnSavePdf"
@@ -156,6 +157,7 @@
             android:layout_marginTop="8dp"
             android:text="Save PDF"
             android:textSize="14sp"
+            app:backgroundTint="@color/scanner_sky_blue"
             android:visibility="gone" />
     </LinearLayout>
 
@@ -211,7 +213,8 @@
             android:layout_alignParentBottom="true"
             android:layout_centerHorizontal="true"
             android:text="Exit"
-            android:textSize="14sp" />
+            android:textSize="14sp"
+            app:backgroundTint="@color/scanner_sky_blue" />
     </RelativeLayout>
 
     <!-- Back arrow (v0.1.102) — top-LEFT corner, over the
