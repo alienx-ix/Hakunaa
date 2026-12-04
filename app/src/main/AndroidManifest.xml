@@ -64,6 +64,17 @@
             android:name=".video.MultiCompressService"
             android:exported="false"
             android:foregroundServiceType="mediaProcessing" />
+        <!-- Single Compress background service (v0.1.267): keeps a
+             Quick / Smart / Advanced / Convert / Rotate / Audio /
+             Crop encode running when the app is in the background —
+             the old plain notification could not stop Android
+             killing the process mid-encode (a 2.5hr MP4→MOV convert
+             died this way, user report 2026-12-04 19:24 IST).
+             Same mediaProcessing type as Multi. -->
+        <service
+            android:name=".video.SingleCompressService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProcessing" />
         <activity android:name=".whatsapp.WhatsAppOptimizeActivity" android:exported="false"
             android:screenOrientation="portrait" />
         <activity android:name=".files.FilesActivity" android:exported="false"

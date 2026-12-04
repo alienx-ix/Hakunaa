@@ -1881,6 +1881,29 @@ class VideoToolsActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    // v0.1.267: background-visibility flag for the "done"
+    // notification — an encode's onDone runs on the UI thread
+    // even when the app is in the background, so the result
+    // screen is built either way; the notification only fires
+    // when the user is NOT looking at the app.
+    private var activityVisible = false
+
+    override fun onResume() {
+        super.onResume()
+        activityVisible = true
+        // Clear a stale "done" notification if the user came back
+        // via recents instead of tapping it.
+        try {
+            (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(doneNotifId)
+        } catch (_: Throwable) {
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        activityVisible = false
+    }
+
     // ------------------------------------------------------------------
     // Compress screen — Quick / Smart / Advanced tabs, same picked
     // video. One overlay, tabs rebuild the options area.
@@ -2699,6 +2722,7 @@ class VideoToolsActivity : AppCompatActivity() {
                 runOnUiThread {
                     loading.progress.progress = p
                     loading.percent.text = "$p%"
+                    SingleCompressService.updateProgress(p)
                 }
             },
             onDone = { ok, note ->
@@ -2712,6 +2736,7 @@ class VideoToolsActivity : AppCompatActivity() {
                     // screen, silently (a cancel is not a failure).
                     if (cancelled) return@runOnUiThread
                     if (ok) {
+                        notifyEncodeDoneIfBackground("Compress complete", "Tap to view your result")
                         // No direct save — result screen first.
                         showQuickResult(out)
                     } else {
@@ -3071,6 +3096,7 @@ class VideoToolsActivity : AppCompatActivity() {
                 else "Failed — couldn't make any version"
                 return
             }
+            notifyEncodeDoneIfBackground("Compress complete", "Tap to view your results")
             // Default selection follows the user's priority
             // (v0.1.201): Best Quality = highest resolution (the
             // results are sorted by resolution, highest first);
@@ -3153,7 +3179,7 @@ class VideoToolsActivity : AppCompatActivity() {
             )
             VideoToolsEngine.runSession(
                 argv, durationMs,
-                { p -> runOnUiThread { pv.progress.progress = p; smartBar.progress = p; smartPct.text = "$p%" } },
+                { p -> runOnUiThread { pv.progress.progress = p; smartBar.progress = p; smartPct.text = "$p%"; SingleCompressService.updateProgress(p) } },
                 { ok, _ ->
                     runOnUiThread {
                         // v0.1.248: user cancelled — stop here (no
@@ -4879,7 +4905,7 @@ class VideoToolsActivity : AppCompatActivity() {
         val out = File(cacheDir, "hakunaa_adv_${System.currentTimeMillis()}.$ext")
         VideoToolsEngine.advanced(
             input.absolutePath, out.absolutePath, opts, cacheDir,
-            { p -> runOnUiThread { progBar.progress = p; progPct.text = "$p%" } },
+            { p -> runOnUiThread { progBar.progress = p; progPct.text = "$p%"; SingleCompressService.updateProgress(p) } },
             { ok, msg ->
                 runOnUiThread {
                     // v0.1.246 CRASH FIX (user 2026-12-02 18:49 IST,
@@ -4900,6 +4926,7 @@ class VideoToolsActivity : AppCompatActivity() {
                     // screen, silently (a cancel is not a failure).
                     if (advCancelled) return@runOnUiThread
                     if (ok && out.exists() && out.length() > 0) {
+                        notifyEncodeDoneIfBackground("Compress complete", "Tap to view your result")
                         val after = out.length()
                         pv.status.text = "Done — see the preview"
                         // v0.1.260 (audit H2): never show a negative
@@ -5207,7 +5234,7 @@ class VideoToolsActivity : AppCompatActivity() {
         showSingleCompressNotification("Converting video…")
         VideoToolsEngine.convert12(
             input.absolutePath, out.absolutePath, fmt, convertRes,
-            { p -> runOnUiThread { loading.progress.progress = p; loading.percent.text = "$p%" } },
+            { p -> runOnUiThread { loading.progress.progress = p; loading.percent.text = "$p%"; SingleCompressService.updateProgress(p) } },
             { ok, msg ->
                 runOnUiThread {
                     try {
@@ -5222,6 +5249,7 @@ class VideoToolsActivity : AppCompatActivity() {
                         // No direct save — NEW result screen first
                         // (user 2026-11-25: process + result in a
                         // new screen like before).
+                        notifyEncodeDoneIfBackground("Convert complete", "Tap to view your result")
                         showConvertResult(out, fmt)
                     } else {
                         toast("Convert failed: $msg")
@@ -5921,6 +5949,7 @@ class VideoToolsActivity : AppCompatActivity() {
                 if (cancelled) return@runOnUiThread
                 if (ok && out.exists() && out.length() > 0) {
                     // v0.1.199: NO direct save — result screen first.
+                    notifyEncodeDoneIfBackground("Rotate complete", "Tap to view your result")
                     showRotateResult(out)
                 } else {
                     toast("Rotate failed: $msg")
@@ -5944,7 +5973,7 @@ class VideoToolsActivity : AppCompatActivity() {
         if (fixedMode != null) {
             VideoCompressor.rotate(
                 input.absolutePath, out.absolutePath, fixedMode,
-                { p -> runOnUiThread { loading.progress.progress = p; loading.percent.text = "$p%" } },
+                { p -> runOnUiThread { loading.progress.progress = p; loading.percent.text = "$p%"; SingleCompressService.updateProgress(p) } },
                 onDone
             )
         } else {
@@ -5958,7 +5987,7 @@ class VideoToolsActivity : AppCompatActivity() {
                 panYFrac = 0f,
                 inputW = probe.width,
                 inputH = probe.height,
-                onProgress = { p -> runOnUiThread { loading.progress.progress = p; loading.percent.text = "$p%" } },
+                onProgress = { p -> runOnUiThread { loading.progress.progress = p; loading.percent.text = "$p%"; SingleCompressService.updateProgress(p) } },
                 onDone = onDone
             )
         }
@@ -6098,7 +6127,7 @@ class VideoToolsActivity : AppCompatActivity() {
         val out = File(cacheDir, "hakunaa_audio_${System.currentTimeMillis()}.${fmt.extension}")
         VideoToolsEngine.extractAudio(
             input.absolutePath, out.absolutePath, fmt,
-            { p -> runOnUiThread { pv.progress.progress = p } },
+            { p -> runOnUiThread { pv.progress.progress = p; SingleCompressService.updateProgress(p) } },
             { ok, msg ->
                 runOnUiThread {
                     pv.progress.visibility = View.GONE
@@ -6106,6 +6135,7 @@ class VideoToolsActivity : AppCompatActivity() {
                     if (ok && out.exists() && out.length() > 0) {
                         // v0.1.199: NO direct save — result screen
                         // first (preview + Save), like Convert.
+                        notifyEncodeDoneIfBackground("Audio extracted", "Tap to view your result")
                         showAudioResult(out, fmt)
                     } else {
                         pv.status.text = "Failed: $msg"
@@ -7494,12 +7524,13 @@ class VideoToolsActivity : AppCompatActivity() {
         val out = File(cacheDir, "hakunaa_crop_${System.currentTimeMillis()}.mp4")
         VideoToolsEngine.crop(
             input.absolutePath, out.absolutePath, r[2], r[3], r[0], r[1],
-            { pr -> runOnUiThread { pv.progress.progress = pr } },
+            { pr -> runOnUiThread { pv.progress.progress = pr; SingleCompressService.updateProgress(pr) } },
             { ok, msg ->
                 runOnUiThread {
                     pv.progress.visibility = View.GONE
                     hideSingleCompressNotification()
                     if (ok && out.exists() && out.length() > 0) {
+                        notifyEncodeDoneIfBackground("Crop complete", "Saved to Movies/Hakunaa")
                         pv.status.text = "Done — saved to Movies/Hakunaa"
                         pv.result.text = "Cropped: ${FileUtils.formatSize(out.length())}"
                         saveVideoAndShow(out, "Movies/Hakunaa", "MP4", "video/mp4")
@@ -9062,6 +9093,9 @@ class VideoToolsActivity : AppCompatActivity() {
     // notification), so the notification reliably appears.
     private var singleNotifActive = false
     private var singleNotifText = "Compressing video…"
+    // v0.1.267: "done" notification id (plain notification, posted
+    // only when an encode finishes while the app is backgrounded).
+    private val doneNotifId = 4103
     private val multiNotifPermLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (granted) {
@@ -9635,15 +9669,20 @@ class VideoToolsActivity : AppCompatActivity() {
 
     // v0.1.245 (user 2026-12-02 18:45 IST): simple notification for
     // single-video compress (Advanced + Smart) — "During Compress
-    // apo.. Notification venum". Uses NotificationManager directly
-    // (NOT a foreground service): the encode runs in the Activity,
-    // so this is just so the user sees the compress running when
-    // they switch apps — same idea as Multi's simple notification
-    // (v0.1.228). POST_NOTIFICATIONS is already granted (asked at
-    // Multi compress start, user confirmed the notification works).
-    // Static text, no progress bar — "compress is running" is
-    // enough. Cancelled when the encode finishes / is cancelled /
-    // the Activity is destroyed, so no stale notification stays.
+    // apo.. Notification venum".
+    // v0.1.267 (user report 2026-12-04 19:24 IST): a 2.5hr MP4→MOV
+    // convert died midway — the old plain NotificationManager
+    // notification could NOT stop Android killing the process in
+    // the background. Now a real foreground service
+    // (SingleCompressService, mediaProcessing — same as Multi), so
+    // Quick / Smart / Advanced / Convert / Rotate / Audio / Crop
+    // keep running when the user switches apps. POST_NOTIFICATIONS
+    // is still asked here (no-op once granted, no-op on
+    // Android < 13); the launcher callback re-posts the service
+    // notification once granted. Static text, no progress bar —
+    // "compress is running" is enough. Stopped when the encode
+    // finishes / is cancelled / the Activity is destroyed, so no
+    // stale notification stays.
     private fun showSingleCompressNotification(text: String) {
         // v0.1.247 (user 2026-12-02 19:11 IST): ask for the
         // permission HERE — the user found it was only asked in
@@ -9657,6 +9696,26 @@ class VideoToolsActivity : AppCompatActivity() {
         singleNotifActive = true
         singleNotifText = text
         requestCompressNotifPermission()
+        try {
+            SingleCompressService.start(this, text)
+        } catch (_: Throwable) {
+        }
+    }
+    private fun hideSingleCompressNotification() {
+        singleNotifActive = false
+        try {
+            SingleCompressService.stop(this)
+        } catch (_: Throwable) {
+        }
+    }
+
+    // v0.1.267: "done" notification — posted ONLY when an encode
+    // finished while the app is in the background (activityVisible
+    // is false). In the foreground the result screen is already
+    // showing, so a notification would be noise. Tap returns to
+    // Video Tools where the result screen is waiting.
+    private fun notifyEncodeDoneIfBackground(title: String, text: String) {
+        if (activityVisible) return
         try {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -9675,21 +9734,12 @@ class VideoToolsActivity : AppCompatActivity() {
             )
             val notif = NotificationCompat.Builder(this, "hakunaa_compress")
                 .setSmallIcon(android.R.drawable.stat_sys_download)
-                .setContentTitle("Hakunaa — Compress Video")
+                .setContentTitle(title)
                 .setContentText(text)
                 .setContentIntent(pi)
-                .setOngoing(true)
-                .setOnlyAlertOnce(true)
+                .setAutoCancel(true)
                 .build()
-            nm.notify(4102, notif)
-        } catch (_: Throwable) {
-        }
-    }
-    private fun hideSingleCompressNotification() {
-        singleNotifActive = false
-        try {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.cancel(4102)
+            nm.notify(doneNotifId, notif)
         } catch (_: Throwable) {
         }
     }
