@@ -63,100 +63,120 @@
 
     <!-- Top bar — kept tight so it fits a 360dp screen even
          at larger font scales: 8dp padding, 36dp icon
-         buttons, 4dp gaps, and slim text buttons. No button
-         removed, order unchanged. -->
+         buttons, and slim text buttons. No button removed,
+         order unchanged.
+         Equal spacing (v0.1.266): FIVE equal-weight cells —
+         one per item (Back | Torch | AUTO | HD | Menu), each
+         item centred in its cell. The old four spacers only
+         equalised the gaps between BUTTON edges, so the
+         visible gaps still looked uneven (thin bolt and tiny
+         dots leave more empty space than the wide pills).
+         Equal cells put all five CENTRES evenly apart, so
+         the space between every pair looks the same. -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="top"
         android:orientation="horizontal"
+        android:gravity="center_vertical"
         android:padding="8dp">
 
-        <ImageButton
-            android:id="@+id/btnClose"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
-            android:background="@drawable/circle_button_bg"
-            android:contentDescription="Close"
-            android:src="@drawable/ic_arrow_back"
-            android:tint="#FFFFFF" />
-
-        <!-- Top-bar even spacing (v0.1.263, item 7): FOUR
-             equal-weight spacers, one in every gap — Back |
-             Torch | AUTO | HD | Menu, every gap the same. The
-             old single weight-1 spacer bunched Torch + AUTO +
-             HD + Menu on the right with a big empty gap after
-             Back. The pills carry no margin now; the spacers
-             provide all the gaps. -->
-        <View
+        <FrameLayout
             android:layout_width="0dp"
-            android:layout_height="0dp"
-            android:layout_weight="1" />
+            android:layout_height="wrap_content"
+            android:layout_weight="1">
 
-        <ImageButton
-            android:id="@+id/btnFlash"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
-            android:background="@drawable/circle_button_bg"
-            android:contentDescription="Flash"
-            android:src="@drawable/ic_flash_auto" />
+            <ImageButton
+                android:id="@+id/btnClose"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:layout_gravity="center"
+                android:background="@drawable/circle_button_bg"
+                android:contentDescription="Close"
+                android:src="@drawable/ic_arrow_back"
+                android:tint="#FFFFFF" />
+        </FrameLayout>
 
-        <View
+        <FrameLayout
             android:layout_width="0dp"
-            android:layout_height="0dp"
-            android:layout_weight="1" />
+            android:layout_height="wrap_content"
+            android:layout_weight="1">
+
+            <ImageButton
+                android:id="@+id/btnFlash"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:layout_gravity="center"
+                android:background="@drawable/circle_button_bg"
+                android:contentDescription="Flash"
+                android:src="@drawable/ic_flash_auto" />
+        </FrameLayout>
 
         <!-- Top-bar pills (v0.1.263): plain TextViews with a
              pill background drawable and gravity="center", so
              the text sits exactly in the vertical centre of
              the visible pill — the old MaterialButtons shifted
              the text ~5.5–6px below centre. Same ids, same
-             36dp height, same 10dp side padding, same bold
-             text and click behaviour. -->
-        <TextView
-            android:id="@+id/btnAuto"
-            android:layout_width="wrap_content"
-            android:layout_height="26dp"
-            android:paddingStart="8dp"
-            android:paddingEnd="8dp"
-            android:background="@drawable/pill_sky"
-            android:gravity="center"
-            android:text="AUTO"
-            android:textColor="#03A9F4"
-            android:textSize="11sp"
-            android:textStyle="bold" />
-
-        <View
+             click behaviour. v0.1.265: 26dp height, 8dp side
+             padding, 11sp bold text. The bar's
+             gravity="center_vertical" (v0.1.266) keeps the
+             26dp pills on the same centre line as the 36dp
+             icon buttons — without it the pills sat 5dp high. -->
+        <FrameLayout
             android:layout_width="0dp"
-            android:layout_height="0dp"
-            android:layout_weight="1" />
+            android:layout_height="wrap_content"
+            android:layout_weight="1">
 
-        <TextView
-            android:id="@+id/btnHd"
-            android:layout_width="wrap_content"
-            android:layout_height="26dp"
-            android:paddingStart="8dp"
-            android:paddingEnd="8dp"
-            android:background="@drawable/pill_sky"
-            android:gravity="center"
-            android:text="HD"
-            android:textColor="#03A9F4"
-            android:textSize="11sp"
-            android:textStyle="bold" />
+            <TextView
+                android:id="@+id/btnAuto"
+                android:layout_width="wrap_content"
+                android:layout_height="26dp"
+                android:layout_gravity="center"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:background="@drawable/pill_sky"
+                android:gravity="center"
+                android:text="AUTO"
+                android:textColor="#03A9F4"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+        </FrameLayout>
 
-        <View
+        <FrameLayout
             android:layout_width="0dp"
-            android:layout_height="0dp"
-            android:layout_weight="1" />
+            android:layout_height="wrap_content"
+            android:layout_weight="1">
 
-        <ImageButton
-            android:id="@+id/btnMenu"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
-            android:background="@drawable/circle_button_bg"
-            android:contentDescription="More"
-            android:src="@drawable/ic_more"
-            android:tint="#FFFFFF" />
+            <TextView
+                android:id="@+id/btnHd"
+                android:layout_width="wrap_content"
+                android:layout_height="26dp"
+                android:layout_gravity="center"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:background="@drawable/pill_sky"
+                android:gravity="center"
+                android:text="HD"
+                android:textColor="#03A9F4"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+        </FrameLayout>
+
+        <FrameLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1">
+
+            <ImageButton
+                android:id="@+id/btnMenu"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:layout_gravity="center"
+                android:background="@drawable/circle_button_bg"
+                android:contentDescription="More"
+                android:src="@drawable/ic_more"
+                android:tint="#FFFFFF" />
+        </FrameLayout>
     </LinearLayout>
 
     <!-- Flash-mode selector strip (v0.1.263): a dark strip
