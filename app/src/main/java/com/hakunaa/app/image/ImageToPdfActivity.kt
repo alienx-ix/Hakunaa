@@ -22,6 +22,7 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.FileProvider
 import androidx.exifinterface.media.ExifInterface
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -71,6 +72,10 @@ class ImageToPdfActivity : AppCompatActivity() {
     private lateinit var bottomBar: LinearLayout
     private lateinit var sizeStep: LinearLayout
     private lateinit var sizeStepList: LinearLayout
+    // v0.1.258: "Save Selected" lives in root (pinned to the
+    // bottom), not inside sizeStep — user 2026-12-04 09:10 IST:
+    // "Save Selected Button Bottom la varanum."
+    private lateinit var sizeSaveBtn: MaterialButton
     // v0.1.193: preview at the top of the size step + the
     // currently selected size (tap selects, Save Selected saves).
     private lateinit var sizePreview: ImageView
@@ -295,15 +300,22 @@ class ImageToPdfActivity : AppCompatActivity() {
         sizeStep.addView(sizeBack)
         // v0.1.193: "Save Selected" — the ONLY button that saves.
         // Tapping a size card only selects it.
+        // v0.1.258: pinned to the BOTTOM of the screen (added to
+        // root after sizeStep, not inside sizeStep) — user
+        // 2026-12-04 09:10 IST: "Save Selected Button Bottom la
+        // varanum." Hidden on the pages step, shown on the size step.
         val sizeSave = MaterialButton(this).apply {
             text = "Save Selected"
             setTextColor(getColor(android.R.color.white))
             backgroundTintList = ColorStateList.valueOf(accent())
             cornerRadius = (12 * density).toInt()
+            visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 (56 * density).toInt()
-            ).apply { topMargin = (8 * density).toInt() }
+            ).apply {
+                setMargins((16 * density).toInt(), (8 * density).toInt(), (16 * density).toInt(), (16 * density).toInt())
+            }
         }
         sizeSave.setOnClickListener {
             val file = selectedSizeFile
@@ -313,8 +325,12 @@ class ImageToPdfActivity : AppCompatActivity() {
                 saveChosen(file)
             }
         }
-        sizeStep.addView(sizeSave)
+        sizeSaveBtn = sizeSave
         root.addView(sizeStep)
+        // Save AFTER sizeStep in root order, so it sits at the
+        // very bottom (sizeStep has weight 1 and fills the space
+        // above it). Before bottomBar, which is hidden in this step.
+        root.addView(sizeSave)
 
         // Bottom bar: Add images / Create PDF.
         val bottomBar = LinearLayout(this).apply {
@@ -539,10 +555,12 @@ class ImageToPdfActivity : AppCompatActivity() {
         tvEmpty.visibility = View.GONE
         bottomBar.visibility = View.GONE
         sizeStep.visibility = View.VISIBLE
+        sizeSaveBtn.visibility = View.VISIBLE
     }
 
     private fun showPagesStep() {
         sizeStep.visibility = View.GONE
+        sizeSaveBtn.visibility = View.GONE
         optionsBox.visibility = View.VISIBLE
         tvCount.visibility = View.VISIBLE
         pagesList.visibility = View.VISIBLE
@@ -677,6 +695,45 @@ class ImageToPdfActivity : AppCompatActivity() {
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(accent())
             })
+            // v0.1.258: View pill — opens this size's PDF in the
+            // default viewer (direct open, no chooser), so the
+            // user can check it before saving. User 2026-12-04
+            // 09:10 IST: "Image to pdf tool la, View Button um
+            // venum." Tapping View does NOT select the row (the
+            // pill consumes the tap, like the Organize rows).
+            val viewPill = TextView(this).apply {
+                text = "View"
+                textSize = 13f
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setTextColor(accent())
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = 12f * density
+                    setColor(getColor(R.color.hakunaa_surface))
+                    setStroke((1 * density).toInt(), accent())
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    (28 * density).toInt()
+                ).apply { marginStart = (8 * density).toInt() }
+                setPadding((12 * density).toInt(), 0, (12 * density).toInt(), 0)
+                isClickable = true
+                isFocusable = true
+            }
+            viewPill.setOnClickListener {
+                try {
+                    val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
+                    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, "application/pdf")
+                        addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    startActivity(intent)
+                } catch (_: Throwable) {
+                    Toast.makeText(this, "No PDF viewer found", Toast.LENGTH_SHORT).show()
+                }
+            }
+            topRow.addView(viewPill)
             val badge = TextView(this).apply {
                 text = "✓"
                 textSize = 15f

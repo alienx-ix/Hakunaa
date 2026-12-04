@@ -99,6 +99,26 @@ class PdfToolsActivity : AppCompatActivity() {
     // Cache when it was NOT saved, so no unsaved PDF result is
     // ever lost or stranded in the pdf/ subdir.
     private var genericResultFile: File? = null
+    // v0.1.258 (user 2026-12-03 21:02 IST: "And.. Mela X press
+    // pana tool vitu exit ilaa.. Just back ponum." + 21:03 IST:
+    // "Intha screen vitu back pona.. Tool close ila Previous
+    // screen than varanum."): when the Sign PDF draw pad is open,
+    // X / system Back must go BACK to the preview screen — NOT
+    // exit the tool. showSignScreen sets this to a lambda that
+    // closes the pad (restores the preview) and returns true when
+    // it did; the X override + the Back callback call it first.
+    // Cleared in dismissGenericOverlay so a stale action never
+    // runs after the Sign screen is gone.
+    private var signPadBackAction: (() -> Boolean)? = null
+    // v0.1.258 (user 2026-12-04 08:19 IST: Organize PDF result
+    // screen redesign — 3 results: Original, Compressed, Small):
+    // the 3 result files on the Organize results screen.
+    // dismissGenericOverlay moves any UNSAVED variant to Cache
+    // (same global rule as genericResultFile); the saved one
+    // stays put — it lives in Files via MediaStore.
+    private var organizeResultFiles: List<File> = emptyList()
+    // v0.1.258: same for the Page Numbers 3-result screen.
+    private var pageNumbersResultFiles: List<File> = emptyList()
 
     // Sign screen state (v0.1.153, Fix #23).
     private var signInput: File? = null
@@ -189,6 +209,11 @@ class PdfToolsActivity : AppCompatActivity() {
         // dropping straight back to the menu.
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                // v0.1.258: if the Sign PDF draw pad is open, Back
+                // just closes the pad (back to the preview) — it
+                // must NOT exit the tool. closeSignPad returns
+                // true only when it actually closed the pad.
+                if (signPadBackAction?.invoke() == true) return
                 if (genericOverlay != null || smartOverlay != null ||
                     losslessOverlay != null || mergeOverlay != null ||
                     splitOverlay != null
@@ -300,6 +325,10 @@ class PdfToolsActivity : AppCompatActivity() {
         // moves a previous tool's file again. showPdfResultScreen
         // sets it to its own outFile right after this call.
         genericResultFile = null
+        // v0.1.258: same for the Organize 3-result files.
+        organizeResultFiles = emptyList()
+        // v0.1.258: same for the Page Numbers 3-result files.
+        pageNumbersResultFiles = emptyList()
         return root
     }
 
@@ -312,6 +341,9 @@ class PdfToolsActivity : AppCompatActivity() {
             findViewById<ViewGroup>(android.R.id.content).removeView(overlay)
         } catch (_: Throwable) { }
         genericOverlay = null
+        // v0.1.258: the Sign screen is gone — clear its pad-back
+        // action so a stale lambda never runs afterwards.
+        signPadBackAction = null
         // v0.1.257 (global unsaved -> Cache rule): if the result
         // on this screen was NOT saved (not in publishedUris),
         // move it to Cache instead of stranding it in the pdf/
@@ -323,6 +355,25 @@ class PdfToolsActivity : AppCompatActivity() {
             }
         }
         genericResultFile = null
+        // v0.1.258 (Organize 3-result redesign): move any UNSAVED
+        // Organize variant to Cache too (same global rule). The
+        // saved variant is in publishedUris, so it stays put.
+        // Empty for every other tool — no-op there.
+        for (f in organizeResultFiles) {
+            if (!publishedUris.containsKey(f)) {
+                moveUnsavedToCache(f)
+            }
+        }
+        organizeResultFiles = emptyList()
+        // v0.1.258 (Page Numbers 3-result redesign): same for
+        // any UNSAVED numbered variant. Empty for every other
+        // tool — no-op there.
+        for (f in pageNumbersResultFiles) {
+            if (!publishedUris.containsKey(f)) {
+                moveUnsavedToCache(f)
+            }
+        }
+        pageNumbersResultFiles = emptyList()
         for (bmp in genericOverlayBitmaps) {
             try { bmp.recycle() } catch (_: Throwable) { }
         }
@@ -3188,19 +3239,92 @@ class PdfToolsActivity : AppCompatActivity() {
 
     // Rotate PDF — in-screen (v0.1.153, priority #1): the old flow
     // was a plain "Rotate by" choice dialog over the menu.
+    // Rotate PDF — REDESIGNED in v0.1.258 (user 2026-12-04 09:09 IST:
+    // "Rotate PDF functionality sari ila... professional apps refer
+    // pani Redesign pananum complete aa" + approved mockups
+    // rotate-redesign-v3.png + rotate-allpages-v1.png, "Yess good."
+    // / "Yahh okk."). ONE screen, segmented control at top:
+    // All pages | Every single page (user: "2 Option.. All pages..
+    // And every single page nu. Idhu choose pana.. Nee kotutha
+    // mari varalam."). All pages = live preview of page 1 +
+    // Rotate left/right (tap accumulates 90 deg). Every single
+    // page = grid of thumbnails, each with its own left/right
+    // buttons + rotation badge, plus Rotate all left/right.
+    // Per-page rotations apply in ONE pass via
+    // PdfTools.rotatePages (new in v0.1.258).
+    // ------------------------------------------------------------------
     private fun showRotateScreen(input: File, total: Int) {
-        var degrees = 90
-        var scope = 0 // 0 all pages, 1 single page
+        var mode = 0 // 0 all pages, 1 every single page
+        var allDegrees = 0
+        val pageRotations = IntArray(total) { 0 }
+        val root = newToolOverlay("Rotate PDF")
+        root.addView(toolFileLine("${input.name} • $total page(s)"))
+
+        // ---- segmented control: All pages | Every single page ----
+        val segBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 14f * resources.displayMetrics.density
+                setColor(Color.parseColor("#F1F3F4"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
+            ).apply { topMargin = dp(12) }
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+        }
+        fun segButton(text: String): TextView {
+            return TextView(this).apply {
+                this.text = text
+                textSize = 15f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+                setPadding(dp(8), 0, dp(8), 0)
+                isClickable = true
+                isFocusable = true
+            }
+        }
+        val segAll = segButton("All pages")
+        val segSingle = segButton("Every single page")
+        segBar.addView(segAll)
+        segBar.addView(segSingle)
+        root.addView(segBar)
+
+        // ---- ALL pages area ----
+        val allBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        root.addView(allBox)
+        val preview = toolPreviewBox()
+        allBox.addView(preview)
+        // Rotation badge under the preview (0 deg = hidden).
+        val allBadge = TextView(this).apply {
+            textSize = 13f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 13f * resources.displayMetrics.density
+                setColor(getColor(R.color.hakunaa_blue))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(26)
+            ).apply { topMargin = dp(8); gravity = Gravity.CENTER_HORIZONTAL }
+            setPadding(dp(12), 0, dp(12), 0)
+        }
+        allBox.addView(allBadge)
+        allBox.addView(toolExplain("Every page turns together. Tap a button to turn all $total pages 90° in that direction."))
+        // Live preview — page 1 rotated by allDegrees.
         var pageBitmap: Bitmap? = null
         var rotatedBitmap: Bitmap? = null
         var renderedPage = -1
-        val root = newToolOverlay("Rotate PDF")
-        root.addView(toolFileLine("${input.name} • $total page(s)"))
-        val preview = toolPreviewBox()
-        root.addView(preview)
-        // v0.1.193: LIVE preview — the page bitmap rotated by the
-        // chosen degrees, so the user sees exactly what the result
-        // will look like (the old preview never rotated).
         fun refreshRotatePreview() {
             val src = pageBitmap ?: return
             rotatedBitmap?.let {
@@ -3208,12 +3332,19 @@ class PdfToolsActivity : AppCompatActivity() {
                 try { it.recycle() } catch (_: Throwable) { }
             }
             rotatedBitmap = null
+            if (allDegrees == 0) {
+                preview.setImageBitmap(src)
+                allBadge.visibility = View.GONE
+                return
+            }
             val m = Matrix()
-            m.postRotate(degrees.toFloat())
+            m.postRotate(allDegrees.toFloat())
             val rb = Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
             rotatedBitmap = rb
             genericOverlayBitmaps.add(rb)
             preview.setImageBitmap(rb)
+            allBadge.text = "$allDegrees°"
+            allBadge.visibility = View.VISIBLE
         }
         fun renderRotatePage(index: Int) {
             if (index == renderedPage) return
@@ -3236,99 +3367,306 @@ class PdfToolsActivity : AppCompatActivity() {
             }.start()
         }
         renderRotatePage(0)
-        root.addView(toolExplain("Rotate all pages, or just one page. The content stays exactly the same — only the rotation changes."))
-        val scroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
-            )
-            isFillViewport = true
-        }
-        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        scroll.addView(body)
-        root.addView(scroll)
-        // Page picker views are declared up front so the scope
-        // chips below can show/hide them.
-        var pageBox: LinearLayout? = null
-        var etPage: EditText? = null
-        body.addView(toolSectionLabel("Pages"))
-        body.addView(optionChipRow(listOf("All pages", "Single page"), 0) {
-            scope = it
-            pageBox?.visibility = if (scope == 1) View.VISIBLE else View.GONE
-            if (scope == 1) {
-                val p = etPage?.text?.toString()?.trim()?.toIntOrNull() ?: 1
-                renderRotatePage((p - 1).coerceIn(0, total - 1))
-            } else {
-                renderRotatePage(0)
-            }
-        })
-        pageBox = LinearLayout(this).apply {
+        val allBtnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(8) }
         }
-        etPage = EditText(this).apply {
-            hint = "Page number (1–$total)"
-            textSize = 14f
-            inputType = InputType.TYPE_CLASS_NUMBER
-            background = inputBoxBackground()
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        etPage?.addTextChangedListener(object : android.text.TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-            override fun afterTextChanged(s: android.text.Editable?) {
-                if (scope != 1) return
-                val p = s.toString().trim().toIntOrNull() ?: return
-                if (p in 1..total) renderRotatePage(p - 1)
-            }
-        })
-        pageBox?.addView(etPage)
-        body.addView(pageBox)
-        body.addView(toolSectionLabel("Rotate by"))
-        body.addView(optionChipRow(listOf("90°", "180°", "270°"), 0) {
-            degrees = listOf(90, 180, 270)[it]
+        val btnAllLeft = popupPillButton("↺  Rotate left", false) {
+            allDegrees = ((allDegrees - 90) % 360 + 360) % 360
             refreshRotatePreview()
-        })
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f).apply { marginEnd = dp(6) }
+        }
+        val btnAllRight = popupPillButton("↻  Rotate right", false) {
+            allDegrees = (allDegrees + 90) % 360
+            refreshRotatePreview()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f).apply { marginStart = dp(6) }
+        }
+        allBtnRow.addView(btnAllLeft)
+        allBtnRow.addView(btnAllRight)
+        allBox.addView(allBtnRow)
+
+        // ---- EVERY SINGLE PAGE area (grid) ----
+        val perBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+        }
+        root.addView(perBox)
+        perBox.addView(toolSectionLabel("Rotate all pages"))
+        val perAllRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        // Thumbnails: base (upright) + shown (rotated copy when
+        // that page has a rotation). Both tracked in
+        // genericOverlayBitmaps so dismiss recycles them.
+        val thumbBase = arrayOfNulls<Bitmap>(total)
+        val thumbShown = arrayOfNulls<Bitmap>(total)
+        var gridAdapter: RecyclerView.Adapter<*>? = null
+        fun rotateThumb(src: Bitmap, deg: Int): Bitmap {
+            if (deg == 0) return src
+            val m = Matrix()
+            m.postRotate(deg.toFloat())
+            return Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
+        }
+        fun setPageRotation(idx: Int, delta: Int) {
+            pageRotations[idx] = ((pageRotations[idx] + delta) % 360 + 360) % 360
+            val base = thumbBase[idx]
+            if (base != null) {
+                val old = thumbShown[idx]
+                if (old != null && old != base) {
+                    genericOverlayBitmaps.remove(old)
+                    try { old.recycle() } catch (_: Throwable) { }
+                }
+                val shown = rotateThumb(base, pageRotations[idx])
+                thumbShown[idx] = shown
+                if (shown != base) genericOverlayBitmaps.add(shown)
+            }
+            gridAdapter?.notifyItemChanged(idx)
+        }
+        val btnPerAllLeft = popupPillButton("↺  All left", false) {
+            for (i in 0 until total) setPageRotation(i, -90)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(6) }
+        }
+        val btnPerAllRight = popupPillButton("↻  All right", false) {
+            for (i in 0 until total) setPageRotation(i, 90)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginStart = dp(6) }
+        }
+        perAllRow.addView(btnPerAllLeft)
+        perAllRow.addView(btnPerAllRight)
+        perBox.addView(perAllRow)
+        // Page grid — 3 columns, each card: thumbnail + left/right
+        // buttons + Page N + rotation badge.
+        val grid = RecyclerView(this).apply {
+            layoutManager = GridLayoutManager(this@PdfToolsActivity, 3)
+            clipToPadding = false
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+            ).apply { topMargin = dp(8) }
+        }
+        perBox.addView(grid)
+        class RotateVH(
+            val card: LinearLayout,
+            val iv: ImageView,
+            val badge: TextView,
+            val tvPage: TextView
+        ) : RecyclerView.ViewHolder(card)
+        gridAdapter = object : RecyclerView.Adapter<RotateVH>() {
+            override fun getItemCount(): Int = total
+            override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RotateVH {
+                val card = LinearLayout(parent.context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = dp(12).toFloat()
+                        setColor(Color.parseColor("#F1F3F4"))
+                    }
+                    layoutParams = RecyclerView.LayoutParams(
+                        RecyclerView.LayoutParams.MATCH_PARENT,
+                        RecyclerView.LayoutParams.WRAP_CONTENT
+                    ).apply { setMargins(dp(6), dp(6), dp(6), dp(6)) }
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                }
+                val thumbWrap = FrameLayout(parent.context).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, dp(112)
+                    )
+                }
+                val iv = ImageView(parent.context).apply {
+                    scaleType = ImageView.ScaleType.CENTER_INSIDE
+                    layoutParams = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                }
+                val badge = TextView(parent.context).apply {
+                    textSize = 11f
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                    setTextColor(Color.WHITE)
+                    gravity = Gravity.CENTER
+                    visibility = View.GONE
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = 9f * resources.displayMetrics.density
+                        setColor(getColor(R.color.hakunaa_blue))
+                    }
+                    layoutParams = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.WRAP_CONTENT, dp(18)
+                    ).apply { gravity = Gravity.TOP or Gravity.END; setMargins(0, dp(4), dp(4), 0) }
+                    setPadding(dp(7), 0, dp(7), 0)
+                }
+                thumbWrap.addView(iv)
+                thumbWrap.addView(badge)
+                card.addView(thumbWrap)
+                val btnRow = LinearLayout(parent.context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(8) }
+                }
+                fun miniRotateBtn(text: String): TextView {
+                    return TextView(parent.context).apply {
+                        this.text = text
+                        textSize = 17f
+                        setTypeface(null, android.graphics.Typeface.BOLD)
+                        gravity = Gravity.CENTER
+                        setTextColor(getColor(R.color.hakunaa_text))
+                        background = GradientDrawable().apply {
+                            shape = GradientDrawable.RECTANGLE
+                            cornerRadius = 10f * resources.displayMetrics.density
+                            setColor(Color.WHITE)
+                            setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                        }
+                        layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f)
+                        isClickable = true
+                        isFocusable = true
+                    }
+                }
+                val btnLeft = miniRotateBtn("↺").apply {
+                    (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(4)
+                }
+                val btnRight = miniRotateBtn("↻").apply {
+                    (layoutParams as LinearLayout.LayoutParams).marginStart = dp(4)
+                }
+                btnRow.addView(btnLeft)
+                btnRow.addView(btnRight)
+                card.addView(btnRow)
+                val tvPage = TextView(parent.context).apply {
+                    textSize = 13f
+                    setTextColor(getColor(R.color.hakunaa_text_secondary))
+                    gravity = Gravity.CENTER
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(6) }
+                }
+                card.addView(tvPage)
+                val holder = RotateVH(card, iv, badge, tvPage)
+                btnLeft.setOnClickListener { setPageRotation(holder.bindingAdapterPosition, -90) }
+                btnRight.setOnClickListener { setPageRotation(holder.bindingAdapterPosition, 90) }
+                return holder
+            }
+            override fun onBindViewHolder(holder: RotateVH, position: Int) {
+                holder.tvPage.text = "Page ${position + 1}"
+                val deg = pageRotations[position]
+                holder.badge.visibility = if (deg == 0) View.GONE else View.VISIBLE
+                if (deg != 0) holder.badge.text = "$deg°"
+                val shown = thumbShown[position]
+                if (shown != null) {
+                    holder.iv.setImageBitmap(shown)
+                } else {
+                    holder.iv.setImageBitmap(null)
+                    Thread {
+                        try {
+                            val bmp = PdfTools.renderPageThumb(input, position, 240)
+                            runOnUiThread {
+                                if (bmp != null && genericOverlay != null && thumbBase[position] == null) {
+                                    thumbBase[position] = bmp
+                                    genericOverlayBitmaps.add(bmp)
+                                    val s = rotateThumb(bmp, pageRotations[position])
+                                    thumbShown[position] = s
+                                    if (s != bmp) genericOverlayBitmaps.add(s)
+                                    notifyItemChanged(position)
+                                } else {
+                                    try { bmp?.recycle() } catch (_: Throwable) { }
+                                }
+                            }
+                        } catch (_: Throwable) { }
+                    }.start()
+                }
+            }
+        }
+        grid.adapter = gridAdapter
+
+        // ---- mode switching ----
+        fun paintSeg() {
+            val selBg = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 11f * resources.displayMetrics.density
+                setColor(getColor(R.color.hakunaa_blue))
+            }
+            val clearBg = ColorDrawable(Color.TRANSPARENT)
+            segAll.background = if (mode == 0) selBg else clearBg
+            segSingle.background = if (mode == 1) selBg else clearBg
+            segAll.setTextColor(if (mode == 0) Color.WHITE else getColor(R.color.hakunaa_text))
+            segSingle.setTextColor(if (mode == 1) Color.WHITE else getColor(R.color.hakunaa_text))
+            allBox.visibility = if (mode == 0) View.VISIBLE else View.GONE
+            perBox.visibility = if (mode == 1) View.VISIBLE else View.GONE
+        }
+        segAll.setOnClickListener { mode = 0; paintSeg() }
+        segSingle.setOnClickListener { mode = 1; paintSeg() }
+        paintSeg()
+
         val status = toolStatusLine("")
-        body.addView(status)
+        root.addView(status)
         root.addView(toolBottomRow("Rotate") {
-            val pageOneBased: Int? = if (scope == 0) null else {
-                val p = etPage?.text?.toString()?.trim()?.toIntOrNull()
-                if (p == null || p < 1 || p > total) {
-                    status.text = "Type a page number from 1 to $total"
+            if (mode == 0) {
+                if (allDegrees == 0) {
+                    status.text = "Tap Rotate left or right first"
                     return@toolBottomRow
                 }
-                p
-            }
-            status.text = "Rotating PDF by $degrees°…"
-            Thread {
-                try {
-                    val out = File(hakunaaCacheDir(), "hakunaa_rotated_${System.currentTimeMillis()}.pdf")
-                    val ok = PdfTools.rotate(input, out, degrees, pageOneBased)
-                    runOnUiThread {
-                        if (ok) {
-                            // v0.1.193: NO direct save — preview /
-                            // result screen first; only its Save
-                            // button publishes.
-                            val detail = if (pageOneBased == null) "Rotated $degrees° • All pages"
-                                else "Rotated $degrees° • Page $pageOneBased"
-                            showPdfResultScreen("Rotate PDF", out, total, detail)
-                        } else {
-                            status.text = "Rotate failed — check the file and try again"
+                status.text = "Rotating all pages by $allDegrees°…"
+                Thread {
+                    try {
+                        val out = File(hakunaaCacheDir(), "hakunaa_rotated_${System.currentTimeMillis()}.pdf")
+                        val ok = PdfTools.rotate(input, out, allDegrees, null)
+                        runOnUiThread {
+                            if (ok) {
+                                // v0.1.193: NO direct save — preview /
+                                // result screen first; only its Save
+                                // button publishes.
+                                showPdfResultScreen("Rotate PDF", out, total, "Rotated $allDegrees° • All pages")
+                            } else {
+                                status.text = "Rotate failed — check the file and try again"
+                            }
                         }
+                    } catch (_: Throwable) {
+                        runOnUiThread { status.text = "Rotate failed — check the file and try again" }
                     }
-                } catch (_: Throwable) {
-                    runOnUiThread { status.text = "Rotate failed — check the file and try again" }
+                }.start()
+            } else {
+                val rotations = mutableMapOf<Int, Int>()
+                for (i in 0 until total) {
+                    if (pageRotations[i] != 0) rotations[i + 1] = pageRotations[i]
                 }
-            }.start()
+                if (rotations.isEmpty()) {
+                    status.text = "Tap ↺ or ↻ on a page first"
+                    return@toolBottomRow
+                }
+                val count = rotations.size
+                status.text = "Rotating $count page(s)…"
+                Thread {
+                    try {
+                        val out = File(hakunaaCacheDir(), "hakunaa_rotated_${System.currentTimeMillis()}.pdf")
+                        val ok = PdfTools.rotatePages(input, out, rotations)
+                        runOnUiThread {
+                            if (ok) {
+                                showPdfResultScreen("Rotate PDF", out, total, "Rotated $count page(s)")
+                            } else {
+                                status.text = "Rotate failed — check the file and try again"
+                            }
+                        }
+                    } catch (_: Throwable) {
+                        runOnUiThread { status.text = "Rotate failed — check the file and try again" }
+                    }
+                }.start()
+            }
         })
     }
-
 
     private fun watermarkPdf() {
         pickPdfThen { input ->
@@ -3606,22 +3944,49 @@ class PdfToolsActivity : AppCompatActivity() {
         var skipCover = false
         val root = newToolOverlay("Page Numbers")
         root.addView(toolFileLine("${input.name} • $total page(s)"))
-        val preview = toolPreviewBox()
-        root.addView(preview)
-        loadToolPreview(preview, input)
-        root.addView(toolExplain("Add page numbers to every page. See below how the number will look, then apply."))
-        // Live mini-preview: a small page-shaped box with the sample
-        // number placed exactly where the option says.
+        // v0.1.258 (user 2026-12-04 09:01 IST: "Old yae ok than..
+        // But top la Preview ilama Oru White paper la epdi varum
+        // nu pani katuna better. Like bottom la enga varum.. Idha
+        // lam." + approved mockup page-numbers-whitepaper-v1.png):
+        // NO top PDF preview any more. The white paper below IS
+        // the preview — a clean white sheet with the sample number
+        // placed exactly where the options say, so it is obvious
+        // where the number will print. All existing options stay.
+        root.addView(toolExplain("Add page numbers to every page. The white paper below shows where the number will go."))
+        // White paper preview: a page-shaped white sheet with the
+        // sample number placed exactly where the option says.
+        // (Was the grey 64dp mini-preview; now a real paper,
+        // 200dp tall, white with a light border + faint lines so
+        // it reads as a page, not an empty box.)
         val miniPreview = FrameLayout(this).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 12f * resources.displayMetrics.density
-                setColor(Color.parseColor("#F1F3F4"))
+                setColor(Color.WHITE)
+                setStroke(dp(1), Color.parseColor("#E2E8F0"))
             }
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(64)
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(200)
             ).apply { topMargin = dp(12) }
         }
+        // Faint content lines, so the sheet reads as a page.
+        // Added first, so the sample number draws on top.
+        val paperLines = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(dp(20), dp(18), dp(20), dp(18)) }
+        }
+        for (w in listOf(0.55f, 0.7f, 0.5f, 0.65f, 0.45f)) {
+            paperLines.addView(View(this).apply {
+                setBackgroundColor(Color.parseColor("#E2E8F0"))
+                layoutParams = LinearLayout.LayoutParams(
+                    0, dp(6), w
+                ).apply { topMargin = dp(7) }
+            })
+        }
+        miniPreview.addView(paperLines)
         val sample = TextView(this).apply {
             textSize = 14f
             setTypeface(null, android.graphics.Typeface.BOLD)
@@ -3765,10 +4130,9 @@ class PdfToolsActivity : AppCompatActivity() {
                             // v0.1.193: NO direct save — preview /
                             // result screen first; only its Save
                             // button publishes.
-                            showPdfResultScreen(
-                                "Page Numbers", out, total,
-                                "Numbers added on $numbered page(s)"
-                            )
+                            // v0.1.258: the 3-result screen (same
+                            // professional design as Organize).
+                            showPageNumbersResults(out, total)
                         } else {
                             status.text = "Page numbers failed — check the file and try again"
                         }
@@ -4694,10 +5058,11 @@ class PdfToolsActivity : AppCompatActivity() {
                     val pageCount = items.size
                     runOnUiThread {
                         if (ok) {
-                            // v0.1.193: NO direct save — show the
-                            // preview/result screen first; only its
-                            // Save button publishes.
-                            showPdfResultScreen("Organize PDF", out, pageCount, "Reordered • $pageCount page(s)")
+                            // v0.1.258: NO direct save — show the
+                            // 3-result screen (Original / Compressed
+                            // / Small); only its Save button
+                            // publishes the selected variant.
+                            showOrganizeResults(out, pageCount)
                         } else {
                             status.text = "Organize failed — check the file and try again"
                         }
@@ -4707,6 +5072,240 @@ class PdfToolsActivity : AppCompatActivity() {
                 }
             }.start()
         })
+    }
+
+    // ------------------------------------------------------------------
+    // Organize PDF — 3-result screen (v0.1.258, user 2026-12-04
+    // 08:19 IST + approved mockup v3 organize-result-redesign-v3.png).
+    // After reordering, the organized PDF is offered in 3 sizes —
+    // Original (as-is), Compressed (150 DPI / JPEG 82%), Small
+    // (100 DPI / JPEG 70%) — in the Smart results professional
+    // style: top preview, selectable rows with a View pill each,
+    // Back + Save pinned at the bottom. Save publishes the
+    // SELECTED variant; the other two go to Cache on exit (the
+    // global unsaved -> Cache rule, via organizeResultFiles).
+    // ------------------------------------------------------------------
+    private fun showOrganizeResults(original: File, pageCount: Int) {
+        val root = newToolOverlay("Organize PDF")
+        root.addView(toolFileLine("${original.name} • $pageCount page(s) • Reordered"))
+        // Top preview — first page of the organized PDF (user:
+        // "Top la Preview um irukanum la Perfect a").
+        val preview = toolPreviewBox()
+        root.addView(preview)
+        loadToolPreview(preview, original)
+        val resultsLabel = TextView(this).apply {
+            text = "Results"
+            textSize = 14f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(getColor(R.color.hakunaa_text))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+        root.addView(resultsLabel)
+        // Progress while the 2 compressed variants compute.
+        val progressBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(24) }
+        }
+        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 2
+            progress = 0
+            progressTintList = ColorStateList.valueOf(getColor(R.color.hakunaa_blue))
+            progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#E3EAF2"))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(8)
+            )
+        }
+        val tvProgress = TextView(this).apply {
+            text = "Preparing Compressed and Small…"
+            textSize = 14f
+            setTextColor(getColor(R.color.hakunaa_text_secondary))
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+        progressBox.addView(progressBar)
+        progressBox.addView(tvProgress)
+        root.addView(progressBox)
+        // Results box — the 3 rows share it by weight, so all 3
+        // always fit on one screen and the buttons stay pinned.
+        val resultsBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipToPadding = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+            ).apply { topMargin = dp(8) }
+            setPadding(0, 0, 0, dp(8))
+        }
+        root.addView(resultsBox)
+        val hintLine = toolExplain("Tap a result to select it, then Save.")
+        root.addView(hintLine)
+        val status = toolStatusLine("")
+        root.addView(status)
+        // Selection state — Original selected by default.
+        var selectedIdx = 0
+        var selectedFile: File = original
+        val rowViews = mutableListOf<LinearLayout>()
+        val rowChecks = mutableListOf<TextView>()
+        fun refreshSelection() {
+            for (i in rowViews.indices) {
+                val sel = i == selectedIdx
+                rowViews[i].background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = 12f * resources.displayMetrics.density
+                    setColor(Color.WHITE)
+                    if (sel) setStroke(dp(2), getColor(R.color.hakunaa_blue))
+                    else setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                }
+                rowChecks[i].visibility = if (sel) View.VISIBLE else View.INVISIBLE
+            }
+        }
+        // One result row (Smart professional style): white card,
+        // label + size, View pill, selection check.
+        fun buildOrganizeRow(label: String, sizeText: String, file: File, index: Int): LinearLayout {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = 12f * resources.displayMetrics.density
+                    setColor(Color.WHITE)
+                    setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+                ).apply { topMargin = dp(4); bottomMargin = dp(4) }
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                isClickable = true
+                isFocusable = true
+                val outValue = TypedValue()
+                theme.resolveAttribute(android.R.attr.selectableItemBackground, outValue, true)
+                foreground = getDrawable(outValue.resourceId)
+            }
+            row.setOnClickListener {
+                selectedIdx = index
+                selectedFile = file
+                refreshSelection()
+            }
+            val left = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val tvLabel = TextView(this).apply {
+                text = label
+                textSize = 14f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                setTextColor(getColor(R.color.hakunaa_text))
+            }
+            val tvSize = TextView(this).apply {
+                text = sizeText
+                textSize = 12f
+                setTextColor(getColor(R.color.hakunaa_text_secondary))
+            }
+            left.addView(tvLabel)
+            left.addView(tvSize)
+            row.addView(left)
+            row.addView(viewPillButton { viewPdf(file) })
+            val check = TextView(this).apply {
+                text = "✓"
+                textSize = 20f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                setTextColor(getColor(R.color.hakunaa_blue))
+                visibility = View.INVISIBLE
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = dp(8) }
+            }
+            row.addView(check)
+            rowViews.add(row)
+            rowChecks.add(check)
+            return row
+        }
+        fun savedPercentText(file: File): String {
+            val orig = original.length()
+            val size = file.length()
+            if (orig <= 0 || size >= orig) return ""
+            val pct = ((orig - size) * 100 / orig).toInt()
+            return "  •  $pct% smaller"
+        }
+        // Bottom Back + Save (equal width, toolBottomRow style).
+        // Save publishes the SELECTED variant only.
+        var saving = false
+        root.addView(toolBottomRow("Save") {
+            if (saving) return@toolBottomRow
+            saving = true
+            status.text = "Saving…"
+            val toSave = selectedFile
+            Thread {
+                try {
+                    val savedUri = publishPdfUri(toSave)
+                    runOnUiThread {
+                        if (savedUri != null) {
+                            dismissGenericOverlay()
+                            showSavedPdfDialog(toSave, savedUri)
+                        } else {
+                            saving = false
+                            status.text = "Save failed — try again"
+                        }
+                    }
+                } catch (_: Throwable) {
+                    runOnUiThread {
+                        saving = false
+                        status.text = "Save failed — try again"
+                    }
+                }
+            }.start()
+        })
+        // Build Compressed (150/82) + Small (100/70) in the
+        // background, then show the 3 rows. A variant that fails
+        // to compress falls back to the Original file, so the
+        // row still appears with its real size.
+        Thread {
+            val ts = System.currentTimeMillis()
+            val compFile = File(hakunaaCacheDir(), "hakunaa_organized_comp_$ts.pdf")
+            val smallFile = File(hakunaaCacheDir(), "hakunaa_organized_small_$ts.pdf")
+            val compOk = try {
+                PdfTools.compressSmart(original, compFile, 150, 0.82f) >= 0 &&
+                    compFile.exists() && compFile.length() > 0
+            } catch (_: Throwable) { false }
+            runOnUiThread { progressBar.progress = 1 }
+            val smallOk = try {
+                PdfTools.compressSmart(original, smallFile, 100, 0.70f) >= 0 &&
+                    smallFile.exists() && smallFile.length() > 0
+            } catch (_: Throwable) { false }
+            runOnUiThread {
+                progressBar.progress = 2
+                progressBox.visibility = View.GONE
+                val comp = if (compOk) compFile else original
+                val small = if (smallOk) smallFile else original
+                organizeResultFiles = listOf(original, comp, small)
+                val pages = "$pageCount page(s)"
+                resultsBox.addView(buildOrganizeRow(
+                    "Original",
+                    "${FileUtils.formatSize(original.length())}  •  $pages",
+                    original, 0
+                ))
+                resultsBox.addView(buildOrganizeRow(
+                    "Compressed",
+                    "${FileUtils.formatSize(comp.length())}  •  $pages${savedPercentText(comp)}",
+                    comp, 1
+                ))
+                resultsBox.addView(buildOrganizeRow(
+                    "Small",
+                    "${FileUtils.formatSize(small.length())}  •  $pages${savedPercentText(small)}",
+                    small, 2
+                ))
+                refreshSelection()
+            }
+        }.start()
     }
 
 
@@ -4720,6 +5319,239 @@ private fun deletePagesPdf() {
                 }
             }.start()
         }
+    }
+
+    // Page Numbers 3-result screen — NEW in v0.1.258 (user
+    // 2026-12-04 09:06 IST: "And page Number oda result page um
+    // redesign pananum.... Preview elam Kati.. Nama already
+    // professional mari.. Save panra style.. Same 3 Results
+    // ingayum." + approved mockup page-numbers-result-redesign-
+    // v1.png). Same professional design as the Organize 3-result
+    // screen: top preview, 3 results (Original / Compressed /
+    // Small, each with View), row tap selects, Save publishes
+    // the selected variant only. Unsaved variants go to Cache
+    // (global unsaved -> Cache rule, via pageNumbersResultFiles).
+    // ------------------------------------------------------------------
+    private fun showPageNumbersResults(numbered: File, pageCount: Int) {
+        val root = newToolOverlay("Page Numbers")
+        root.addView(toolFileLine("${numbered.name} • $pageCount page(s) • Numbers added"))
+        // Top preview — first page of the numbered PDF.
+        val preview = toolPreviewBox()
+        root.addView(preview)
+        loadToolPreview(preview, numbered)
+        val resultsLabel = TextView(this).apply {
+            text = "Results"
+            textSize = 14f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(getColor(R.color.hakunaa_text))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+        root.addView(resultsLabel)
+        // Progress while the 2 compressed variants compute.
+        val progressBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(24) }
+        }
+        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 2
+            progress = 0
+            progressTintList = ColorStateList.valueOf(getColor(R.color.hakunaa_blue))
+            progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#E3EAF2"))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(8)
+            )
+        }
+        val tvProgress = TextView(this).apply {
+            text = "Preparing Compressed and Small…"
+            textSize = 14f
+            setTextColor(getColor(R.color.hakunaa_text_secondary))
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+        progressBox.addView(progressBar)
+        progressBox.addView(tvProgress)
+        root.addView(progressBox)
+        // Results box — the 3 rows share it by weight, so all 3
+        // always fit on one screen and the buttons stay pinned.
+        val resultsBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipToPadding = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+            ).apply { topMargin = dp(8) }
+            setPadding(0, 0, 0, dp(8))
+        }
+        root.addView(resultsBox)
+        val hintLine = toolExplain("Tap a result to select it, then Save.")
+        root.addView(hintLine)
+        val status = toolStatusLine("")
+        root.addView(status)
+        // Selection state — Original selected by default.
+        var selectedIdx = 0
+        var selectedFile: File = numbered
+        val rowViews = mutableListOf<LinearLayout>()
+        val rowChecks = mutableListOf<TextView>()
+        fun refreshSelection() {
+            for (i in rowViews.indices) {
+                val sel = i == selectedIdx
+                rowViews[i].background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = 12f * resources.displayMetrics.density
+                    setColor(Color.WHITE)
+                    if (sel) setStroke(dp(2), getColor(R.color.hakunaa_blue))
+                    else setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                }
+                rowChecks[i].visibility = if (sel) View.VISIBLE else View.INVISIBLE
+            }
+        }
+        // One result row (Smart professional style): white card,
+        // label + size, View pill, selection check.
+        fun buildPageNumbersRow(label: String, sizeText: String, file: File, index: Int): LinearLayout {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = 12f * resources.displayMetrics.density
+                    setColor(Color.WHITE)
+                    setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+                ).apply { topMargin = dp(4); bottomMargin = dp(4) }
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                isClickable = true
+                isFocusable = true
+                val outValue = TypedValue()
+                theme.resolveAttribute(android.R.attr.selectableItemBackground, outValue, true)
+                foreground = getDrawable(outValue.resourceId)
+            }
+            row.setOnClickListener {
+                selectedIdx = index
+                selectedFile = file
+                refreshSelection()
+            }
+            val left = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val tvLabel = TextView(this).apply {
+                text = label
+                textSize = 14f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                setTextColor(getColor(R.color.hakunaa_text))
+            }
+            val tvSize = TextView(this).apply {
+                text = sizeText
+                textSize = 12f
+                setTextColor(getColor(R.color.hakunaa_text_secondary))
+            }
+            left.addView(tvLabel)
+            left.addView(tvSize)
+            row.addView(left)
+            row.addView(viewPillButton { viewPdf(file) })
+            val check = TextView(this).apply {
+                text = "✓"
+                textSize = 20f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                setTextColor(getColor(R.color.hakunaa_blue))
+                visibility = View.INVISIBLE
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = dp(8) }
+            }
+            row.addView(check)
+            rowViews.add(row)
+            rowChecks.add(check)
+            return row
+        }
+        fun savedPercentText(file: File): String {
+            val orig = numbered.length()
+            val size = file.length()
+            if (orig <= 0 || size >= orig) return ""
+            val pct = ((orig - size) * 100 / orig).toInt()
+            return "  •  $pct% smaller"
+        }
+        // Bottom Back + Save (equal width, toolBottomRow style).
+        // Save publishes the SELECTED variant only.
+        var saving = false
+        root.addView(toolBottomRow("Save") {
+            if (saving) return@toolBottomRow
+            saving = true
+            status.text = "Saving…"
+            val toSave = selectedFile
+            Thread {
+                try {
+                    val savedUri = publishPdfUri(toSave)
+                    runOnUiThread {
+                        if (savedUri != null) {
+                            dismissGenericOverlay()
+                            showSavedPdfDialog(toSave, savedUri)
+                        } else {
+                            saving = false
+                            status.text = "Save failed — try again"
+                        }
+                    }
+                } catch (_: Throwable) {
+                    runOnUiThread {
+                        saving = false
+                        status.text = "Save failed — try again"
+                    }
+                }
+            }.start()
+        })
+        // Build Compressed (150/82) + Small (100/70) in the
+        // background, then show the 3 rows. A variant that fails
+        // to compress falls back to the Original file, so the
+        // row still appears with its real size.
+        Thread {
+            val ts = System.currentTimeMillis()
+            val compFile = File(hakunaaCacheDir(), "hakunaa_numbered_comp_$ts.pdf")
+            val smallFile = File(hakunaaCacheDir(), "hakunaa_numbered_small_$ts.pdf")
+            val compOk = try {
+                PdfTools.compressSmart(numbered, compFile, 150, 0.82f) >= 0 &&
+                    compFile.exists() && compFile.length() > 0
+            } catch (_: Throwable) { false }
+            runOnUiThread { progressBar.progress = 1 }
+            val smallOk = try {
+                PdfTools.compressSmart(numbered, smallFile, 100, 0.70f) >= 0 &&
+                    smallFile.exists() && smallFile.length() > 0
+            } catch (_: Throwable) { false }
+            runOnUiThread {
+                progressBar.progress = 2
+                progressBox.visibility = View.GONE
+                val comp = if (compOk) compFile else numbered
+                val small = if (smallOk) smallFile else numbered
+                pageNumbersResultFiles = listOf(numbered, comp, small)
+                val pages = "$pageCount page(s)"
+                resultsBox.addView(buildPageNumbersRow(
+                    "Original",
+                    "${FileUtils.formatSize(numbered.length())}  •  $pages",
+                    numbered, 0
+                ))
+                resultsBox.addView(buildPageNumbersRow(
+                    "Compressed",
+                    "${FileUtils.formatSize(comp.length())}  •  $pages${savedPercentText(comp)}",
+                    comp, 1
+                ))
+                resultsBox.addView(buildPageNumbersRow(
+                    "Small",
+                    "${FileUtils.formatSize(small.length())}  •  $pages${savedPercentText(small)}",
+                    small, 2
+                ))
+                refreshSelection()
+            }
+        }.start()
     }
 
     // Delete Pages — NEW in v0.1.153 (Fix #26, replaces Extract
@@ -6659,6 +7491,32 @@ private fun deletePagesPdf() {
             ).apply { topMargin = dp(8) }
         }
         padBox.addView(pad)
+        // v0.1.258 (user-approved redesign mockup v6): the pad
+        // controls live in one light-grey card — Stroke pills,
+        // Colour dots, divider, then equal Delete / Done buttons.
+        val controlsCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(16).toFloat()
+                setColor(Color.parseColor("#F8F9FA"))
+            }
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+        padBox.addView(controlsCard)
+        fun sectionLabel(text: String): TextView {
+            return TextView(this).apply {
+                this.text = text
+                textSize = 12f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                setTextColor(getColor(R.color.hakunaa_text_secondary))
+            }
+        }
+        controlsCard.addView(sectionLabel("Stroke"))
         // Editor tools for the pad (v0.1.156, Fix #48): pen
         // boldness (Thin / Medium / Bold), Eraser, Undo — small
         // pills in one slim row, so the pad stays clean.
@@ -6668,7 +7526,7 @@ private fun deletePagesPdf() {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(12) }
+            ).apply { topMargin = dp(8) }
         }
         fun toolPill(text: String): TextView {
             return TextView(this).apply {
@@ -6679,18 +7537,28 @@ private fun deletePagesPdf() {
                 setPadding(dp(12), dp(7), dp(12), dp(7))
                 isClickable = true
                 isFocusable = true
+                // v0.1.258 (redesign v6, user: "length kooota aa
+                // kalam.. Space irku la right la empty aa. So
+                // perfect a fix. Align perfectly"): EQUAL width —
+                // weight 1 each, so the 5 pills fill the whole
+                // row with no empty space on the right.
                 layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
                 ).apply { marginEnd = dp(8) }
             }
         }
-        fun paintToolPill(pill: TextView, active: Boolean, enabled: Boolean = true) {
+        fun paintToolPill(pill: TextView, active: Boolean, enabled: Boolean = true, tool: Boolean = false) {
             pill.background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(8).toFloat()
                 if (active) setColor(getColor(R.color.hakunaa_blue))
-                else {
+                else if (tool) {
+                    // v0.1.258 (redesign v6, user: "Erasor and Undo
+                    // Button differ katanum"): tools are NOT width
+                    // pills — soft grey fill, no outline, so they
+                    // read as a different group.
+                    setColor(Color.parseColor("#E5E7EB"))
+                } else {
                     setColor(Color.WHITE)
                     setStroke(dp(1), Color.parseColor("#CFD8DC"))
                 }
@@ -6706,8 +7574,8 @@ private fun deletePagesPdf() {
             for (i in widthPills.indices) {
                 paintToolPill(widthPills[i], !pad.isErasing() && pad.currentWidth() == widths[i])
             }
-            paintToolPill(eraserPill, pad.isErasing())
-            paintToolPill(undoPill, false, pad.canUndo())
+            paintToolPill(eraserPill, pad.isErasing(), tool = true)
+            paintToolPill(undoPill, false, pad.canUndo(), tool = true)
         }
         widthPills = listOf("Thin" to 4f, "Medium" to 7f, "Bold" to 12f).map { (label, w) ->
             toolPill(label).apply {
@@ -6731,9 +7599,18 @@ private fun deletePagesPdf() {
             }
             padTools.addView(this)
         }
+        // v0.1.258: last pill has no trailing margin, so the row
+        // ends exactly at the right edge (perfect alignment).
+        (undoPill.layoutParams as LinearLayout.LayoutParams).marginEnd = 0
         pad.onStrokeEnd = { paintPadTools() }
         paintPadTools()
-        padBox.addView(padTools)
+        controlsCard.addView(padTools)
+        controlsCard.addView(sectionLabel("Colour").apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        })
         val padRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -6748,6 +7625,9 @@ private fun deletePagesPdf() {
         // 3 -> 7 dots: the most-used pen colours. Dots stay 32dp
         // — the "Archive your signature" checkbox was removed
         // (user 20:20 IST) so all 7 fit on the full row.
+        // v0.1.258 (user-approved redesign mockup v6): 8th colour
+        // Brown added — 8 dots spread end-to-end (see the dot
+        // wrapper below) so the row aligns perfectly.
         val penColors = listOf(
             0xFF111827.toInt(), // Black
             0xFF1E88E5.toInt(), // Blue
@@ -6755,7 +7635,8 @@ private fun deletePagesPdf() {
             0xFF2E7D32.toInt(), // Green
             0xFF9AA0A6.toInt(), // Grey
             0xFF7B1FA2.toInt(), // Purple
-            0xFFF57C00.toInt()  // Orange
+            0xFFF57C00.toInt(), // Orange
+            0xFF795548.toInt()  // Brown
         )
         fun paintDots() {
             for (i in colorDots.indices) {
@@ -6770,9 +7651,7 @@ private fun deletePagesPdf() {
         }
         for (color in penColors) {
             val dot = TextView(this).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(32), dp(32)).apply {
-                    marginEnd = dp(12)
-                }
+                layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
                 isClickable = true
                 isFocusable = true
             }
@@ -6783,7 +7662,19 @@ private fun deletePagesPdf() {
                 paintPadTools()
             }
             colorDots.add(dot)
-            padRow.addView(dot)
+            // v0.1.258 (redesign v6, user: "Okk colors perfect aa
+            // align panitu, Left end ku right ku yetha mari"): each
+            // dot sits in an equal-weight slot, so the 8 dots spread
+            // evenly from the left end to the right end.
+            val slot = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+                )
+            }
+            slot.addView(dot)
+            padRow.addView(slot)
         }
         paintDots()
         // v0.1.257 (user 2026-12-03 20:20 IST: "7 colors um epdi
@@ -6793,21 +7684,40 @@ private fun deletePagesPdf() {
         // row. signArchive stays false (nothing sets it now), so
         // nothing is archived; a previously archived signature
         // can still be reused via "Use saved signature".
-        padBox.addView(padRow)
+        controlsCard.addView(padRow)
+        // v0.1.258 (redesign v6): divider above the bottom actions.
+        controlsCard.addView(View(this).apply {
+            setBackgroundColor(Color.parseColor("#E2E8F0"))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(1)
+            ).apply { topMargin = dp(14) }
+        })
         val padBottom = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(12) }
+            ).apply { topMargin = dp(14) }
         }
+        // v0.1.258 (redesign v6, user: "bottom la Button perfect
+        // a irukanum"): Delete is a real red-outline button now
+        // (was plain red text), EQUAL width with Done.
         val tvPadDelete = TextView(this).apply {
             text = "Delete"
             textSize = 15f
             setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(Color.parseColor("#E85A46"))
-            setPadding(dp(16), dp(12), dp(16), dp(12))
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#D32F2F"))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(12).toFloat()
+                setColor(Color.WHITE)
+                setStroke(dp(2), Color.parseColor("#D32F2F"))
+            }
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+                marginEnd = dp(6)
+            }
             isClickable = true
             isFocusable = true
         }
@@ -6842,12 +7752,13 @@ private fun deletePagesPdf() {
             btnSign?.visibility = View.VISIBLE
             addSignature(bmp)
         }.apply {
-            layoutParams = LinearLayout.LayoutParams(dp(110), dp(48)).apply {
-                marginStart = dp(8)
+            // v0.1.258 (redesign v6): EQUAL width with Delete.
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+                marginStart = dp(6)
             }
         }
         padBottom.addView(btnPadDone)
-        padBox.addView(padBottom)
+        controlsCard.addView(padBottom)
         root.addView(padBox)
 
         // Bottom row (v0.1.193): Back (left) + Save (right).
@@ -6942,6 +7853,38 @@ private fun deletePagesPdf() {
                 }.start()
             }
             root.addView(tvSaved)
+        }
+
+        // v0.1.258 (user 2026-12-03 21:02 IST: "Mela X press pana
+        // tool vitu exit ilaa.. Just back ponum." + 21:03 IST:
+        // "Intha screen vitu back pona.. Tool close ila Previous
+        // screen than varanum."): when the draw pad is open, X /
+        // system Back go BACK to the preview — they must NOT exit
+        // the tool. This closes the pad and restores the preview
+        // (same restore as the pad Done handler, but WITHOUT
+        // placing a signature), and returns true when it did.
+        // When the pad is closed it returns false, so X / Back
+        // fall through to the normal leave-the-tool behaviour.
+        fun closeSignPad(): Boolean {
+            if (padBox.visibility != View.VISIBLE) return false
+            padBox.visibility = View.GONE
+            stageOuter.visibility = View.VISIBLE
+            sizeLabel.visibility = View.VISIBLE
+            seekSize?.visibility = View.VISIBLE
+            strip.visibility = View.VISIBLE
+            signBottomRow?.visibility = View.VISIBLE
+            btnSign?.visibility = View.VISIBLE
+            updateSignButton()
+            return true
+        }
+        signPadBackAction = ::closeSignPad
+        // X (top-left, header child 0) — override the
+        // newToolOverlay default (which always leaves the tool).
+        val signHeader = root.getChildAt(0) as LinearLayout
+        (signHeader.getChildAt(0) as TextView).setOnClickListener {
+            if (!closeSignPad()) {
+                attemptLeavePdf { dismissGenericOverlay() }
+            }
         }
 
         loadPage(0)

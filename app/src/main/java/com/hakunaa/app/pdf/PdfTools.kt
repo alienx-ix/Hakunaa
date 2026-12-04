@@ -748,6 +748,31 @@ object PdfTools {
     }
 
     /**
+     * Rotate each page by its own delta (1-based page -> degrees
+     * to add, e.g. 90 / 180 / 270). Pages absent from [rotations],
+     * or with a 0 delta, are untouched. One load + one save, so a
+     * 48-page mixed rotation is a single pass. (v0.1.258 Rotate
+     * redesign — per-page mode.)
+     */
+    fun rotatePages(input: File, output: File, rotations: Map<Int, Int>): Boolean {
+        return try {
+            PDDocument.load(input).use { doc ->
+                for ((pageOneBased, deg) in rotations) {
+                    val d = ((deg % 360) + 360) % 360
+                    if (d == 0) continue
+                    if (pageOneBased < 1 || pageOneBased > doc.numberOfPages) continue
+                    val page = doc.getPage(pageOneBased - 1)
+                    page.rotation = (page.rotation + d) % 360
+                }
+                doc.save(output)
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
      * Watermark: stamp [text] diagonally across every page, in
      * semi-transparent light grey, so the content stays readable
      * underneath. Returns true on success.

@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PorterDuff
@@ -69,6 +70,22 @@ class SignaturePadView @JvmOverloads constructor(
         strokeJoin = Paint.Join.ROUND
         strokeWidth = 28f
         xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
+    }
+
+    // v0.1.258 (user-approved redesign mockup v6): a faint dashed
+    // "Sign here" baseline guides where to sign. Drawn in onDraw
+    // AFTER the white fill and BEFORE the strokes, so ink draws
+    // over it — and toBitmap() never includes it (it calls
+    // drawStrokes on a separate canvas, not onDraw).
+    private val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#CBD5E1")
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+        pathEffect = DashPathEffect(floatArrayOf(14f, 10f), 0f)
+    }
+    private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#B4BCC6")
+        textSize = 15f * context.resources.displayMetrics.density
     }
 
     /** Pen colour for the drawn signature (v0.1.153, Fix #23).
@@ -154,6 +171,16 @@ class SignaturePadView @JvmOverloads constructor(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         canvas.drawColor(Color.WHITE)
+        // v0.1.258: dashed "Sign here" baseline (redesign v6).
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w > 0 && h > 0) {
+            val d = resources.displayMetrics.density
+            val baseY = h * 0.72f
+            val margin = 24f * d
+            canvas.drawLine(margin, baseY, w - margin, baseY, guidePaint)
+            canvas.drawText("Sign here", margin, baseY + 22f * d, hintPaint)
+        }
         drawStrokes(canvas)
     }
 
