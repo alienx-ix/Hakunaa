@@ -38,19 +38,21 @@
              right end of the "Apply to all pages" row
              (tvPageIndicatorBottom), slightly bigger, so the
              top bar is just the document name + Compare. -->
-        <!-- Compare (L-S2): press-and-hold shows the
-             ORIGINAL (unfiltered) page; release restores the
-             filtered preview. Wired in EnhanceActivity. -->
-        <TextView
+        <!-- Compare (L-S2, v0.1.263): Split Square icon, 20dp
+             (user pick #1, size pick 20dp) — press-and-hold
+             shows the ORIGINAL (unfiltered) page; release
+             restores the filtered preview. Wired in
+             EnhanceActivity. 36dp touch target, 8dp padding. -->
+        <ImageView
             android:id="@+id/btnCompare"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
             android:clickable="true"
+            android:contentDescription="Compare"
             android:focusable="true"
             android:padding="8dp"
-            android:text="Compare"
-            android:textColor="#B0B0B0"
-            android:textSize="14sp" />
+            android:src="@drawable/ic_compare"
+            android:tint="#B0B0B0" />
     </LinearLayout>
 
     <!-- Page preview (v0.1.83: the top margin is 8dp, not
@@ -207,7 +209,7 @@
                 android:layout_height="wrap_content"
                 android:padding="8dp"
                 android:text="Reset"
-                android:textColor="#00BFA5"
+                android:textColor="#03A9F4"
                 android:textSize="14sp" />
 
             <TextView
@@ -240,8 +242,8 @@
                 android:layout_weight="1"
                 android:max="200"
                 android:progress="100"
-                android:progressTint="#00BFA5"
-                android:thumbTint="#00BFA5" />
+                android:progressTint="#03A9F4"
+                android:thumbTint="#03A9F4" />
 
             <TextView
                 android:id="@+id/tvBrightnessValue"
@@ -273,8 +275,8 @@
                 android:layout_weight="1"
                 android:max="150"
                 android:progress="50"
-                android:progressTint="#00BFA5"
-                android:thumbTint="#00BFA5" />
+                android:progressTint="#03A9F4"
+                android:thumbTint="#03A9F4" />
 
             <TextView
                 android:id="@+id/tvContrastValue"
@@ -306,8 +308,8 @@
                 android:layout_weight="1"
                 android:max="100"
                 android:progress="40"
-                android:progressTint="#00BFA5"
-                android:thumbTint="#00BFA5" />
+                android:progressTint="#03A9F4"
+                android:thumbTint="#03A9F4" />
 
             <TextView
                 android:id="@+id/tvSharpnessValue"
@@ -448,7 +450,7 @@
             android:layout_height="wrap_content"
             android:padding="6dp"
             android:text="Done"
-            android:textColor="#00BFA5"
+            android:textColor="#03A9F4"
             android:textSize="13sp"
             android:textStyle="bold" />
     </LinearLayout>
@@ -496,7 +498,7 @@
             android:layout_height="wrap_content"
             android:padding="6dp"
             android:text="Done"
-            android:textColor="#00BFA5"
+            android:textColor="#03A9F4"
             android:textSize="13sp"
             android:textStyle="bold" />
     </LinearLayout>
@@ -544,7 +546,7 @@
             android:layout_height="wrap_content"
             android:padding="6dp"
             android:text="Done"
-            android:textColor="#00BFA5"
+            android:textColor="#03A9F4"
             android:textSize="13sp"
             android:textStyle="bold" />
     </LinearLayout>
@@ -578,7 +580,7 @@
             android:layout_width="56dp"
             android:layout_height="56dp"
             android:layout_marginEnd="0dp"
-            android:background="@drawable/bg_teal_button"
+            android:background="@drawable/bg_sky_blue_button"
             android:contentDescription="Back to capture"
             android:src="@drawable/ic_arrow_back"
             android:tint="#FFFFFF"
@@ -795,7 +797,7 @@
             android:layout_width="56dp"
             android:layout_height="56dp"
             android:layout_marginStart="0dp"
-            android:background="@drawable/bg_teal_button"
+            android:background="@drawable/bg_sky_blue_button"
             android:contentDescription="Save"
             android:src="@drawable/ic_check"
             android:tint="#FFFFFF" />

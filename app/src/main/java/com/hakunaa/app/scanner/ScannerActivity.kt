@@ -24,6 +24,7 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.view.animation.LinearInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageButton
@@ -215,7 +216,11 @@ class ScannerActivity : AppCompatActivity() {
     private var cameraResumed = false
     private var cameraBound = false
     private var cameraStarting = false
-    private var torchOn = false
+    // Flash mode (v0.1.263): "off" / "on" / "auto" / "stay" —
+    // replaces the old torch toggle. "auto" is the default
+    // (the capture flash fires only when the scene needs it);
+    // "stay" keeps the torch on continuously while scanning.
+    private var flashMode = "auto"
     // Full camera quality is the DEFAULT: HD on means the sensor's
     // full resolution, no artificial cap. HD off drops to 1920x1080
     // for users who want smaller files.
@@ -278,6 +283,7 @@ class ScannerActivity : AppCompatActivity() {
         private const val PREF_SOUND_ON = "sound_on"
         private const val PREF_SPIRIT_LEVEL_ON = "spirit_level_on"
         private const val PREF_CAPTURE_RES = "capture_res"
+        private const val PREF_FLASH_MODE = "flash_mode"
     }
 
     // Settings (the CamScanner-style panel, opened from the
@@ -646,8 +652,41 @@ class ScannerActivity : AppCompatActivity() {
         cameraExecutor = Executors.newSingleThreadExecutor()
 
         findViewById<ImageButton>(R.id.btnClose).setOnClickListener { attemptLeave() }
-        findViewById<ImageButton>(R.id.btnCapture).setOnClickListener { capturePhoto() }
-        findViewById<ImageButton>(R.id.btnFlash).setOnClickListener { toggleTorch() }
+        // Capture button press (v0.1.263): the disc shrinks to
+        // ~0.88 while held and springs back on release, and the
+        // ring thickens with it (CaptureRingView.setPressedState).
+        // The touch listener returns false, so the click below
+        // still fires capturePhoto() — and its isCapturing guard
+        // still blocks double captures.
+        val captureBtn = findViewById<ImageButton>(R.id.btnCapture)
+        captureBtn.setOnClickListener { capturePhoto() }
+        captureBtn.setOnTouchListener { v, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    animateCaptureButtonScale(v, 0.88f)
+                    captureRing().setPressedState(true)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    animateCaptureButtonScale(v, 1f)
+                    captureRing().setPressedState(false)
+                }
+            }
+            false
+        }
+        // Flash mode (v0.1.263): the torch button opens the
+        // selector strip under the top bar; the four options
+        // pick the mode and hide the strip. The saved mode is
+        // restored here, before the camera binds.
+        flashMode = prefs().getString(PREF_FLASH_MODE, "auto") ?: "auto"
+        if (flashMode !in setOf("off", "on", "auto", "stay")) {
+            flashMode = "auto"
+        }
+        findViewById<ImageButton>(R.id.btnFlash).setOnClickListener { toggleFlashStrip() }
+        findViewById<TextView>(R.id.tvFlashOn).setOnClickListener { setFlashMode("on") }
+        findViewById<TextView>(R.id.tvFlashOff).setOnClickListener { setFlashMode("off") }
+        findViewById<TextView>(R.id.tvFlashAuto).setOnClickListener { setFlashMode("auto") }
+        findViewById<TextView>(R.id.tvFlashStayOn).setOnClickListener { setFlashMode("stay") }
+        updateFlashIcon()
         // HD button (v0.1.62): opens the resolution picker
         // (CamScanner-style) and shows the current resolution.
         captureRes = prefs().getString(PREF_CAPTURE_RES, "max") ?: "max"
@@ -657,9 +696,9 @@ class ScannerActivity : AppCompatActivity() {
             captureRes = "max"
         }
         updateHdButton()
-        findViewById<com.google.android.material.button.MaterialButton>(R.id.btnAuto)
+        findViewById<TextView>(R.id.btnAuto)
             .setOnClickListener { toggleAutoCapture() }
-        findViewById<com.google.android.material.button.MaterialButton>(R.id.btnHd)
+        findViewById<TextView>(R.id.btnHd)
             .setOnClickListener { showResolutionDialog() }
         findViewById<ImageButton>(R.id.btnMenu).setOnClickListener {
             showSettingsDialog()
@@ -786,6 +825,13 @@ class ScannerActivity : AppCompatActivity() {
         cameraResumed = false
         cameraBound = false
         cameraStarting = false
+        // Leaving the scanner must never leave the torch on
+        // (Stay On mode) — turn it off before releasing the
+        // camera. A phone without a torch must not crash here.
+        try {
+            camera?.cameraControl?.enableTorch(false)
+        } catch (_: Throwable) {
+        }
         try {
             cameraProvider?.unbindAll()
         } catch (_: Throwable) {
@@ -833,7 +879,7 @@ class ScannerActivity : AppCompatActivity() {
         widget.alpha = if (spiritLevelOn) 1f else 0.4f
         val label = findViewById<TextView>(R.id.tvLevelLabel)
         label.setTextColor(
-            if (spiritLevelOn) getColor(R.color.hakunaa_teal)
+            if (spiritLevelOn) getColor(R.color.scanner_sky_blue)
             else getColor(android.R.color.white)
         )
         if (spiritLevelOn) {
@@ -848,6 +894,13 @@ class ScannerActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        // Never leave the torch on after the scanner is gone
+        // (Stay On mode). Guarded: the camera may already be
+        // unbound, and a phone without a torch must not crash.
+        try {
+            camera?.cameraControl?.enableTorch(false)
+        } catch (_: Throwable) {
+        }
         cameraExecutor?.shutdown()
     }
 
@@ -882,22 +935,116 @@ class ScannerActivity : AppCompatActivity() {
         updatePagesLabel()
     }
 
-    /** Torch: the flashlight stays ON while scanning, so the
-     *  document is lit in the dark — the way professional scanners
-     *  do it. (Different from the capture flash, which only fires
-     *  when the photo is taken.) */
-    private fun toggleTorch() {
-        torchOn = !torchOn
-        // A phone without a torch must not crash the scanner.
+    /** Flash modes (v0.1.263) — Off / On / Auto / Stay On.
+     *  The torch button opens the selector strip under the top
+     *  bar; tapping an option picks the mode and hides the
+     *  strip. No toast: the strip + the torch icon show it.
+     *  Off / On / Auto set the ImageCapture flash mode and
+     *  keep the torch off; Stay On keeps the torch on
+     *  continuously and sets the capture flash OFF (the scene
+     *  is already lit). The mode is saved and restored on
+     *  start, and applied at runtime without rebuilding the
+     *  camera. */
+    private fun flashModeIcon(mode: String): Int = when (mode) {
+        "off" -> R.drawable.ic_flash_off
+        "on" -> R.drawable.ic_flash_on
+        "stay" -> R.drawable.ic_flash_stay_on
+        else -> R.drawable.ic_flash_auto
+    }
+
+    private fun updateFlashIcon() {
+        findViewById<ImageButton>(R.id.btnFlash)
+            .setImageResource(flashModeIcon(flashMode))
+        updateFlashStripSelection()
+    }
+
+    /** The selected strip option is a grey rounded pill with
+     *  Sky Blue bold text; the others are plain white text. */
+    private fun updateFlashStripSelection() {
+        val sky = getColor(R.color.scanner_sky_blue)
+        val white = getColor(android.R.color.white)
+        val selectedBg = getDrawable(R.drawable.flash_mode_selected)
+        val modes = listOf(
+            "on" to R.id.tvFlashOn,
+            "off" to R.id.tvFlashOff,
+            "auto" to R.id.tvFlashAuto,
+            "stay" to R.id.tvFlashStayOn
+        )
+        for ((mode, id) in modes) {
+            val tv = findViewById<TextView>(id)
+            if (mode == flashMode) {
+                tv.background = selectedBg
+                tv.setTextColor(sky)
+                tv.setTypeface(null, android.graphics.Typeface.BOLD)
+            } else {
+                tv.background = null
+                tv.setTextColor(white)
+                tv.setTypeface(null, android.graphics.Typeface.NORMAL)
+            }
+        }
+    }
+
+    private fun toggleFlashStrip() {
+        val strip = findViewById<LinearLayout>(R.id.flashModeStrip)
+        if (strip.visibility == View.VISIBLE) {
+            strip.visibility = View.GONE
+        } else {
+            updateFlashStripSelection()
+            strip.visibility = View.VISIBLE
+        }
+    }
+
+    private fun setFlashMode(mode: String) {
+        flashMode = mode
+        prefs().edit().putString(PREF_FLASH_MODE, mode).apply()
+        updateFlashIcon()
+        applyFlashMode()
+        findViewById<LinearLayout>(R.id.flashModeStrip).visibility = View.GONE
+    }
+
+    /** Apply the current flash mode to the live camera — no
+     *  rebind. Sets the ImageCapture flash mode, and turns
+     *  the torch on only for Stay On. A phone without a torch
+     *  must not crash the scanner. */
+    private fun applyFlashMode() {
+        val capture = imageCapture
+        if (capture != null) {
+            try {
+                capture.flashMode = when (flashMode) {
+                    "off" -> ImageCapture.FLASH_MODE_OFF
+                    "on" -> ImageCapture.FLASH_MODE_ON
+                    "stay" -> ImageCapture.FLASH_MODE_OFF
+                    else -> ImageCapture.FLASH_MODE_AUTO
+                }
+            } catch (_: Throwable) {
+            }
+        }
         try {
-            camera?.cameraControl?.enableTorch(torchOn)
+            camera?.cameraControl?.enableTorch(flashMode == "stay")
         } catch (_: Throwable) {
         }
-        findViewById<ImageButton>(R.id.btnFlash).setImageResource(
-            if (torchOn) R.drawable.ic_flash_on else R.drawable.ic_flash_off
-        )
-        findViewById<TextView>(R.id.tvStatus).text =
-            if (torchOn) "Torch on" else "Torch off"
+    }
+
+    /** Capture-button press scale (v0.1.263): the disc shrinks
+     *  to ~0.88 while held and springs back on release, over
+     *  ~120 ms. One animator at a time — a new press cancels
+     *  the one still running. */
+    private var captureScaleAnimator: ValueAnimator? = null
+
+    private fun animateCaptureButtonScale(view: View, target: Float) {
+        captureScaleAnimator?.cancel()
+        val startX = view.scaleX
+        val startY = view.scaleY
+        captureScaleAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 120L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { anim ->
+                val f = anim.animatedValue as Float
+                view.scaleX = startX + (target - startX) * f
+                view.scaleY = startY + (target - startY) * f
+            }
+            start()
+        }
     }
 
     /** Auto capture on/off. The top-bar AUTO button and the
@@ -915,14 +1062,13 @@ class ScannerActivity : AppCompatActivity() {
     }
 
     private fun updateAutoCaptureButton() {
-        val btn = findViewById<MaterialButton>(R.id.btnAuto)
+        val btn = findViewById<TextView>(R.id.btnAuto)
         btn.setTextColor(
-            if (autoCaptureOn) getColor(R.color.hakunaa_teal)
+            if (autoCaptureOn) getColor(R.color.scanner_sky_blue)
             else getColor(android.R.color.white)
         )
-        btn.strokeColor = android.content.res.ColorStateList.valueOf(
-            if (autoCaptureOn) getColor(R.color.hakunaa_teal)
-            else getColor(android.R.color.white)
+        btn.background = getDrawable(
+            if (autoCaptureOn) R.drawable.pill_sky else R.drawable.pill_white
         )
         findViewById<TextView>(R.id.tvStatus).text =
             if (autoCaptureOn) "Auto capture on — hold the page steady"
@@ -1235,25 +1381,23 @@ class ScannerActivity : AppCompatActivity() {
         return tiers
     }
 
-    /** The HD button shows the current quality (v0.1.64):
-     *  "HD" for Full Sensor, "Very High" / "High" /
-     *  "Medium" / "Low" for a picked tier. Always teal — it
-     *  is a setting that opens the picker, not a toggle. */
+    /** The HD pill (v0.1.263): the text is ALWAYS "HD" — only
+     *  the colour changes. Full Sensor ("max") = SKY BLUE
+     *  #03A9F4 (same as AUTO); any other tier = white. The
+     *  picker still lists the full tier names ("Full Sensor",
+     *  "Very High", "High", "Medium", "Low") — only the
+     *  top-bar pill is "HD". */
     private fun updateHdButton() {
-        val btn =
-            findViewById<com.google.android.material.button.MaterialButton>(R.id.btnHd)
-        val label = when (captureRes) {
-            "max" -> "HD"
-            "veryhigh" -> "Very High"
-            "high" -> "High"
-            "medium" -> "Medium"
-            "low" -> "Low"
-            else -> "HD"
-        }
-        btn.text = label
-        btn.setTextColor(getColor(R.color.hakunaa_teal))
-        btn.strokeColor =
-            android.content.res.ColorStateList.valueOf(getColor(R.color.hakunaa_teal))
+        val btn = findViewById<TextView>(R.id.btnHd)
+        btn.text = "HD"
+        val fullSensor = captureRes == "max"
+        btn.setTextColor(
+            if (fullSensor) getColor(R.color.scanner_sky_blue)
+            else getColor(android.R.color.white)
+        )
+        btn.background = getDrawable(
+            if (fullSensor) R.drawable.pill_sky else R.drawable.pill_white
+        )
     }
 
     private fun startCamera() {
@@ -1324,7 +1468,16 @@ class ScannerActivity : AppCompatActivity() {
                     )
                 }
                 imageCapture = captureBuilder.build().also {
-                    it.flashMode = ImageCapture.FLASH_MODE_AUTO
+                    // The restored flash mode (v0.1.263) — Off /
+                    // On / Auto from the selector strip; Stay On
+                    // is torch-continuous, so the capture flash
+                    // itself is OFF for it.
+                    it.flashMode = when (flashMode) {
+                        "off" -> ImageCapture.FLASH_MODE_OFF
+                        "on" -> ImageCapture.FLASH_MODE_ON
+                        "stay" -> ImageCapture.FLASH_MODE_OFF
+                        else -> ImageCapture.FLASH_MODE_AUTO
+                    }
                 }
                 // AUTO-RESOLVE camera binding — global support.
                 // Not every phone supports the same stream
@@ -1368,10 +1521,10 @@ class ScannerActivity : AppCompatActivity() {
                 // Torch / brightness must never break the camera:
                 // a phone that does not support them just skips
                 // them (applyExposure guards itself the same way).
-                try {
-                    if (torchOn) camera?.cameraControl?.enableTorch(true)
-                } catch (_: Throwable) {
-                }
+                // applyFlashMode() re-applies the restored flash
+                // mode after the rebind — Stay On turns the torch
+                // back on, the other modes keep it off.
+                applyFlashMode()
                 // Restore the user's brightness offset (the
                 // on-screen slider), clamped to this camera's range.
                 applyExposure(exposureIndex)
@@ -1781,6 +1934,10 @@ class ScannerActivity : AppCompatActivity() {
         confirmCount = 0
         edgeOverlay().clear()
         cancelCaptureRing()
+        // Capture sweep (v0.1.263): the Sky Blue arc sweeps
+        // around the button while the photo is taken; the
+        // auto-capture ring is already cancelled above.
+        captureRing().startCaptureSweep()
         hideFocusUi()
         val status = findViewById<TextView>(R.id.tvStatus)
         status.text = "Capturing…"
@@ -1792,11 +1949,17 @@ class ScannerActivity : AppCompatActivity() {
             object : ImageCapture.OnImageSavedCallback {
                 override fun onError(exception: ImageCaptureException) {
                     isCapturing = false
+                    // Failed capture: cancel the sweep with no
+                    // flash (v0.1.263).
+                    captureRing().cancelCaptureSweep()
                     runOnUiThread { status.text = "Capture failed — try again" }
                 }
 
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
                     isCapturing = false
+                    // Capture done: complete the arc + soft white
+                    // flash, then open Crop (v0.1.263).
+                    captureRing().finishCaptureSweep()
                     // The shutter click — only now that the
                     // capture succeeded, and only when the Sound
                     // setting is on. A failed capture stays

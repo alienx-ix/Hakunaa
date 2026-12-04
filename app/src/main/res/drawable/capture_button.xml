@@ -1,10 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Capture button (v0.1.263): white disc + Sky Blue ring + soft
+     shadow. Bottom layer is the shadow oval, shifted down a few
+     dp so it reads as a drop shadow under the button; middle
+     layer is the Sky Blue ring; top layer is the white disc. -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item>
+    <!-- Soft shadow: dark, low alpha, offset down. -->
+    <item
+        android:top="3dp">
         <shape android:shape="oval">
-            <solid android:color="#00BFA5" />
+            <solid android:color="#40000000" />
         </shape>
     </item>
+    <!-- Sky Blue ring. -->
+    <item>
+        <shape android:shape="oval">
+            <solid android:color="#03A9F4" />
+        </shape>
+    </item>
+    <!-- White disc, inset so the ring shows around it. -->
     <item
         android:bottom="4dp"
         android:left="4dp"

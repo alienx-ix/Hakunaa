@@ -137,7 +137,7 @@
             android:layout_weight="1"
             android:gravity="center"
             android:text="Next"
-            android:textColor="#00BFA5"
+            android:textColor="#03A9F4"
             android:textSize="16sp"
             android:textStyle="bold" />
     </LinearLayout>

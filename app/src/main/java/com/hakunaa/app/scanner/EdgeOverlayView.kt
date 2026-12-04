@@ -50,20 +50,20 @@ class EdgeOverlayView @JvmOverloads constructor(
     private var targetPoints: FloatArray? = null
 
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#00BFA5")
+        color = Color.parseColor("#03A9F4")
         style = Paint.Style.STROKE
         strokeWidth = 3f * resources.displayMetrics.density
         strokeCap = Paint.Cap.ROUND
     }
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#00BFA5")
+        color = Color.parseColor("#03A9F4")
         alpha = 22
         style = Paint.Style.FILL
     }
 
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#00BFA5")
+        color = Color.parseColor("#03A9F4")
         style = Paint.Style.FILL
     }
 

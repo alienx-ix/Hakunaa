@@ -43,7 +43,7 @@ class ExposureSliderView @JvmOverloads constructor(
     }
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#00BFA5")
+        color = Color.parseColor("#03A9F4")
         style = Paint.Style.FILL
     }
 
@@ -53,7 +53,7 @@ class ExposureSliderView @JvmOverloads constructor(
     }
 
     private val thumbRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#00BFA5")
+        color = Color.parseColor("#03A9F4")
         style = Paint.Style.STROKE
         strokeWidth = 2f * density
     }

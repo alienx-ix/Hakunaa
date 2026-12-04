@@ -197,7 +197,7 @@ class EnhanceActivity : AppCompatActivity() {
     private var toolMode = ToolMode.NONE
     private val drawColors = listOf(
         Color.BLACK, Color.parseColor("#D32F2F"), Color.parseColor("#1976D2"),
-        Color.parseColor("#388E3C"), Color.parseColor("#00BFA5")
+        Color.parseColor("#388E3C"), Color.parseColor("#03A9F4")
     )
     private var drawColorIndex = 0
     // Pen sizes in dp: thin / medium / thick.
@@ -382,10 +382,11 @@ class EnhanceActivity : AppCompatActivity() {
                 Toast.makeText(this, "Saving — please wait", Toast.LENGTH_SHORT).show()
             }
         }
-        // Compare (L-S2): press-and-hold shows the ORIGINAL
-        // (unfiltered) page; release restores the filtered
-        // preview. Standard photo-editor Compare.
-        val btnCompare = findViewById<TextView>(R.id.btnCompare)
+        // Compare (L-S2, v0.1.263): Split Square icon, 20dp —
+        // press-and-hold shows the ORIGINAL (unfiltered) page;
+        // release restores the filtered preview. Standard
+        // photo-editor Compare. Icon tints Sky Blue while held.
+        val btnCompare = findViewById<ImageView>(R.id.btnCompare)
         btnCompare.setOnTouchListener { _, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
@@ -393,7 +394,7 @@ class EnhanceActivity : AppCompatActivity() {
                     previewBitmap?.let {
                         findViewById<ImageView>(R.id.ivPage).setImageBitmap(it)
                     }
-                    btnCompare.setTextColor(getColor(R.color.hakunaa_teal))
+                    btnCompare.setColorFilter(getColor(R.color.scanner_sky_blue))
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -403,7 +404,7 @@ class EnhanceActivity : AppCompatActivity() {
                     } ?: previewBitmap?.let {
                         findViewById<ImageView>(R.id.ivPage).setImageBitmap(it)
                     }
-                    btnCompare.setTextColor(Color.parseColor("#B0B0B0"))
+                    btnCompare.setColorFilter(Color.parseColor("#B0B0B0"))
                     true
                 }
                 else -> false
@@ -922,7 +923,7 @@ class EnhanceActivity : AppCompatActivity() {
     private fun setAdjustPanelVisible(visible: Boolean) {
         findViewById<View>(R.id.adjustPanel).visibility =
             if (visible) View.VISIBLE else View.GONE
-        val color = if (visible) getColor(R.color.hakunaa_teal)
+        val color = if (visible) getColor(R.color.scanner_sky_blue)
             else getColor(android.R.color.white)
         findViewById<ImageView>(R.id.ivAdjustIcon).setColorFilter(color)
         findViewById<TextView>(R.id.tvAdjustLabel).setTextColor(color)
@@ -1056,7 +1057,7 @@ class EnhanceActivity : AppCompatActivity() {
             val filter = item.tag as? ImageEnhancer.Filter ?: continue
             val selected = filter == selectedFilter
             item.findViewById<TextView>(R.id.tvFilterLabel).setTextColor(
-                if (selected) getColor(R.color.hakunaa_teal) else getColor(R.color.hakunaa_text_secondary)
+                if (selected) getColor(R.color.scanner_sky_blue) else getColor(R.color.hakunaa_text_secondary)
             )
             item.findViewById<ImageView>(R.id.ivFilterThumb).alpha = if (selected) 1f else 0.6f
             item.findViewById<View>(R.id.filterBorder).visibility =
@@ -1295,18 +1296,18 @@ class EnhanceActivity : AppCompatActivity() {
     /** Tint the active tool's icon + label teal, the rest
      *  white. */
     private fun updateToolButtonTints() {
-        val teal = getColor(R.color.hakunaa_teal)
+        val sky = getColor(R.color.scanner_sky_blue)
         val white = getColor(android.R.color.white)
         val drawActive = toolMode == ToolMode.DRAW
         val eraseActive = toolMode == ToolMode.ERASE
         findViewById<ImageView>(R.id.ivDrawIcon)
-            .setColorFilter(if (drawActive) teal else white)
+            .setColorFilter(if (drawActive) sky else white)
         findViewById<TextView>(R.id.tvDrawLabel)
-            .setTextColor(if (drawActive) teal else white)
+            .setTextColor(if (drawActive) sky else white)
         findViewById<ImageView>(R.id.ivEraseIcon)
-            .setColorFilter(if (eraseActive) teal else white)
+            .setColorFilter(if (eraseActive) sky else white)
         findViewById<TextView>(R.id.tvEraseLabel)
-            .setTextColor(if (eraseActive) teal else white)
+            .setTextColor(if (eraseActive) sky else white)
     }
 
     /** Build the pen colour dots and wire the draw panel. */
@@ -1693,7 +1694,7 @@ class EnhanceActivity : AppCompatActivity() {
     private var addTextSizeIndex = 1
     private val addTextColors = listOf(
         Color.BLACK, Color.parseColor("#D32F2F"), Color.parseColor("#1976D2"),
-        Color.parseColor("#388E3C"), Color.parseColor("#00BFA5")
+        Color.parseColor("#388E3C"), Color.parseColor("#03A9F4")
     )
     private var addTextColorIndex = 0
 
@@ -1715,7 +1716,7 @@ class EnhanceActivity : AppCompatActivity() {
         fun refreshSizeButtons() {
             for ((i, v) in sizeViews.withIndex()) {
                 if (i == addTextSizeIndex) {
-                    v.setBackgroundColor(getColor(R.color.hakunaa_teal))
+                    v.setBackgroundColor(getColor(R.color.scanner_sky_blue))
                     v.setTextColor(Color.WHITE)
                 } else {
                     v.setBackgroundColor(Color.parseColor("#E0E0E0"))

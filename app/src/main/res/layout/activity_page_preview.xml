@@ -8,11 +8,21 @@
     android:layout_height="match_parent"
     android:background="#000000">
 
+    <!-- Perfect centre (v0.1.263): the view used to run to the
+         very bottom of the screen (behind the nav bar + the
+         "Pinch to zoom" hint), so fitToScreen centred the page
+         in that taller box and the image sat ~17dp too LOW —
+         the user saw it hanging below the visible centre.
+         The 36dp bottom margin ends the view at the hint, so
+         the page is centred between the top bar and the hint
+         on any device (the margin is relative to the content
+         bottom, so nav-bar height does not matter). -->
     <ImageView
         android:id="@+id/ivPage"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:layout_marginTop="56dp"
+        android:layout_marginBottom="36dp"
         android:contentDescription="Scanned page" />
 
     <LinearLayout

@@ -47,7 +47,7 @@ class CropView @JvmOverloads constructor(
     private var lastPanY = 0f
 
     private val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#00BFA5")
+        color = Color.parseColor("#03A9F4")
         style = Paint.Style.STROKE
         strokeWidth = 5f
     }
@@ -59,7 +59,7 @@ class CropView @JvmOverloads constructor(
         style = Paint.Style.FILL
     }
     private val handleRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#00BFA5")
+        color = Color.parseColor("#03A9F4")
         style = Paint.Style.STROKE
         strokeWidth = 5f
     }

@@ -77,7 +77,7 @@ class SpineLineView @JvmOverloads constructor(
     }
 
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#00BFA5")
+        color = Color.parseColor("#03A9F4")
         style = Paint.Style.FILL
     }
 
@@ -101,7 +101,7 @@ class SpineLineView @JvmOverloads constructor(
     }
 
     private val labelSelectedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#00BFA5")
+        color = Color.parseColor("#03A9F4")
         alpha = 140
         textSize = 72f * density
         textAlign = Paint.Align.CENTER
@@ -109,7 +109,7 @@ class SpineLineView @JvmOverloads constructor(
     }
 
     private val sideFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#00BFA5")
+        color = Color.parseColor("#03A9F4")
         alpha = 22
         style = Paint.Style.FILL
     }

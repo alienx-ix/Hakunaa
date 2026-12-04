@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Torch OFF — a flashlight (no rays). The old icon was a
-     camera body, not a torch, which is why it looked wrong. -->
+<!-- Flash OFF (v0.1.263) — a white lightning bolt with a slash.
+     The old icon was a white flashlight; the flash selector now
+     uses bolts for all four modes. The slash is dark so it reads
+     against the white bolt on the dark round button. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
@@ -8,8 +10,11 @@
     android:viewportHeight="24">
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M8,6 L16,6 L15,12 L9,12 Z" />
+        android:pathData="M7,2 v11 h3 v9 l7,-12 h-4 l4,-8 z" />
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M10,12 h4 v9 a1,1 0 0 1 -1,1 h-2 a1,1 0 0 1 -1,-1 z" />
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#111111"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round"
+        android:pathData="M4,4 L20,20" />
 </vector>

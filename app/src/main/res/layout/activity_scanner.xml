@@ -81,6 +81,13 @@
             android:src="@drawable/ic_arrow_back"
             android:tint="#FFFFFF" />
 
+        <!-- Top-bar even spacing (v0.1.263, item 7): FOUR
+             equal-weight spacers, one in every gap — Back |
+             Torch | AUTO | HD | Menu, every gap the same. The
+             old single weight-1 spacer bunched Torch + AUTO +
+             HD + Menu on the right with a big empty gap after
+             Back. The pills carry no margin now; the spacers
+             provide all the gaps. -->
         <View
             android:layout_width="0dp"
             android:layout_height="0dp"
@@ -92,35 +99,55 @@
             android:layout_height="36dp"
             android:background="@drawable/circle_button_bg"
             android:contentDescription="Flash"
-            android:src="@drawable/ic_flash_off" />
+            android:src="@drawable/ic_flash_auto" />
 
-        <com.google.android.material.button.MaterialButton
+        <View
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
+
+        <!-- Top-bar pills (v0.1.263): plain TextViews with a
+             pill background drawable and gravity="center", so
+             the text sits exactly in the vertical centre of
+             the visible pill — the old MaterialButtons shifted
+             the text ~5.5–6px below centre. Same ids, same
+             36dp height, same 10dp side padding, same bold
+             text and click behaviour. -->
+        <TextView
             android:id="@+id/btnAuto"
             android:layout_width="wrap_content"
             android:layout_height="36dp"
-            android:layout_marginStart="4dp"
             android:paddingStart="10dp"
             android:paddingEnd="10dp"
-            android:backgroundTint="#00000000"
+            android:background="@drawable/pill_sky"
+            android:gravity="center"
             android:text="AUTO"
-            android:textColor="#00BFA5"
-            android:textStyle="bold"
-            app:strokeColor="#00BFA5"
-            app:strokeWidth="1dp" />
+            android:textColor="#03A9F4"
+            android:textSize="14sp"
+            android:textStyle="bold" />
 
-        <com.google.android.material.button.MaterialButton
+        <View
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
+
+        <TextView
             android:id="@+id/btnHd"
             android:layout_width="wrap_content"
             android:layout_height="36dp"
-            android:layout_marginStart="4dp"
             android:paddingStart="10dp"
             android:paddingEnd="10dp"
-            android:backgroundTint="#00000000"
+            android:background="@drawable/pill_sky"
+            android:gravity="center"
             android:text="HD"
-            android:textColor="#FFFFFF"
-            android:textStyle="bold"
-            app:strokeColor="#FFFFFF"
-            app:strokeWidth="1dp" />
+            android:textColor="#03A9F4"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <View
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
 
         <ImageButton
             android:id="@+id/btnMenu"
@@ -130,6 +157,77 @@
             android:contentDescription="More"
             android:src="@drawable/ic_more"
             android:tint="#FFFFFF" />
+    </LinearLayout>
+
+    <!-- Flash-mode selector strip (v0.1.263): a dark strip
+         directly under the top bar (top bar is 36dp buttons
+         + 16dp padding = 52dp, so this sits right below it).
+         Tapping the flash button shows / hides it; tapping
+         an option picks that mode and hides the strip. The
+         selected option is a grey rounded pill with Sky Blue
+         text, the others are plain white text. Hidden until
+         the flash button is tapped. -->
+    <LinearLayout
+        android:id="@+id/flashModeStrip"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:layout_marginTop="52dp"
+        android:background="#1A1A1A"
+        android:orientation="horizontal"
+        android:paddingTop="6dp"
+        android:paddingBottom="6dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/tvFlashOn"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:paddingTop="10dp"
+            android:paddingBottom="10dp"
+            android:text="On"
+            android:textColor="#FFFFFF"
+            android:textSize="16sp" />
+
+        <TextView
+            android:id="@+id/tvFlashOff"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:paddingTop="10dp"
+            android:paddingBottom="10dp"
+            android:text="Off"
+            android:textColor="#FFFFFF"
+            android:textSize="16sp" />
+
+        <TextView
+            android:id="@+id/tvFlashAuto"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:paddingTop="10dp"
+            android:paddingBottom="10dp"
+            android:text="Auto"
+            android:textColor="#03A9F4"
+            android:textSize="16sp"
+            android:textStyle="bold"
+            android:background="@drawable/flash_mode_selected" />
+
+        <TextView
+            android:id="@+id/tvFlashStayOn"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:paddingTop="10dp"
+            android:paddingBottom="10dp"
+            android:text="Stay On"
+            android:textColor="#FFFFFF"
+            android:textSize="16sp" />
     </LinearLayout>
 
     <!-- Bottom controls -->
@@ -200,12 +298,15 @@
              soon" toast), Import Files is gone (it opened the
              same image picker as Import Images), and the scan
              filter is gone (unwanted — the filter is picked in
-             Enhance, after the capture). -->
-        <LinearLayout
+             Enhance, after the capture).
+             PERFECT CENTER (v0.1.263): RelativeLayout with the
+             capture button centerInParent — the old LinearLayout
+             used two equal-weight spacers, but Level (56dp) is
+             narrower than Import Images (~90dp), so the button
+             sat ~7dp LEFT of the true screen centre. -->
+        <RelativeLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
             android:paddingStart="24dp"
             android:paddingEnd="24dp">
 
@@ -213,6 +314,8 @@
                 android:id="@+id/btnLevel"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_alignParentStart="true"
+                android:layout_centerVertical="true"
                 android:alpha="1.0"
                 android:gravity="center"
                 android:orientation="vertical">
@@ -235,14 +338,9 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
                     android:text="Level"
-                    android:textColor="#00BFA5"
+                    android:textColor="#03A9F4"
                     android:textSize="11sp" />
             </LinearLayout>
-
-            <View
-                android:layout_width="0dp"
-                android:layout_height="0dp"
-                android:layout_weight="1" />
 
             <!-- Big round capture button, with the auto-capture
                  ring around it (fills smoothly while the page is
@@ -250,7 +348,7 @@
             <FrameLayout
                 android:layout_width="96dp"
                 android:layout_height="96dp"
-                android:layout_gravity="center">
+                android:layout_centerInParent="true">
 
                 <com.hakunaa.app.scanner.CaptureRingView
                     android:id="@+id/captureRing"
@@ -267,15 +365,12 @@
                     android:contentDescription="Capture" />
             </FrameLayout>
 
-            <View
-                android:layout_width="0dp"
-                android:layout_height="0dp"
-                android:layout_weight="1" />
-
             <LinearLayout
                 android:id="@+id/btnImportImages"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_alignParentEnd="true"
+                android:layout_centerVertical="true"
                 android:gravity="center"
                 android:orientation="vertical">
 
@@ -306,6 +401,8 @@
                 android:id="@+id/pagesThumbContainer"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_alignParentEnd="true"
+                android:layout_centerVertical="true"
                 android:gravity="center"
                 android:orientation="vertical"
                 android:visibility="gone">
@@ -326,7 +423,7 @@
                     android:textColor="#FFFFFF"
                     android:textSize="11sp" />
             </LinearLayout>
-        </LinearLayout>
+        </RelativeLayout>
 
         <!-- Pages count + status -->
         <TextView
@@ -362,7 +459,7 @@
             android:text="Export"
             android:textColor="#FFFFFF"
             android:textStyle="bold"
-            app:backgroundTint="#00BFA5"
+            app:backgroundTint="#03A9F4"
             app:cornerRadius="24dp"
             android:visibility="invisible" />
     </LinearLayout>

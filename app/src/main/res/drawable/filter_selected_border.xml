@@ -3,5 +3,5 @@
     android:shape="rectangle">
     <stroke
         android:width="3dp"
-        android:color="#00BFA5" />
+        android:color="#03A9F4" />
 </shape>

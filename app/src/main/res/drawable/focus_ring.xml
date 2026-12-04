@@ -5,6 +5,6 @@
     android:shape="oval">
     <stroke
         android:width="2dp"
-        android:color="#00BFA5" />
+        android:color="#03A9F4" />
     <solid android:color="#00000000" />
 </shape>

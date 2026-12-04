@@ -1,32 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Torch ON — a teal flashlight with light rays. -->
+<!-- Flash ON (v0.1.263) — a white lightning bolt. The old icon
+     was a teal flashlight; the flash selector now uses bolts
+     for all four modes, matching the existing icon style. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
     <path
-        android:fillColor="#00BFA5"
-        android:pathData="M8,6 L16,6 L15,12 L9,12 Z" />
-    <path
-        android:fillColor="#00BFA5"
-        android:pathData="M10,12 h4 v9 a1,1 0 0 1 -1,1 h-2 a1,1 0 0 1 -1,-1 z" />
-    <path
-        android:fillColor="@android:color/transparent"
-        android:strokeColor="#00BFA5"
-        android:strokeWidth="1.5"
-        android:strokeLineCap="round"
-        android:pathData="M12,4.5 L12,1.5" />
-    <path
-        android:fillColor="@android:color/transparent"
-        android:strokeColor="#00BFA5"
-        android:strokeWidth="1.5"
-        android:strokeLineCap="round"
-        android:pathData="M8.5,4.5 L6.5,2" />
-    <path
-        android:fillColor="@android:color/transparent"
-        android:strokeColor="#00BFA5"
-        android:strokeWidth="1.5"
-        android:strokeLineCap="round"
-        android:pathData="M15.5,4.5 L17.5,2" />
+        android:fillColor="#FFFFFF"
+        android:pathData="M7,2 v11 h3 v9 l7,-12 h-4 l4,-8 z" />
 </vector>

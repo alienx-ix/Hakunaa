@@ -14,6 +14,9 @@
     <!-- Teal accent used by the scanner (CamScanner-style crop frame,
          capture button ring, selected filter). -->
     <color name="hakunaa_teal">#00BFA5</color>
+    <!-- Sky Blue accent for the Scanner (v0.1.263): replaces teal
+         #00BFA5 everywhere in the Scanner package. -->
+    <color name="scanner_sky_blue">#03A9F4</color>
     <!-- Dark teal (v0.1.253): for small "Works on" instruction text —
          the bright #00BFA5 is unreadable at 12–13sp on white. -->
     <color name="hakunaa_teal_dark">#00695C</color>
