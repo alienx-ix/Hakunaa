@@ -9576,6 +9576,10 @@ class VideoToolsActivity : AppCompatActivity() {
         // per-video raw %, which resets at a new attempt.
         val frac = ((processed.toDouble() + (current?.overallFrac?.toDouble() ?: 0.0)) / total.toDouble()).coerceIn(0.0, 1.0)
         val pct = (frac * 100).toInt()
+        // v0.1.268 (user 2026-12-04 19:35 IST): live % in the
+        // Multi notification, like the other tools — the service
+        // throttles to integer-% changes; no-op when not running.
+        MultiCompressService.updateProgress(pct)
         multiOverallBar?.progress = pct
         // v0.1.222: ETA REMOVED (user 2026-12-01 19:19 IST,
         // "ETA set aagala.. Remove panitalam").

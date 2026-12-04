@@ -45,6 +45,28 @@ class MultiCompressService : Service() {
         const val NOTIF_ID = 4101
         private var instance: MultiCompressService? = null
 
+        /**
+         * Live overall % for the notification (v0.1.268, user
+         * 2026-12-04 19:35 IST: "Multi kum.. Notification % add
+         * panitu.. Others mari"). Called from multiUpdateOverall()
+         * in VideoToolsActivity, which already computes the overall
+         * pct — one call site covers the whole queue. Throttled:
+         * only re-posts when the integer % actually changed, so a
+         * fast encode does not spam notification updates. No-op
+         * when no queue runs. Text stays simple (no progress bar,
+         * user v0.1.228): "Compressing videos… 45%".
+         */
+        fun updateProgress(percent: Int) {
+            val svc = instance ?: return
+            if (percent == svc.currentPercent) return
+            svc.currentPercent = percent
+            try {
+                val nm = svc.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.notify(NOTIF_ID, svc.buildNotification("Compressing videos… $percent%"))
+            } catch (_: Throwable) {
+            }
+        }
+
         fun start(context: Context) {
             val intent = Intent(context, MultiCompressService::class.java)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -61,6 +83,9 @@ class MultiCompressService : Service() {
             }
         }
     }
+
+    // Last posted % — updateProgress appends the % to the text.
+    private var currentPercent = -1
 
     override fun onCreate() {
         super.onCreate()
@@ -83,6 +108,7 @@ class MultiCompressService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         instance = this
+        currentPercent = -1
         startForeground(NOTIF_ID, buildNotification("Compressing videos…"))
         return START_NOT_STICKY
     }
