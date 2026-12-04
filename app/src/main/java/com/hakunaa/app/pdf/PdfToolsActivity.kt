@@ -3956,8 +3956,27 @@ class PdfToolsActivity : AppCompatActivity() {
         // White paper preview: a page-shaped white sheet with the
         // sample number placed exactly where the option says.
         // (Was the grey 64dp mini-preview; now a real paper,
-        // 200dp tall, white with a light border + faint lines so
-        // it reads as a page, not an empty box.)
+        // white with a light border + faint lines so it reads as
+        // a page, not an empty box.)
+        // v0.1.259 FIX (user 2026-12-04 09:36 IST, phone test:
+        // "Page Number okk, but Mela Box crt aa ila.. Like A4 pdf
+        // na adhuku yetha mari varanum la."): the paper was a
+        // fixed MATCH_PARENT x 200dp box — a wide landscape
+        // rectangle, wrong for a portrait A4 page. Now the paper
+        // matches the REAL page's aspect ratio (from
+        // PdfTools.pageInfo), 200dp wide, height = width x ratio
+        // (A4 = 283dp), capped at 300dp tall, centred.
+        val pageRatio = try {
+            val info = PdfTools.pageInfo(input, 0)
+            if (info != null && info.second > 0f) info.third / info.second
+            else 297f / 210f // A4 fallback
+        } catch (_: Throwable) { 297f / 210f }
+        var paperW = 200
+        var paperH = (paperW * pageRatio).toInt()
+        if (paperH > 300) {
+            paperH = 300
+            paperW = (paperH / pageRatio).toInt()
+        }
         val miniPreview = FrameLayout(this).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
@@ -3966,8 +3985,8 @@ class PdfToolsActivity : AppCompatActivity() {
                 setStroke(dp(1), Color.parseColor("#E2E8F0"))
             }
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(200)
-            ).apply { topMargin = dp(12) }
+                dp(paperW), dp(paperH)
+            ).apply { topMargin = dp(12); gravity = Gravity.CENTER_HORIZONTAL }
         }
         // Faint content lines, so the sheet reads as a page.
         // Added first, so the sample number draws on top.
@@ -6488,6 +6507,13 @@ private fun deletePagesPdf() {
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             visibility = View.GONE
+            // v0.1.259 (user 2026-12-04: "Best and Small Same style
+            // la venum.. 2um same size a nu ensure"): Best and Small
+            // share this ONE pill (same style already — solid fill,
+            // white text, rounded corners); minWidth 52dp makes
+            // them the SAME SIZE too (fits "Small", the longer word,
+            // so "Best" stretches to match).
+            minWidth = dp(52)
             setPadding(dp(8), dp(2), dp(8), dp(2))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -6925,7 +6951,13 @@ private fun deletePagesPdf() {
         signPageTotal = total
         signArchive = false
         val root = newToolOverlay("Sign PDF")
-        root.addView(toolFileLine("${input.name} • $total page(s)"))
+        // v0.1.259 (user 2026-12-04 09:42 IST: "And intha page
+        // laa.. Mela File name theva ila la"): the file name is NOT
+        // needed on the draw pad page — hide it while the pad is
+        // open, show it again when the pad closes (Done / X /
+        // Back). Kept as a reference for that.
+        val signFileLine = toolFileLine("${input.name} • $total page(s)")
+        root.addView(signFileLine)
         // btnSign is used by the pad Done handler, created before
         // the bottom row — declare it up front (nullable local).
         var btnSign: TextView? = null
@@ -7255,11 +7287,20 @@ private fun deletePagesPdf() {
             val hPt = wPt * aspect
             val n = placedSigs.count { it.page == signPageIndex }
             val offPt = (n * 24f).coerceAtMost(signPageW * 0.3f)
+            // v0.1.259 (user 2026-12-04 09:45 IST: "Sign Done
+            // kotutha adhu Corner ku pothu default aa.. But Center
+            // ku varanum apo than move pani veika crt aa iurkuum"):
+            // the signature used to land at the bottom-right
+            // CORNER (x = right edge, y = 12pt from bottom) —
+            // half off-screen and hard to grab. Now it lands at
+            // the page CENTRE by default, so the user can drag it
+            // where they want. Extra signatures offset diagonally
+            // from the centre (clamped on-page).
             val sig = PlacedSig(
                 bitmap = bmp, page = signPageIndex,
                 pageW = signPageW, pageH = signPageH,
-                xPt = signPageW - wPt - 12f - offPt,
-                yPt = 12f + offPt,
+                xPt = ((signPageW - wPt) / 2f + offPt).coerceIn(0f, signPageW - wPt),
+                yPt = ((signPageH - hPt) / 2f + offPt).coerceIn(0f, signPageH - hPt),
                 wPt = wPt, hPt = hPt
             )
             placedSigs.add(sig)
@@ -7531,10 +7572,19 @@ private fun deletePagesPdf() {
         fun toolPill(text: String): TextView {
             return TextView(this).apply {
                 this.text = text
-                textSize = 12f
+                textSize = 11f
                 setTypeface(null, android.graphics.Typeface.BOLD)
                 gravity = Gravity.CENTER
-                setPadding(dp(12), dp(7), dp(12), dp(7))
+                // v0.1.259 FIX (user 2026-12-04 09:41 IST, v0.1.258
+                // phone test: "Bottom la Medium Button Broken,
+                // Perfect align venum"): "Medium" (6 chars) wrapped
+                // to 2 lines in the equal-width pill — 12sp + 12dp
+                // side padding was wider than the ~53dp pill. Now
+                // 11sp + 2dp side padding + 4dp gaps, so "Medium"
+                // fits on ONE line, and maxLines = 1 guarantees it
+                // can never wrap again.
+                maxLines = 1
+                setPadding(dp(2), dp(7), dp(2), dp(7))
                 isClickable = true
                 isFocusable = true
                 // v0.1.258 (redesign v6, user: "length kooota aa
@@ -7544,7 +7594,7 @@ private fun deletePagesPdf() {
                 // row with no empty space on the right.
                 layoutParams = LinearLayout.LayoutParams(
                     0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
-                ).apply { marginEnd = dp(8) }
+                ).apply { marginEnd = dp(4) }
             }
         }
         fun paintToolPill(pill: TextView, active: Boolean, enabled: Boolean = true, tool: Boolean = false) {
@@ -7750,6 +7800,7 @@ private fun deletePagesPdf() {
             strip.visibility = View.VISIBLE
             signBottomRow?.visibility = View.VISIBLE
             btnSign?.visibility = View.VISIBLE
+            signFileLine.visibility = View.VISIBLE
             addSignature(bmp)
         }.apply {
             // v0.1.258 (redesign v6): EQUAL width with Delete.
@@ -7804,7 +7855,14 @@ private fun deletePagesPdf() {
             // button itself while drawing — it sat on top of the
             // draw place for no reason. The pad Done handler
             // already sets it back to VISIBLE.
+            // v0.1.259 (user 2026-12-04 09:44 IST: "Default aa..
+            // Medium la than irukanum.. Back poitu vantha.. Eraser
+            // laye iruka kootathu, Epo ulla vanthalu Medium than
+            // irukanum"): ALWAYS reset to Medium (7f) on pad open
+            // — setStrokeWidth clears Eraser too, so the pad can
+            // never reopen stuck on Eraser.
             pad.clear()
+            pad.setStrokeWidth(7f)
             paintPadTools()
             btnSign?.visibility = View.GONE
             stageOuter.visibility = View.GONE
@@ -7813,6 +7871,7 @@ private fun deletePagesPdf() {
             strip.visibility = View.GONE
             btnDone?.visibility = View.GONE
             bottomRow.visibility = View.GONE
+            signFileLine.visibility = View.GONE
             padBox.visibility = View.VISIBLE
         }.apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -7874,6 +7933,7 @@ private fun deletePagesPdf() {
             strip.visibility = View.VISIBLE
             signBottomRow?.visibility = View.VISIBLE
             btnSign?.visibility = View.VISIBLE
+            signFileLine.visibility = View.VISIBLE
             updateSignButton()
             return true
         }

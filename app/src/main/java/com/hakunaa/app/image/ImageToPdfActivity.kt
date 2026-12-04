@@ -268,13 +268,24 @@ class ImageToPdfActivity : AppCompatActivity() {
         })
         // v0.1.193: a preview of the first page at the top of the
         // size step, like every other PDF tool screen shows.
+        // v0.1.259 (user 2026-12-04 10:29 IST: "Nama Professional
+        // Thumnali style laye pothum preview ku"): a centred
+        // PROFESSIONAL THUMBNAIL — fixed 200x260dp, rounded
+        // corners, FITs the whole image (no crop). NOT the
+        // full-width dynamic-height preview (reverted) and NOT the
+        // old 200px thumb blown up in a thin CENTER_CROP strip.
         sizePreview = ImageView(this).apply {
             visibility = View.GONE
-            scaleType = ImageView.ScaleType.CENTER_CROP
+            scaleType = ImageView.ScaleType.FIT_CENTER
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                (180 * density).toInt()
-            ).apply { bottomMargin = (8 * density).toInt() }
+                (200 * density).toInt(), (260 * density).toInt()
+            ).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                // v0.1.259 (user 2026-12-04 10:32 IST: "Preview ku
+                // apro space vitanum"): space AFTER the preview,
+                // before the size rows (was 8dp).
+                bottomMargin = (20 * density).toInt()
+            }
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 12f * density
@@ -287,17 +298,10 @@ class ImageToPdfActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
         }
         sizeStep.addView(sizeStepList)
-        val sizeBack = TextView(this).apply {
-            text = "‹  Back to pages"
-            textSize = 15f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(accent())
-            setPadding(0, (16 * density).toInt(), 0, (8 * density).toInt())
-            isClickable = true
-            isFocusable = true
-        }
-        sizeBack.setOnClickListener { showPagesStep() }
-        sizeStep.addView(sizeBack)
+        // v0.1.259 (user 2026-12-04 10:34 IST: "back pages.
+        // Remove panitu"): the "Back to pages" link is GONE —
+        // system Back now goes to the previous page instead (see
+        // the back callback below).
         // v0.1.193: "Save Selected" — the ONLY button that saves.
         // Tapping a size card only selects it.
         // v0.1.258: pinned to the BOTTOM of the screen (added to
@@ -377,7 +381,17 @@ class ImageToPdfActivity : AppCompatActivity() {
         // first (Image Tools style), like every other PDF tool.
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                attemptLeave { finish() }
+                // v0.1.259 (user 2026-12-04 10:34 IST: "main aa inga
+                // irunthu back vantha Tool close ila... Previous
+                // page ku ponum"): Back from the SIZE step goes to
+                // the PREVIOUS page (pages step), NOT out of the
+                // tool. Only Back from the pages step asks "Leave?"
+                // and closes.
+                if (sizeStep.visibility == View.VISIBLE) {
+                    showPagesStep()
+                } else {
+                    attemptLeave { finish() }
+                }
             }
         })
         paintChips()
@@ -644,7 +658,6 @@ class ImageToPdfActivity : AppCompatActivity() {
         // Default selection: Normal (the first built size).
         selectedSizeFile = built.firstOrNull()?.second
         val rowViews = mutableListOf<LinearLayout>()
-        val rowBadges = mutableListOf<TextView>()
         fun paintSizeRows() {
             for ((index, row) in rowViews.withIndex()) {
                 val isSelected = built.getOrNull(index)?.second == selectedSizeFile
@@ -658,13 +671,19 @@ class ImageToPdfActivity : AppCompatActivity() {
                         setStroke((1 * density).toInt(), getColor(R.color.hakunaa_outline))
                     }
                 }
-                rowBadges.getOrNull(index)?.visibility =
-                    if (isSelected) View.VISIBLE else View.GONE
             }
         }
         for ((name, file) in built) {
+            // v0.1.259 (user 2026-12-04 10:34 IST: "File Size...
+            // Top Bottom center panitu"): the row is now HORIZONTAL
+            // (gravity CENTER_VERTICAL) — left = name + note
+            // stacked, right = size + View pill. Both sit at the
+            // row's vertical centre, so the File Size is centred
+            // top-to-bottom (it used to sit on the top line with
+            // the name).
             val row = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
                 setPadding(
                     (16 * density).toInt(), (14 * density).toInt(),
                     (16 * density).toInt(), (14 * density).toInt()
@@ -672,24 +691,39 @@ class ImageToPdfActivity : AppCompatActivity() {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = (8 * density).toInt() }
+                ).apply {
+                    // v0.1.259 (user 2026-12-04 10:33 IST: "3 rows um
+                    // ottti ilaa.. Professional a anga space
+                    // management"): SMALL professional gap between
+                    // the 3 rows — NOT stuck together (0 was
+                    // wrong), NOT a big gap (14dp was wrong). The
+                    // bigger space stays AFTER the preview
+                    // (sizePreview bottomMargin 20dp).
+                    topMargin = (8 * density).toInt()
+                }
                 isClickable = true
                 isFocusable = true
             }
-            val topRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
+            val left = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+                )
             }
-            topRow.addView(TextView(this).apply {
+            left.addView(TextView(this).apply {
                 text = name
                 textSize = 16f
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(getColor(R.color.hakunaa_text))
-                layoutParams = LinearLayout.LayoutParams(
-                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
-                )
             })
-            topRow.addView(TextView(this).apply {
+            left.addView(TextView(this).apply {
+                text = notes[name] ?: ""
+                textSize = 13f
+                setTextColor(getColor(R.color.hakunaa_text_secondary))
+                setPadding(0, (2 * density).toInt(), 0, 0)
+            })
+            row.addView(left)
+            row.addView(TextView(this).apply {
                 text = FileUtils.formatSize(file.length())
                 textSize = 15f
                 setTypeface(null, Typeface.BOLD)
@@ -733,48 +767,33 @@ class ImageToPdfActivity : AppCompatActivity() {
                     Toast.makeText(this, "No PDF viewer found", Toast.LENGTH_SHORT).show()
                 }
             }
-            topRow.addView(viewPill)
-            val badge = TextView(this).apply {
-                text = "✓"
-                textSize = 15f
-                setTypeface(null, Typeface.BOLD)
-                gravity = Gravity.CENTER
-                setTextColor(getColor(android.R.color.white))
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(accent())
-                }
-                layoutParams = LinearLayout.LayoutParams(
-                    (26 * density).toInt(), (26 * density).toInt()
-                ).apply { marginStart = (8 * density).toInt() }
-                visibility = View.GONE
-            }
-            topRow.addView(badge)
-            row.addView(topRow)
-            row.addView(TextView(this).apply {
-                text = notes[name] ?: ""
-                textSize = 13f
-                setTextColor(getColor(R.color.hakunaa_text_secondary))
-                setPadding(0, (2 * density).toInt(), 0, 0)
-            })
+            row.addView(viewPill)
             row.setOnClickListener {
                 selectedSizeFile = file
                 paintSizeRows()
             }
             rowViews.add(row)
-            rowBadges.add(badge)
             sizeStepList.addView(row)
         }
         paintSizeRows()
         // Preview of the first selected image at the top.
+        // v0.1.259 (user 2026-12-04: "Thumbnail worst a irku, need
+        // professional fix" + 10:29 IST: "Nama Professional
+        // Thumnali style laye pothum preview ku"): the old preview
+        // showed the ~200px page-row thumb, blown up full-width
+        // and CENTER_CROPped into a thin slice — blurry and
+        // unrecognisable. Now it loads the FULL-RES image into the
+        // centred professional thumbnail box (200x260dp, FIT, no
+        // crop) — sharp and clean.
         val firstPage = pages.firstOrNull { it.selected } ?: pages.firstOrNull()
         if (firstPage != null) {
             try {
-                val bmp = firstPage.thumb
-                    ?: FileUtils.decodeBitmapWithExif(firstPage.file.absolutePath)
+                val bmp = FileUtils.decodeBitmapWithExif(firstPage.file.absolutePath)
                 if (bmp != null) {
                     sizePreview.setImageBitmap(bmp)
                     sizePreview.visibility = View.VISIBLE
+                } else {
+                    sizePreview.visibility = View.GONE
                 }
             } catch (_: Throwable) {
                 sizePreview.visibility = View.GONE

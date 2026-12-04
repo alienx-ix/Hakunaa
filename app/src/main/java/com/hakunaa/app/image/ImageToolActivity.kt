@@ -2665,13 +2665,24 @@ class ImageToolActivity : AppCompatActivity() {
         }
         line1.addView(label)
         if (showBest) {
+            // v0.1.259 (user 2026-12-04: "Best and Small Same style
+            // la venum.. 2um same size a nu ensure"): Best and Small
+            // are the SAME style AND same size — solid filled rounded
+            // pill, white bold text, same minWidth (56dp, fits
+            // "Small", the longer word). Best = teal/green.
             val best = TextView(this).apply {
-                text = "  Best  "
+                text = "Best"
                 textSize = 12f
                 setTypeface(null, android.graphics.Typeface.BOLD)
                 setTextColor(getColor(android.R.color.white))
-                setBackgroundColor(getColor(R.color.hakunaa_teal))
-                setPadding(12, 4, 12, 4)
+                gravity = Gravity.CENTER
+                minWidth = (56 * density).toInt()
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    setColor(getColor(R.color.hakunaa_teal))
+                    cornerRadius = 6f * density
+                }
+                setPadding((8 * density).toInt(), (3 * density).toInt(), (8 * density).toInt(), (3 * density).toInt())
             }
             val lp = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -2681,21 +2692,26 @@ class ImageToolActivity : AppCompatActivity() {
             line1.addView(best, lp)
         }
         if (showSmaller) {
-            // "Smaller" — the smallest file (lowest quality). It is
+            // "Small" — the smallest file (lowest quality). It is
             // NOT "Best" anymore (v0.1.124): Best is the quality +
-            // size balanced one.
+            // size balanced one. v0.1.259 (user 2026-12-04: "Smaller
+            // length a irku.. Small nu vatchukalam"): renamed from
+            // "Smaller" to "Small". Same style + same size as Best
+            // (solid pill, white text, same minWidth) — blue fill,
+            // so colour only differs.
             val smaller = TextView(this).apply {
-                text = "  Smaller  "
+                text = "Small"
                 textSize = 12f
                 setTypeface(null, android.graphics.Typeface.BOLD)
-                setTextColor(getColor(R.color.hakunaa_text_secondary))
+                setTextColor(getColor(android.R.color.white))
+                gravity = Gravity.CENTER
+                minWidth = (56 * density).toInt()
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
-                    setColor(getColor(R.color.hakunaa_surface))
-                    setStroke((1 * density).toInt(), getColor(R.color.hakunaa_text_secondary))
-                    cornerRadius = 4f * density
+                    setColor(0xFF1E88E5.toInt())
+                    cornerRadius = 6f * density
                 }
-                setPadding(12, 4, 12, 4)
+                setPadding((8 * density).toInt(), (3 * density).toInt(), (8 * density).toInt(), (3 * density).toInt())
             }
             val lp = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
