@@ -363,6 +363,15 @@ object VideoToolsEngine {
             "-to", (endMs / 1000.0).toString(),
             "-i", inputPath,
             "-c", "copy",
+            // v0.1.261 (user phone test 2026-12-04): stream-copy cuts
+            // sometimes played with no audio and froze. Root cause:
+            // input seeking (-ss before -i) lands on a keyframe and
+            // the audio / video tracks keep their original (non-zero,
+            // mismatched) start timestamps, so ExoPlayer cannot sync
+            // them — audio drops out and the video stalls. make_zero
+            // shifts every timestamp so the clip starts cleanly at 0.
+            // Cut points and speed are unchanged (still stream copy).
+            "-avoid_negative_ts", "make_zero",
             outputPath
         )
     }

@@ -2741,6 +2741,16 @@ class VideoToolsActivity : AppCompatActivity() {
             ).apply { topMargin = dp(12) }
         }
         preview.setVideoURI(Uri.fromFile(out))
+        // Tap the preview to play / pause in place (same as the
+        // Cutter + Quick / Advanced header previews). Without
+        // this the frame was static and tapping it did nothing,
+        // so it looked broken half the time.
+        preview.setOnClickListener {
+            try {
+                if (preview.isPlaying()) preview.pause() else preview.start()
+            } catch (_: Throwable) {
+            }
+        }
         content.addView(preview)
         activeVideoViews.add(preview)
         val playBtn = popupPillButton("▶  Play preview", false) {
@@ -4561,6 +4571,16 @@ class VideoToolsActivity : AppCompatActivity() {
             ).apply { topMargin = dp(12) }
         }
         preview.setVideoURI(Uri.fromFile(out))
+        // Tap the preview to play / pause in place (same as the
+        // Cutter + Quick / Advanced header previews). Without
+        // this the frame was static and tapping it did nothing,
+        // so it looked broken half the time.
+        preview.setOnClickListener {
+            try {
+                if (preview.isPlaying()) preview.pause() else preview.start()
+            } catch (_: Throwable) {
+            }
+        }
         content.addView(preview)
         activeVideoViews.add(preview)
         val playBtn = popupPillButton("▶  Play preview", false) {
@@ -6729,6 +6749,16 @@ class VideoToolsActivity : AppCompatActivity() {
             ).apply { topMargin = dp(12) }
         }
         preview.setVideoURI(Uri.fromFile(out))
+        // Tap the preview to play / pause in place (same as the
+        // Cutter + Quick / Advanced header previews). Without
+        // this the frame was static and tapping it did nothing,
+        // so it looked broken half the time.
+        preview.setOnClickListener {
+            try {
+                if (preview.isPlaying()) preview.pause() else preview.start()
+            } catch (_: Throwable) {
+            }
+        }
         content.addView(preview)
         activeVideoViews.add(preview)
         val playBtn = popupPillButton("▶  Play preview", false) {
