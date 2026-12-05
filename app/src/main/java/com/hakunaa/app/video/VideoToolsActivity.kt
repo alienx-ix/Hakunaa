@@ -57,6 +57,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.hakunaa.app.R
+import com.hakunaa.app.core.CacheManager
 import com.hakunaa.app.core.FileUtils
 import com.hakunaa.app.core.MediaStoreSaver
 import com.hakunaa.app.core.Presets
@@ -1115,6 +1116,26 @@ class VideoToolsActivity : AppCompatActivity() {
     }
 
     private fun dismissToolOverlay() {
+        // v0.1.270 (C1): leaving a tool stops its encode — the
+        // encode used to keep running invisibly, its notification
+        // stayed, and on finish the result screen popped back over
+        // the menu (Crop even SAVED a discarded crop). Cancel both
+        // engines + hide the single notification, and bump the run
+        // generation so a just-finished encode's queued onDone
+        // cannot show a result or save (token checks in runAudio /
+        // runCut / runCrop / runCaptureFrame / runAttachCover).
+        // Safe on success paths too: newToolOverlay calls this when
+        // a result screen opens, but by then the encode is done,
+        // so cancel is a no-op on a finished session and the
+        // notification was already hidden. Multi is unaffected:
+        // its worker loop already breaks when toolOverlay changes,
+        // and this cancel only makes that stop immediate instead
+        // of waiting for the next progress tick (the item still
+        // goes back to WAITING, see multiProcessItem).
+        singleRunGeneration++
+        try { VideoCompressor.cancel() } catch (_: Throwable) { }
+        try { VideoToolsEngine.cancel() } catch (_: Throwable) { }
+        hideSingleCompressNotification()
         closeFullScreenPlayer()
         val overlay = toolOverlay ?: return
         try {
@@ -1447,9 +1468,19 @@ class VideoToolsActivity : AppCompatActivity() {
                     convertFormat = VideoToolsEngine.ConvertFormat.MP4
                     convertRes = VideoCompressor.Resolution.ORIGINAL
                     try {
+                        val oldInput = inputFile
                         inputFile = FileUtils.copyUriToCache(
                             this, uri, "input_${System.currentTimeMillis()}.mp4"
                         )
+                        // v0.1.270 (C5): the input is a long job's
+                        // file — register it in-use so cleanExpired
+                        // cannot delete it mid-encode (its
+                        // lastModified never changes while the job
+                        // runs, so it ages past the duration), and
+                        // drop the previous input's registration.
+                        // Unregistered again in onDestroy.
+                        oldInput?.let { try { CacheManager.unmarkInUse(it) } catch (_: Throwable) { } }
+                        inputFile?.let { if (it.exists()) CacheManager.markInUse(it) }
                     } catch (t: Throwable) {
                         runOnUiThread { toast("Could not read this video: ${t.message ?: "unknown error"}") }
                         inputFile = null
@@ -1864,6 +1895,14 @@ class VideoToolsActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        // v0.1.270 (C5): drop the in-use registrations — the
+        // activity is going away, so the single input and every
+        // Multi queue input are no longer a live job's files and
+        // normal cache expiry applies again.
+        inputFile?.let { try { CacheManager.unmarkInUse(it) } catch (_: Throwable) { } }
+        for (item in multiSnapshot()) {
+            try { CacheManager.unmarkInUse(item.file) } catch (_: Throwable) { }
+        }
         closeFullScreenPlayer()
         releaseAudioResultPlayer()
         VideoCompressor.cancel()
@@ -6125,11 +6164,16 @@ class VideoToolsActivity : AppCompatActivity() {
         showSingleCompressNotification("Extracting audio…")
         val fmt = audioFormat
         val out = File(cacheDir, "hakunaa_audio_${System.currentTimeMillis()}.${fmt.extension}")
+        // v0.1.270 (C1): capture the run generation — if the user
+        // leaves mid-extract, onDone must do nothing (no result
+        // screen popping back over the menu).
+        val runGen = singleRunGeneration
         VideoToolsEngine.extractAudio(
             input.absolutePath, out.absolutePath, fmt,
             { p -> runOnUiThread { pv.progress.progress = p; SingleCompressService.updateProgress(p) } },
             { ok, msg ->
                 runOnUiThread {
+                    if (runGen != singleRunGeneration) return@runOnUiThread
                     pv.progress.visibility = View.GONE
                     hideSingleCompressNotification()
                     if (ok && out.exists() && out.length() > 0) {
@@ -6741,11 +6785,16 @@ class VideoToolsActivity : AppCompatActivity() {
         pv.result.text = ""
         val out = File(cacheDir, "hakunaa_cut_${System.currentTimeMillis()}.mp4")
         val durationMs = probeInfo?.durationMs ?: 0L
+        // v0.1.270 (C1): capture the run generation — if the user
+        // leaves mid-cut, onDone must not open the result screen
+        // over the menu.
+        val runGen = singleRunGeneration
         VideoToolsEngine.cut(
             input.absolutePath, out.absolutePath, cutStartMs, cutEndMs, durationMs,
             { p -> runOnUiThread { pv.progress.progress = p } },
             { ok, msg ->
                 runOnUiThread {
+                    if (runGen != singleRunGeneration) return@runOnUiThread
                     pv.progress.visibility = View.GONE
                     if (ok && out.exists() && out.length() > 0) {
                         // v0.1.260 (audit H3, user 2026-12-04 11:46 IST:
@@ -7166,10 +7215,15 @@ class VideoToolsActivity : AppCompatActivity() {
         if (!engineGuard()) return
         pv.status.text = "Capturing frame at ${formatClock(thumbFrameMs)}…"
         val frame = File(cacheDir, "hakunaa_frame_${System.currentTimeMillis()}.jpg")
+        // v0.1.270 (C1): capture the run generation — if the user
+        // leaves mid-capture, onDone must not set thumbFrameFile
+        // (a discarded run's frame must not be reused later).
+        val runGen = singleRunGeneration
         VideoToolsEngine.extractFrame(
             input.absolutePath, frame.absolutePath, thumbFrameMs
         ) { ok, msg ->
             runOnUiThread {
+                if (runGen != singleRunGeneration) return@runOnUiThread
                 if (ok && frame.exists() && frame.length() > 0) {
                     thumbFrameFile = frame
                     try {
@@ -7201,10 +7255,15 @@ class VideoToolsActivity : AppCompatActivity() {
         if (!engineGuard()) return
         pv.status.text = "Setting cover…"
         val out = File(cacheDir, "hakunaa_cover_${System.currentTimeMillis()}.mp4")
+        // v0.1.270 (C1): capture the run generation — if the user
+        // leaves mid-save, onDone must NOT save the discarded
+        // cover (saveVideoAndShow publishes to Movies/Hakunaa).
+        val runGen = singleRunGeneration
         VideoToolsEngine.attachCover(
             input.absolutePath, cover.absolutePath, out.absolutePath
         ) { ok, msg ->
             runOnUiThread {
+                if (runGen != singleRunGeneration) return@runOnUiThread
                 if (ok && out.exists() && out.length() > 0) {
                     pv.status.text = "Done — saved to Movies/Hakunaa"
                     // v0.1.199: the result line is GONE in the fixed
@@ -7522,11 +7581,16 @@ class VideoToolsActivity : AppCompatActivity() {
         // 18:47 IST: notification in ALL tools).
         showSingleCompressNotification("Cropping video…")
         val out = File(cacheDir, "hakunaa_crop_${System.currentTimeMillis()}.mp4")
+        // v0.1.270 (C1): capture the run generation — if the user
+        // leaves mid-crop, onDone must NOT save the discarded
+        // crop (saveVideoAndShow publishes to Movies/Hakunaa).
+        val runGen = singleRunGeneration
         VideoToolsEngine.crop(
             input.absolutePath, out.absolutePath, r[2], r[3], r[0], r[1],
             { pr -> runOnUiThread { pv.progress.progress = pr; SingleCompressService.updateProgress(pr) } },
             { ok, msg ->
                 runOnUiThread {
+                    if (runGen != singleRunGeneration) return@runOnUiThread
                     pv.progress.visibility = View.GONE
                     hideSingleCompressNotification()
                     if (ok && out.exists() && out.length() > 0) {
@@ -7680,6 +7744,11 @@ class VideoToolsActivity : AppCompatActivity() {
                         runOnUiThread { toast("Could not read $name: ${t.message ?: "unknown error"}") }
                         continue
                     }
+                    // v0.1.270 (C5): register the queue input
+                    // in-use so cleanExpired cannot delete it
+                    // mid-queue (unmarked when the item is removed
+                    // or the activity is destroyed).
+                    if (file.exists()) CacheManager.markInUse(file)
                     val probe = try { VideoToolsEngine.probe(file.absolutePath) } catch (_: Throwable) { null }
                     val item = MultiItem(
                         sourceUri = uri, file = file, name = name, size = size,
@@ -8112,6 +8181,9 @@ class VideoToolsActivity : AppCompatActivity() {
         }
         val remove = multiIconButton("✕") {
             item.removed = true
+            // v0.1.270 (C5): the item's input is no longer a live
+            // job's file — drop its in-use registration.
+            try { CacheManager.unmarkInUse(item.file) } catch (_: Throwable) { }
             synchronized(multiItems) { multiItems.remove(item) }
             multiRebuildList()
         }.apply {
@@ -9097,6 +9169,16 @@ class VideoToolsActivity : AppCompatActivity() {
     // is the one showing (service start failed) — hide() then
     // cancels it; false when the service owns the notification.
     private var singleNotifFallback = false
+    // v0.1.270 (C1): run generation — bumped in
+    // dismissToolOverlay(). A non-modal encode (Audio / Cut /
+    // Crop / Thumbnail) that finishes AFTER the user left must
+    // not show its result screen or save anything: its onDone
+    // checks the generation it captured at start and returns
+    // early when it changed. The cancel in dismissToolOverlay
+    // stops the encode itself; the token closes the race where
+    // the encode finished just as the user left (its onDone was
+    // already queued on the UI thread).
+    private var singleRunGeneration = 0
     // v0.1.267: "done" notification id (plain notification, posted
     // only when an encode finishes while the app is backgrounded).
     private val doneNotifId = 4103
@@ -9352,6 +9434,10 @@ class VideoToolsActivity : AppCompatActivity() {
             setOnClickListener {
                 if (item.status == MultiStatus.WAITING) {
                     item.removed = true
+                    // v0.1.270 (C5): the item's input is no longer
+                    // a live job's file — drop its in-use
+                    // registration.
+                    try { CacheManager.unmarkInUse(item.file) } catch (_: Throwable) { }
                     synchronized(multiItems) { multiItems.remove(item) }
                     multiCompressListBox?.removeView(row)
                     multiUpdateOverall()

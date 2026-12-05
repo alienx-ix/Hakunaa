@@ -2,7 +2,7 @@ package com.hakunaa.app.image
 
 import android.app.Dialog
 import android.content.res.ColorStateList
-import android.graphics.BitmapFactory
+import android.graphics.Bitmap
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -98,8 +98,18 @@ object SavedDialog {
             }
             clipToOutline = true
         }
+        // v0.1.270 (C2): decode CAPPED at 512px with EXIF rotation
+        // (FileUtils.decodeBitmapWithExif) — the old code decoded
+        // the full-resolution file on the UI thread, so a 50 MP
+        // photo allocated ~200 MB and could OOM the app at the
+        // moment of success. The thumb is 120dp on screen, so a
+        // 512px decode looks identical. A TIFF input returns null
+        // here (BitmapFactory cannot decode TIFF) — the thumb
+        // stays blank, as before; no TIFF decoder is added.
+        var thumbBmp: Bitmap? = null
         thumbFile?.let {
-            BitmapFactory.decodeFile(it.absolutePath)?.let { bmp -> thumb.setImageBitmap(bmp) }
+            thumbBmp = try { FileUtils.decodeBitmapWithExif(it.absolutePath, 512) } catch (_: Throwable) { null }
+            thumbBmp?.let { bmp -> thumb.setImageBitmap(bmp) }
         }
         val name = TextView(activity).apply {
             text = outFile.name
@@ -189,7 +199,13 @@ object SavedDialog {
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         )
-        if (onDismiss != null) dialog.setOnDismissListener { onDismiss() }
+        // v0.1.270 (C2): recycle the thumbnail bitmap when the
+        // dialog goes away — it used to leak one bitmap per save.
+        dialog.setOnDismissListener {
+            try { thumbBmp?.recycle() } catch (_: Throwable) { }
+            thumbBmp = null
+            onDismiss?.invoke()
+        }
         dialog.show()
     }
 }

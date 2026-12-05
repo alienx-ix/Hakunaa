@@ -41,6 +41,7 @@ import androidx.recyclerview.widget.RecyclerView
 import java.util.Collections
 import com.google.android.material.button.MaterialButton
 import com.hakunaa.app.R
+import com.hakunaa.app.core.CacheManager
 import com.hakunaa.app.core.FileUtils
 import com.hakunaa.app.core.MediaStoreSaver
 import com.hakunaa.app.core.StatusBar
@@ -652,6 +653,24 @@ class PdfToolsActivity : AppCompatActivity() {
     }
 
 
+    // v0.1.270 (C5): picked PDFs registered in-use in
+    // copyUriToCacheNamed (the single funnel for all picks).
+    // cleanExpired must not delete a tool's input while the user
+    // is still working on it — a picked PDF's lastModified never
+    // changes while a job runs, so it ages past the duration.
+    private val pickedInputs = mutableListOf<File>()
+
+    override fun onDestroy() {
+        // v0.1.270 (C5): drop the in-use registrations — the
+        // activity is going away, so the picked PDFs are no longer
+        // live job inputs and normal cache expiry applies again.
+        for (f in pickedInputs) {
+            try { CacheManager.unmarkInUse(f) } catch (_: Throwable) { }
+        }
+        pickedInputs.clear()
+        super.onDestroy()
+    }
+
     /** Copy a picked file to the cache KEEPING its original file
      * name (v0.1.151, Fix #7): the old "single.pdf" / "merge_N.pdf"
      * names hid the real file name from every screen. Names are
@@ -668,7 +687,17 @@ class PdfToolsActivity : AppCompatActivity() {
             candidate = if (ext.isEmpty() || ext == name) "${base}_$n" else "${base}_$n.$ext"
             n++
         }
-        return FileUtils.copyUriToCache(this, uri, candidate)
+        val file = FileUtils.copyUriToCache(this, uri, candidate)
+        // v0.1.270 (C5): register the picked PDF in-use (see the
+        // field above). copyUriToCache returns the File even when
+        // the source could not be read, so only register a file
+        // that actually exists — a phantom path must not linger
+        // in the registry.
+        if (file.exists()) {
+            CacheManager.markInUse(file)
+            pickedInputs.add(file)
+        }
+        return file
     }
 
 

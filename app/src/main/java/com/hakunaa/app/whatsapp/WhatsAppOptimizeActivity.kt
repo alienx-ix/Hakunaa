@@ -25,6 +25,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
 import com.google.android.material.card.MaterialCardView
 import com.hakunaa.app.R
+import com.hakunaa.app.core.CacheManager
 import com.hakunaa.app.core.FileUtils
 import com.hakunaa.app.core.MediaStoreSaver
 import com.hakunaa.app.image.ImageCompressor
@@ -177,6 +178,10 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        // v0.1.270 (C5): drop the in-use registration — the
+        // activity is going away, so the picked file is no longer
+        // a live job's input and normal cache expiry applies again.
+        pickedFile?.let { try { CacheManager.unmarkInUse(it) } catch (_: Throwable) { } }
         closeFullScreenPlayer()
         super.onDestroy()
     }
@@ -204,7 +209,18 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
             toast("Couldn't read that file")
             return
         }
+        // v0.1.270 (C5): register the picked file in-use so
+        // cleanExpired cannot delete it while an optimize is
+        // running or waiting (its lastModified never changes
+        // while the job runs, so it ages past the duration) —
+        // and drop the previous pick's registration. Unregistered
+        // again in onDestroy.
+        val oldPicked = pickedFile
+        if (oldPicked != null && oldPicked != file) {
+            try { CacheManager.unmarkInUse(oldPicked) } catch (_: Throwable) { }
+        }
         pickedFile = file
+        if (file.exists()) CacheManager.markInUse(file)
         pickedKind = kind
         pickedName = name
         resultFile = null

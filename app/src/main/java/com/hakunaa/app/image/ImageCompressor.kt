@@ -539,10 +539,21 @@ object ImageCompressor {
             var sample = 1
             val largest = maxOf(bounds.outWidth, bounds.outHeight)
             while (largest / sample > 2048) sample *= 2
-            val bitmap = BitmapFactory.decodeFile(
+            val raw = BitmapFactory.decodeFile(
                 input.absolutePath,
                 BitmapFactory.Options().apply { inSampleSize = sample }
             ) ?: return null
+            // v0.1.270 (C4): apply the EXIF rotation — the preview
+            // is EXIF-aware, so a portrait photo saved from the
+            // raw pixels came out sideways. Only the decode
+            // changes; the binary search / qualities / format are
+            // untouched. (applyExifRotation recycles the raw
+            // bitmap when it creates a rotated one.)
+            val bitmap = applyExifRotation(raw, input.absolutePath)
+            if (bitmap == null) {
+                try { raw.recycle() } catch (_: Throwable) { }
+                return null
+            }
             var low = 10
             var high = 95
             var bestBytes: ByteArray? = null
@@ -599,10 +610,19 @@ object ImageCompressor {
             var sample = 1
             val largest = maxOf(bounds.outWidth, bounds.outHeight)
             while (largest / sample > 2048) sample *= 2
-            val bitmap = BitmapFactory.decodeFile(
+            val raw = BitmapFactory.decodeFile(
                 input.absolutePath,
                 BitmapFactory.Options().apply { inSampleSize = sample }
             ) ?: return null
+            // v0.1.270 (C4): apply the EXIF rotation — same as
+            // compressToTargetSize above. Only the decode changes;
+            // the binary search / qualities / WebP format are
+            // untouched.
+            val bitmap = applyExifRotation(raw, input.absolutePath)
+            if (bitmap == null) {
+                try { raw.recycle() } catch (_: Throwable) { }
+                return null
+            }
             var low = 10
             var high = 95
             var bestBytes: ByteArray? = null
@@ -896,7 +916,12 @@ object ImageCompressor {
 
     fun adjustFull(input: File, output: File, p: AdjustParams): Boolean {
         return try {
-            val bitmap = BitmapFactory.decodeFile(input.absolutePath) ?: return false
+            // v0.1.270 (C4): EXIF-aware decode, like resizeTo —
+            // the Color Correction preview is EXIF-aware, so a
+            // portrait photo saved from the raw pixels came out
+            // sideways. Only the decode changes; the adjustments,
+            // quality (JPEG 90) and format are untouched.
+            val bitmap = FileUtils.decodeBitmapWithExif(input.absolutePath) ?: return false
             val result = adjustBitmap(bitmap, p)
             FileOutputStream(output).use { out ->
                 result.compress(Bitmap.CompressFormat.JPEG, 90, out)
@@ -975,7 +1000,15 @@ object ImageCompressor {
     /** Rotate an image by [degrees] (90, 180, 270). */
     fun rotate(input: File, output: File, degrees: Float): Boolean {
         return try {
-            val bitmap = BitmapFactory.decodeFile(input.absolutePath) ?: return false
+            // v0.1.270 (C4): EXIF-aware decode first — the user's
+            // rotation in Color Correction is chosen on the upright
+            // preview, so it must apply to the upright pixels, not
+            // the raw stored ones. Only the decode changes; the
+            // rotation, quality (JPEG 92) and format are untouched.
+            // (No double rotation: rotate() writes via
+            // Bitmap.compress, which carries no EXIF tag, so a
+            // file produced here has no orientation left to apply.)
+            val bitmap = FileUtils.decodeBitmapWithExif(input.absolutePath) ?: return false
             val matrix = Matrix()
             matrix.postRotate(degrees)
             val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)

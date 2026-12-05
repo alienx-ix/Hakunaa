@@ -2,6 +2,7 @@ package com.hakunaa.app.core
 
 import android.content.Context
 import java.io.File
+import java.util.Collections
 
 /**
  * Intelligent cache handling for Hakunaa (v0.1.249).
@@ -241,6 +242,32 @@ object CacheManager {
         }
     }
 
+    /** v0.1.270 (C5): in-use registry — files owned by a running
+     *  job (a long encode's input, a WhatsApp pick, a picked PDF)
+     *  must not be deleted by cleanExpired while the job runs.
+     *  cleanExpired only deletes files OLDER than the duration,
+     *  and a long job's input is never modified while it runs, so
+     *  it ages past the duration mid-job. Register the file when
+     *  an activity adopts it as its current input, unregister
+     *  when the activity drops it (replace / destroy). Canonical
+     *  paths are compared, so a different File object for the
+     *  same file still matches. The set lives in memory only —
+     *  if the process dies, the entries die with it and the
+     *  files clean normally on the next app start. */
+    private val inUseFiles = Collections.synchronizedSet(mutableSetOf<String>())
+
+    fun markInUse(file: File) {
+        try { inUseFiles.add(file.canonicalPath) } catch (_: Throwable) { }
+    }
+
+    fun unmarkInUse(file: File) {
+        try { inUseFiles.remove(file.canonicalPath) } catch (_: Throwable) { }
+    }
+
+    fun isInUse(file: File): Boolean {
+        return try { inUseFiles.contains(file.canonicalPath) } catch (_: Throwable) { false }
+    }
+
     /** Delete every cached file older than the chosen time. Returns count deleted.
      *  v0.1.260 (audit H20): recursive and name-agnostic — the cache
      *  dir is the app's private temp area, so EVERY expired file in
@@ -255,6 +282,12 @@ object CacheManager {
         val dir = context.cacheDir ?: return 0
         for (f in allCacheFiles(dir)) {
             try {
+                // v0.1.270 (C5): never delete a file a running job
+                // still owns — its input ages past the duration
+                // mid-job because nothing modifies it while the
+                // job runs. Everything else cleans exactly as
+                // before.
+                if (isInUse(f)) continue
                 if (now - f.lastModified() > durationMs) {
                     if (f.delete()) deleted++
                 }

@@ -1649,7 +1649,20 @@ class ImageToolActivity : AppCompatActivity() {
                         smartResults = results
                         step = 1
                         renderStep()
-                        showSmartResults(results)
+                        // v0.1.270 (C3): Smart used to filter WebP
+                        // results out (allowWebp = false), so a WebP
+                        // photo showed an empty screen even though
+                        // five smaller WebP versions existed. A WebP
+                        // input stays WebP — pass allowWebp = true
+                        // for it, like Quality / HD / Target do.
+                        // (With this, the "No smaller JPG version"
+                        // empty message can no longer fire for a
+                        // WebP input — its results now pass the
+                        // filter — so no wording change is needed.)
+                        showSmartResults(
+                            results,
+                            allowWebp = ImageCompressor.formatOf(input) == ImageCompressor.Format.WEBP
+                        )
                     }
                 }
             } catch (_: Throwable) {
