@@ -374,7 +374,7 @@
             android:id="@+id/detailScroll"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:padding="16dp"
+            android:padding="12dp"
             android:visibility="gone">
 
             <LinearLayout
@@ -404,8 +404,8 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:adjustViewBounds="true"
-                            android:maxHeight="320dp"
-                            android:minHeight="200dp"
+                            android:maxHeight="200dp"
+                            android:minHeight="160dp"
                             android:scaleType="fitCenter"
                             android:visibility="gone" />
 
@@ -422,8 +422,8 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:adjustViewBounds="true"
-                            android:maxHeight="320dp"
-                            android:minHeight="200dp"
+                            android:maxHeight="200dp"
+                            android:minHeight="160dp"
                             android:scaleType="fitCenter"
                             android:visibility="gone" />
 
@@ -442,7 +442,7 @@
                     android:id="@+id/cardFile"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
+                    android:layout_marginTop="10dp"
                     app:cardBackgroundColor="#FFFFFF"
                     app:cardCornerRadius="12dp"
                     app:cardElevation="0dp"
@@ -453,7 +453,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:orientation="vertical"
-                        android:padding="16dp">
+                        android:padding="12dp">
 
                         <TextView
                             android:id="@+id/tvKindChip"
@@ -509,7 +509,7 @@
                     android:id="@+id/tvTarget"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
+                    android:layout_marginTop="10dp"
                     android:background="@drawable/bg_wa_target_chip"
                     android:padding="8dp"
                     android:textColor="@color/whatsapp_green_dark"
@@ -520,7 +520,7 @@
                     android:id="@+id/tvStatus"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="16dp"
+                    android:layout_marginTop="12dp"
                     android:text="Pick a file to start."
                     android:textColor="@color/hakunaa_text_secondary"
                     android:textSize="14sp" />
@@ -530,7 +530,7 @@
                     android:id="@+id/layoutProgress"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="16dp"
+                    android:layout_marginTop="12dp"
                     android:orientation="vertical"
                     android:visibility="gone">
 
@@ -558,7 +558,7 @@
                     android:id="@+id/resultInfo"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="16dp"
+                    android:layout_marginTop="12dp"
                     android:visibility="gone"
                     app:cardBackgroundColor="#FFFFFF"
                     app:cardCornerRadius="12dp"
@@ -570,7 +570,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:orientation="vertical"
-                        android:padding="16dp">
+                        android:padding="12dp">
 
                         <LinearLayout
                             android:layout_width="match_parent"
@@ -688,7 +688,11 @@
                 app:cornerRadius="28dp" />
         </LinearLayout>
 
-        <!-- Result state: Share + Save side by side, Done below. -->
+        <!-- Result state: Share + Save side by side, equal row.
+             No Done below (v0.1.272: removed — the toolbar back
+             arrow is the way out; Done was a stray label). Share
+             is wider (weight 1.5) so "Share to WhatsApp" fits on
+             ONE line; both labels are maxLines=1. -->
         <LinearLayout
             android:id="@+id/resultButtons"
             android:layout_width="match_parent"
@@ -706,7 +710,9 @@
                     style="@style/Widget.Material3.Button.OutlinedButton"
                     android:layout_width="0dp"
                     android:layout_height="56dp"
-                    android:layout_weight="1"
+                    android:layout_weight="1.5"
+                    android:ellipsize="end"
+                    android:maxLines="1"
                     android:text="Share to WhatsApp"
                     android:textColor="@color/whatsapp_green_dark"
                     android:textSize="15sp"
@@ -721,22 +727,13 @@
                     android:layout_marginStart="12dp"
                     android:layout_weight="1"
                     android:backgroundTint="@color/whatsapp_green_dark"
+                    android:ellipsize="end"
+                    android:maxLines="1"
                     android:text="Save"
                     android:textColor="@color/hakunaa_on_primary"
                     android:textSize="16sp"
                     app:cornerRadius="28dp" />
             </LinearLayout>
-
-            <!-- Done is subtle text (not a third big button). -->
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnDone"
-                style="@style/Widget.MaterialComponents.Button.TextButton"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_gravity="center_horizontal"
-                android:layout_marginTop="8dp"
-                android:text="Done"
-                android:textColor="@color/hakunaa_text_secondary" />
         </LinearLayout>
     </LinearLayout>
 </LinearLayout>

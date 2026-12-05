@@ -261,7 +261,8 @@ class BookScannerActivity : AppCompatActivity() {
                 OverlayStore.clear()
                 docName = null
                 updateLabels()
-                Toast.makeText(this@BookScannerActivity, "PDF saved", Toast.LENGTH_SHORT).show()
+                // v0.1.272: the Saved popup on the export screen
+                // is the one confirmation — no toast here too.
             } else if (result.resultCode == PdfExportActivity.RESULT_DISCARD) {
                 // Discard confirmed on the export screen reached
                 // via the Preview (v0.1.71): drop every page so

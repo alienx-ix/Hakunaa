@@ -2,17 +2,25 @@ package com.hakunaa.app.scanner
 
 import android.app.Dialog
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Bundle
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
 import com.google.android.material.appbar.MaterialToolbar
+import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.hakunaa.app.R
 import com.hakunaa.app.core.FileUtils
@@ -46,6 +54,10 @@ import com.hakunaa.app.core.StatusBar
  *
  * Only the chosen file is saved (Documents/Hakunaa, with the
  * document name); the other two temp files are deleted.
+ * On save, a Saved popup (SavedDialog style, Sky Blue)
+ * confirms the file and its Documents/Hakunaa location,
+ * with View / Done — the callers no longer toast on
+ * RESULT_OK, so the popup is the one confirmation.
  * Cancelling (back / Back) asks first (v0.1.67, CamScanner-
  * style): "Are you sure to discard this image?" for a single
  * page, "Are you sure to discard all N pages?" for a batch,
@@ -90,6 +102,13 @@ class PdfExportActivity : AppCompatActivity() {
         val radioId: Int, val viewId: Int
     )
     private var discardDialog: Dialog? = null
+    /** The saved file behind the confirmation popup. */
+    private var savedDialog: Dialog? = null
+    private var savedUri: Uri? = null
+    private var savedFileName: String? = null
+    private var savedSizeBytes: Long = 0L
+    /** RESULT_OK sent exactly once (popup dismiss / fallback). */
+    private var resultSent = false
     /** Unique per-session export files (M-S5): two Export
      *  screens must never share filenames, so a backing-out
      *  build cannot delete or overwrite the new screen's
@@ -153,6 +172,17 @@ class PdfExportActivity : AppCompatActivity() {
                 }
                 showOptions()
             }
+            // A save that already succeeded before a rotation:
+            // keep the saved file (do NOT rebuild or re-save)
+            // and re-show the confirmation popup for it.
+            state.getString("saved_uri")?.let { uriString ->
+                try {
+                    savedUri = Uri.parse(uriString)
+                    savedFileName = state.getString("saved_name")
+                    savedSizeBytes = state.getLong("saved_size", 0L)
+                    finished = true
+                } catch (_: Throwable) { }
+            }
         }
 
         // Bottom bar: Back asks first (as the old Cancel did);
@@ -162,7 +192,14 @@ class PdfExportActivity : AppCompatActivity() {
             val file = selectedTier?.let { built.toMap()[it] }
             if (file != null) saveChosen(file)
         }
-        if (built.isEmpty()) buildVariants(pages)
+        // A save that already succeeded before a rotation:
+        // never rebuild, never re-save — just show the
+        // confirmation popup again for the saved file.
+        if (savedUri != null) {
+            showSavedDialog()
+        } else if (built.isEmpty()) {
+            buildVariants(pages)
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -177,6 +214,11 @@ class PdfExportActivity : AppCompatActivity() {
         outState.putString("safe_name", safeName)
         outState.putInt("page_count", pageCount)
         selectedTier?.let { outState.putString("selected_tier", it.name) }
+        // A save that already succeeded: restore the popup
+        // for it after a rotation (never re-save).
+        savedUri?.let { outState.putString("saved_uri", it.toString()) }
+        savedFileName?.let { outState.putString("saved_name", it) }
+        outState.putLong("saved_size", savedSizeBytes)
     }
 
     private fun buildVariants(pages: List<File>) {
@@ -324,18 +366,18 @@ class PdfExportActivity : AppCompatActivity() {
         Thread {
             try {
                 val outName = "$safeName.pdf"
-                val saved = MediaStoreSaver.save(
+                val uri = MediaStoreSaver.save(
                     this, chosen, MediaStoreSaver.Kind.DOCUMENT, outName
-                ) != null
+                )
                 val size = chosen.length()
                 deleteTemps()
                 runOnUiThread {
-                    if (saved) {
-                        val data = Intent()
-                        data.putExtra(EXTRA_FILE_NAME, outName)
-                        data.putExtra(EXTRA_SIZE_BYTES, size)
-                        setResult(RESULT_OK, data)
-                        finish()
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (uri != null) {
+                        savedUri = uri
+                        savedFileName = outName
+                        savedSizeBytes = size
+                        showSavedDialog()
                     } else {
                         finished = false
                         Toast.makeText(this, "Save failed — try again", Toast.LENGTH_SHORT).show()
@@ -343,11 +385,190 @@ class PdfExportActivity : AppCompatActivity() {
                 }
             } catch (_: Throwable) {
                 runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     finished = false
                     Toast.makeText(this, "Save failed — try again", Toast.LENGTH_SHORT).show()
                 }
             }
         }.start()
+    }
+
+    /**
+     * "Saved" confirmation popup (v0.1.272): the save used to
+     * finish silently — setResult + finish, no popup at all —
+     * so the user never saw a confirmation. Now the saved PDF
+     * gets the app's established Saved-dialog treatment
+     * (SavedDialog.kt style: check + name + where it went +
+     * size, View / Done), in the Scanner's Sky Blue. The
+     * popup is the ONE confirmation for the save: the callers
+     * no longer toast on RESULT_OK. Dismissing it any way
+     * (Done, Back, outside tap) returns RESULT_OK once, so
+     * the caller clears the pages. The file is saved exactly
+     * once — the popup never re-saves.
+     */
+    private fun showSavedDialog() {
+        val uri = savedUri ?: run {
+            finishWithSavedResult()
+            return
+        }
+        if (savedDialog?.isShowing == true) return
+        if (isFinishing || isDestroyed) return
+        val density = resources.displayMetrics.density
+        val accent = getColor(R.color.scanner_sky_blue)
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.setCancelable(true)
+        val outer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((24 * density).toInt(), 0, (24 * density).toInt(), 0)
+        }
+        val card = MaterialCardView(this).apply {
+            radius = 20f * density
+            cardElevation = 8f * density
+            setCardBackgroundColor(getColor(R.color.hakunaa_surface))
+        }
+        val inner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(
+                (24 * density).toInt(), (24 * density).toInt(),
+                (24 * density).toInt(), (20 * density).toInt()
+            )
+        }
+        val icon = TextView(this).apply {
+            text = "✓"
+            textSize = 24f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setTextColor(getColor(android.R.color.white))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(accent)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                (48 * density).toInt(), (48 * density).toInt()
+            )
+        }
+        val title = TextView(this).apply {
+            text = "Saved"
+            textSize = 18f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(getColor(R.color.hakunaa_text))
+            gravity = Gravity.CENTER
+            setPadding(0, (16 * density).toInt(), 0, 0)
+        }
+        val name = TextView(this).apply {
+            text = savedFileName ?: "scan.pdf"
+            textSize = 15f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(getColor(R.color.hakunaa_text))
+            gravity = Gravity.CENTER
+            setPadding(0, (12 * density).toInt(), 0, 0)
+        }
+        val details = TextView(this).apply {
+            text = "${MediaStoreSaver.Kind.DOCUMENT.folder} • ${FileUtils.formatSize(savedSizeBytes)}"
+            textSize = 13f
+            setTextColor(getColor(R.color.hakunaa_text_secondary))
+            gravity = Gravity.CENTER
+            setPadding(0, (4 * density).toInt(), 0, 0)
+        }
+        val buttons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, (20 * density).toInt(), 0, 0)
+        }
+        fun actionButton(text: String, filled: Boolean): MaterialButton {
+            return MaterialButton(this).apply {
+                this.text = text
+                cornerRadius = (12 * density).toInt()
+                setPadding((16 * density).toInt(), 0, (16 * density).toInt(), 0)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginStart = (4 * density).toInt()
+                    marginEnd = (4 * density).toInt()
+                }
+                if (filled) {
+                    setTextColor(getColor(android.R.color.white))
+                    backgroundTintList = ColorStateList.valueOf(accent)
+                } else {
+                    setTextColor(accent)
+                    backgroundTintList = ColorStateList.valueOf(getColor(R.color.hakunaa_surface))
+                    strokeColor = ColorStateList.valueOf(accent)
+                    strokeWidth = (1 * density).toInt()
+                }
+            }
+        }
+        val viewBtn = actionButton("View", false)
+        val doneBtn = actionButton("Done", true)
+        viewBtn.setOnClickListener {
+            try {
+                val viewUri = if (uri.scheme == "file") {
+                    FileProvider.getUriForFile(
+                        this, "${packageName}.fileprovider", File(uri.path ?: "")
+                    )
+                } else uri
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(viewUri, "application/pdf")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(intent)
+            } catch (_: Throwable) {
+                Toast.makeText(this, "No app can open PDF files", Toast.LENGTH_SHORT).show()
+            }
+            dialog.dismiss()
+        }
+        doneBtn.setOnClickListener { dialog.dismiss() }
+        buttons.addView(viewBtn)
+        buttons.addView(doneBtn)
+        inner.addView(icon)
+        inner.addView(title)
+        inner.addView(name)
+        inner.addView(details)
+        inner.addView(buttons)
+        card.addView(inner)
+        outer.addView(card)
+        dialog.setContentView(outer)
+        dialog.window?.setLayout(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        // Any dismiss (Done, Back, outside tap) returns
+        // RESULT_OK exactly once — the caller clears the pages.
+        dialog.setOnDismissListener {
+            savedDialog = null
+            finishWithSavedResult()
+        }
+        savedDialog = dialog
+        try {
+            dialog.show()
+        } catch (_: Throwable) {
+            // The popup could not be shown (e.g. the screen is
+            // going away): fall back to a toast so the save is
+            // still confirmed, and return the result as usual.
+            savedDialog = null
+            Toast.makeText(
+                this,
+                "PDF saved (${FileUtils.formatSize(savedSizeBytes)})",
+                Toast.LENGTH_LONG
+            ).show()
+            finishWithSavedResult()
+        }
+    }
+
+    /** Send RESULT_OK (file name + size, as before) exactly
+     *  once, then close. Called from the popup's dismiss and
+     *  from the show-failure fallback — never twice. */
+    private fun finishWithSavedResult() {
+        if (resultSent) return
+        resultSent = true
+        val data = Intent()
+        savedFileName?.let { data.putExtra(EXTRA_FILE_NAME, it) }
+        data.putExtra(EXTRA_SIZE_BYTES, savedSizeBytes)
+        setResult(RESULT_OK, data)
+        finish()
     }
 
     /**

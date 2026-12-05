@@ -612,7 +612,8 @@ class ScannerActivity : AppCompatActivity() {
                     ?: 0L
                 val size = FileUtils.formatSize(sizeBytes)
                 status.text = "Exported — scanned PDF saved to Documents/Hakunaa/$fileName (${pages.size} page(s), $size)"
-                Toast.makeText(this, "PDF saved ($size)", Toast.LENGTH_SHORT).show()
+                // v0.1.272: the Saved popup on the export screen
+                // is the one confirmation — no toast here too.
                 pages.clear()
                 rawPaths.clear()
                 OverlayStore.clear()

@@ -143,7 +143,8 @@ class PagesActivity : AppCompatActivity() {
                 val size = FileUtils.formatSize(sizeBytes)
                 findViewById<TextView>(R.id.tvStatus).text =
                     "Done — $fileName saved (${pages.size} page(s), $size)"
-                Toast.makeText(this, "PDF saved ($size)", Toast.LENGTH_LONG).show()
+                // v0.1.272: the Saved popup on the export screen
+                // is the one confirmation — no toast here too.
                 val data = Intent()
                 data.putExtra("saved_pdf", fileName)
                 setResult(RESULT_OK, data)

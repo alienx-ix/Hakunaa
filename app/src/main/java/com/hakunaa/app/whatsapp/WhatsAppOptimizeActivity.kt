@@ -202,7 +202,6 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnOptimize).setOnClickListener { if (!optimizing) startOptimize() }
         findViewById<Button>(R.id.btnSave).setOnClickListener { saveResult() }
         findViewById<Button>(R.id.btnShareWa).setOnClickListener { shareToWhatsApp() }
-        findViewById<Button>(R.id.btnDone).setOnClickListener { finish() }
         findViewById<View>(R.id.btnViewResult).setOnClickListener { viewResult() }
         findViewById<View>(R.id.ivPlayOverlay).setOnClickListener {
             pickedFile?.let { if (pickedKind == Kind.VIDEO) playVideo(it) }
@@ -359,6 +358,11 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         findViewById<View>(R.id.tvGifWarning).visibility = View.GONE
         findViewById<View>(R.id.cardDetails).visibility = View.GONE
         findViewById<View>(R.id.resultInfo).visibility = View.GONE
+        // v0.1.272: a previous result hides the target chip + the
+        // status line (no-scroll result screen) — a new pick
+        // restores both before the details load.
+        findViewById<View>(R.id.tvTarget).visibility = View.VISIBLE
+        findViewById<View>(R.id.tvStatus).visibility = View.VISIBLE
         findViewById<View>(R.id.resultButtons).visibility = View.GONE
         findViewById<View>(R.id.layoutOptimizeBar).visibility = View.VISIBLE
         findViewById<Button>(R.id.btnOptimize).isEnabled = false
@@ -799,21 +803,29 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
             isEnabled = true
         }
         // v0.1.271: the bottom bar swaps Optimize -> Share + Save
-        // + Done; Back stays available on the toolbar.
+        // (no Done — v0.1.272 removed it; the toolbar back arrow
+        // is the way out). Back stays available on the toolbar.
         findViewById<View>(R.id.layoutOptimizeBar).visibility = View.GONE
         findViewById<View>(R.id.resultButtons).visibility = View.VISIBLE
         findViewById<View>(R.id.btnBack).isEnabled = true
         // v0.1.256 redesign: the preview card now shows the RESULT
         // (hide the picked-file preview), the result info shows in
         // the CENTER, and the bottom bar swaps Optimize -> Share +
-        // Save + Done.
+        // Save.
         findViewById<ImageView>(R.id.ivPreview).visibility = View.GONE
         findViewById<ImageView>(R.id.ivPlayOverlay).visibility = View.GONE
         findViewById<View>(R.id.btnViewResult).visibility =
             if (kind == Kind.PDF) View.VISIBLE else View.GONE
         showResultPreview(out, kind)
         findViewById<View>(R.id.resultInfo).visibility = View.VISIBLE
-        setStatus("Done — preview it, then Save or Share to WhatsApp.")
+        // v0.1.272: no-scroll result screen — the target chip and
+        // the status line are redundant here (the result card
+        // carries the target line; the Save button + "Saved to …"
+        // line carry the state), so hide them and let the result
+        // card sit above the fold. Restored on the next pick.
+        findViewById<View>(R.id.tvTarget).visibility = View.GONE
+        findViewById<View>(R.id.tvStatus).visibility = View.GONE
+        setStatus("Preview it, then Save or Share to WhatsApp.")
     }
 
     /**
@@ -919,7 +931,7 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
                         text = "Save"
                         isEnabled = true
                     }
-                    setStatus("Done — preview it, then Save or Share to WhatsApp.")
+                    setStatus("Preview it, then Save or Share to WhatsApp.")
                     return@runOnUiThread
                 }
                 savedUri = uri
