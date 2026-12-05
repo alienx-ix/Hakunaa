@@ -333,8 +333,11 @@ class ScannerActivity : AppCompatActivity() {
         }
 
     private val pickPhoto =
-        registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-            if (uri != null) openCropFromUri(uri)
+        registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+            if (uris.isEmpty()) return@registerForActivityResult
+            // Single takes only the first image; Batch takes
+            // them all, in the picked order.
+            importImages(if (mode == Mode.SINGLE) uris.take(1) else uris)
         }
 
     private val cropLauncher =
@@ -1992,15 +1995,66 @@ class ScannerActivity : AppCompatActivity() {
         cropLauncher.launch(intent)
     }
 
-    private fun openCropFromUri(uri: Uri) {
+    /** Multi-image import (v0.1.271): the picked photos are
+     *  copied to cache and added DIRECTLY as pages — no Crop
+     *  screen (professional apps don't crop on import; Crop
+     *  stays available in Enhance's bottom bar). Once every
+     *  copy finishes, Enhance opens for the whole batch via
+     *  the same Done path (openBatchEnhance). Each copy gets
+     *  its own file — copyUriToCache reuses the name it is
+     *  given, so a fixed name would overwrite earlier pages.
+     *  A failed copy is skipped and reported once at the end.
+     *  Steps posted back after the activity is gone are
+     *  skipped (same isFinishing/isDestroyed guard as the
+     *  camera code). */
+    private fun importImages(uris: List<Uri>) {
         val status = findViewById<TextView>(R.id.tvStatus)
-        status.text = "Adding photo…"
+        val total = uris.size
         Thread {
-            try {
-                val input = FileUtils.copyUriToCache(this, uri, "scan_page")
-                runOnUiThread { openCrop(input) }
-            } catch (_: Throwable) {
-                runOnUiThread { status.text = "Couldn't add that photo — try again" }
+            var failed = 0
+            var added = 0
+            val stamp = System.currentTimeMillis()
+            uris.forEachIndexed { index, uri ->
+                val n = index + 1
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    status.text = "Adding photo $n of $total…"
+                }
+                try {
+                    val input = FileUtils.copyUriToCache(
+                        this, uri, "scan_import_${stamp}_$index"
+                    )
+                    if (!input.exists() || input.length() <= 0) {
+                        throw IllegalStateException("copy failed")
+                    }
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        pages.add(input)
+                        rawPaths[input.absolutePath] = input.absolutePath
+                        added++
+                    }
+                } catch (_: Throwable) {
+                    failed++
+                }
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (added == 0) {
+                    // Nothing made it in — stay on the camera.
+                    status.text = "Couldn't add that photo — try again"
+                    return@runOnUiThread
+                }
+                updatePagesLabel()
+                updateRightSide()
+                refreshPagesThumb()
+                if (failed > 0) {
+                    Toast.makeText(
+                        this,
+                        "Couldn't add $failed photo(s) — try again",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                openBatchEnhance()
             }
         }.start()
     }

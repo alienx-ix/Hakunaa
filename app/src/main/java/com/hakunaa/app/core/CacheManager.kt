@@ -93,10 +93,18 @@ object CacheManager {
      *  v0.1.260 (audit H20): hakunaa_* outputs AND wa_* WhatsApp
      *  files (picked file + resize intermediate), anywhere under the
      *  cache dir. Internal-only temps (two-pass logs, thumbnails)
-     *  are cleaned but not listed. */
+     *  are cleaned but not listed.
+     *  v0.1.271 (audit L-F2): a WhatsApp PICK (wa_pick_) is an
+     *  input, not a result, and wa_img_resize_ is a pure
+     *  intermediate — listing them as restorable results was
+     *  noise. They are still CLEANED by cleanExpired (it walks
+     *  allCacheFiles directly, not this filter) and the picked
+     *  file is still protected mid-job by the in-use registry.
+     *  Only hakunaa_wa_* results still list for WhatsApp. */
     private fun isCacheFile(file: File): Boolean {
         if (!file.isFile) return false
         val name = file.name
+        if (name.startsWith("wa_pick_") || name.startsWith("wa_img_resize_")) return false
         return name.startsWith("hakunaa_") || name.startsWith("wa_")
     }
 

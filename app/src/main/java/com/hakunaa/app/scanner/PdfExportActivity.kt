@@ -2,14 +2,18 @@ package com.hakunaa.app.scanner
 
 import android.app.Dialog
 import android.content.Intent
+import android.graphics.Color
 import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.FileProvider
 import com.google.android.material.appbar.MaterialToolbar
+import com.google.android.material.card.MaterialCardView
 import com.hakunaa.app.R
 import com.hakunaa.app.core.FileUtils
 import com.hakunaa.app.core.MediaStoreSaver
@@ -27,18 +31,22 @@ import com.hakunaa.app.core.StatusBar
  *
  * The user picks one of three tiers, each shown with its REAL
  * file size (the three PDFs are built first, then the options
- * appear with the measured sizes):
+ * appear with the measured sizes). Each tier is a card: tap
+ * the card to SELECT it (Sky Blue border + tint + filled
+ * radio), tap its View button to preview that PDF in an
+ * external viewer, and tap Save Selected in the pinned bottom
+ * bar to save the selected tier. Back asks first, as before.
  *
  * - Original Quality: full camera resolution, JPEG 95 — the
  *   biggest file, the best quality.
  * - Compressed: 2000 px / JPEG 80 — balanced, crisp at print
- *   size (the previous default).
+ *   size (the previous default, and the default selection).
  * - Extreme Compress: 1200 px / JPEG 60 — smallest file, for
  *   sharing over WhatsApp or slow connections.
  *
  * Only the chosen file is saved (Documents/Hakunaa, with the
  * document name); the other two temp files are deleted.
- * Cancelling (back / Cancel) asks first (v0.1.67, CamScanner-
+ * Cancelling (back / Back) asks first (v0.1.67, CamScanner-
  * style): "Are you sure to discard this image?" for a single
  * page, "Are you sure to discard all N pages?" for a batch,
  * with Discard / Cancel. Discard deletes the temp PDFs and
@@ -67,6 +75,20 @@ class PdfExportActivity : AppCompatActivity() {
     private var safeName = "Hakunaa Scan"
     private var finished = false
     private var pageCount = 0
+    /** Currently selected tier (null until showOptions runs). */
+    private var selectedTier: Tier? = null
+    /** Tier picked before a rotation (restored in showOptions). */
+    private var restoredTier: Tier? = null
+    /** Card + radio per tier, built in showOptions. */
+    private var tierRows: Map<Tier, TierRow> = emptyMap()
+
+    /** Resolved views of one tier card. */
+    private data class TierRow(val card: MaterialCardView, val radio: ImageView)
+    /** View ids of one tier card. */
+    private data class TierBinding(
+        val rowId: Int, val sizeId: Int, val noteId: Int,
+        val radioId: Int, val viewId: Int
+    )
     private var discardDialog: Dialog? = null
     /** Unique per-session export files (M-S5): two Export
      *  screens must never share filenames, so a backing-out
@@ -126,11 +148,20 @@ class PdfExportActivity : AppCompatActivity() {
             } ?: emptyList()
             if (restored.isNotEmpty()) {
                 built = restored
+                restoredTier = state.getString("selected_tier")?.let {
+                    try { Tier.valueOf(it) } catch (_: Throwable) { null }
+                }
                 showOptions()
             }
         }
 
-        findViewById<View>(R.id.btnCancelExport).setOnClickListener { askDiscard() }
+        // Bottom bar: Back asks first (as the old Cancel did);
+        // Save Selected saves whichever tier is selected.
+        findViewById<View>(R.id.btnBackExport).setOnClickListener { askDiscard() }
+        findViewById<View>(R.id.btnSaveSelected).setOnClickListener {
+            val file = selectedTier?.let { built.toMap()[it] }
+            if (file != null) saveChosen(file)
+        }
         if (built.isEmpty()) buildVariants(pages)
     }
 
@@ -145,6 +176,7 @@ class PdfExportActivity : AppCompatActivity() {
         )
         outState.putString("safe_name", safeName)
         outState.putInt("page_count", pageCount)
+        selectedTier?.let { outState.putString("selected_tier", it.name) }
     }
 
     private fun buildVariants(pages: List<File>) {
@@ -197,22 +229,91 @@ class PdfExportActivity : AppCompatActivity() {
         findViewById<View>(R.id.layoutPreparing).visibility = View.GONE
         findViewById<View>(R.id.layoutOptions).visibility = View.VISIBLE
         val byTier = built.toMap()
-        val rows = mapOf(
-            Tier.ORIGINAL to Triple(R.id.rowOriginal, R.id.tvOriginalSize, R.id.tvOriginalNote),
-            Tier.COMPRESSED to Triple(R.id.rowCompressed, R.id.tvCompressedSize, R.id.tvCompressedNote),
-            Tier.EXTREME to Triple(R.id.rowExtreme, R.id.tvExtremeSize, R.id.tvExtremeNote)
+        val bindings = mapOf(
+            Tier.ORIGINAL to TierBinding(
+                R.id.rowOriginal, R.id.tvOriginalSize, R.id.tvOriginalNote,
+                R.id.ivOriginalRadio, R.id.btnViewOriginal
+            ),
+            Tier.COMPRESSED to TierBinding(
+                R.id.rowCompressed, R.id.tvCompressedSize, R.id.tvCompressedNote,
+                R.id.ivCompressedRadio, R.id.btnViewCompressed
+            ),
+            Tier.EXTREME to TierBinding(
+                R.id.rowExtreme, R.id.tvExtremeSize, R.id.tvExtremeNote,
+                R.id.ivExtremeRadio, R.id.btnViewExtreme
+            )
         )
-        for ((tier, ids) in rows) {
-            val row = findViewById<View>(ids.first)
+        val rows = mutableMapOf<Tier, TierRow>()
+        for ((tier, b) in bindings) {
+            val card = findViewById<MaterialCardView>(b.rowId)
             val file = byTier[tier]
             if (file == null) {
-                // That tier failed to build — hide its row.
-                row.visibility = View.GONE
+                // That tier failed to build — hide its card.
+                card.visibility = View.GONE
                 continue
             }
-            findViewById<TextView>(ids.second).text = FileUtils.formatSize(file.length())
-            findViewById<TextView>(ids.third).text = tier.note
-            row.setOnClickListener { saveChosen(file) }
+            card.visibility = View.VISIBLE
+            findViewById<TextView>(b.sizeId).text = FileUtils.formatSize(file.length())
+            findViewById<TextView>(b.noteId).text = tier.note
+            // Tap the card = SELECT it (does NOT save). The View
+            // button is clickable, so its tap never reaches here.
+            card.setOnClickListener { selectTier(tier) }
+            findViewById<View>(b.viewId).setOnClickListener { viewPdf(file) }
+            rows[tier] = TierRow(card, findViewById(b.radioId))
+        }
+        tierRows = rows
+        // Default selection: the tier picked before a rotation
+        // if it built, else Compressed first, then Original,
+        // then Extreme — whichever built. Selection never
+        // points at a hidden/missing file.
+        val def = restoredTier?.takeIf { byTier[it] != null }
+            ?: listOf(Tier.COMPRESSED, Tier.ORIGINAL, Tier.EXTREME)
+                .firstOrNull { byTier[it] != null }
+        restoredTier = null
+        if (def != null) selectTier(def)
+    }
+
+    /** Select a tier: Sky Blue 2dp border + light tint +
+     *  filled radio on the chosen card, plain 1dp border +
+     *  hollow radio on the rest. A tier that did not build
+     *  can never be selected. */
+    private fun selectTier(tier: Tier) {
+        if (built.toMap()[tier] == null) return
+        selectedTier = tier
+        val density = resources.displayMetrics.density
+        for ((t, views) in tierRows) {
+            val selected = (t == tier)
+            views.card.strokeWidth = ((if (selected) 2 else 1) * density).toInt()
+            views.card.strokeColor = getColor(
+                if (selected) R.color.scanner_sky_blue else R.color.hakunaa_outline
+            )
+            views.card.setCardBackgroundColor(
+                if (selected) Color.parseColor("#E1F3FE") else Color.WHITE
+            )
+            views.radio.setImageResource(
+                if (selected) R.drawable.ic_radio_checked
+                else R.drawable.ic_radio_unchecked
+            )
+        }
+    }
+
+    /** Preview one built tier in an external PDF viewer (the
+     *  app has no built-in PDF reader). Mirrors
+     *  FilesActivity.viewFile: FileProvider URI, no chooser
+     *  wrapper — opens straight in the default viewer.
+     *  View never changes the selection and never saves. */
+    private fun viewPdf(file: File) {
+        try {
+            val uri = FileProvider.getUriForFile(
+                this, "${packageName}.fileprovider", file
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/pdf")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(intent)
+        } catch (_: Throwable) {
+            Toast.makeText(this, "No app can open PDF files", Toast.LENGTH_SHORT).show()
         }
     }
 
