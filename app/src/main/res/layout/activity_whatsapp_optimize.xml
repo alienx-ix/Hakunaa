@@ -620,9 +620,10 @@
                             android:textSize="13sp"
                             android:visibility="gone" />
 
-                        <!-- View the optimized PDF in an external
-                             viewer (PDF only — video plays in-app,
-                             photos preview above). -->
+                        <!-- View the optimized result (all three
+                             kinds, same button): PDF in an external
+                             viewer, video in the in-app player,
+                             photo fullscreen. Label is set in code. -->
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnViewResult"
                             style="@style/Widget.Material3.Button.OutlinedButton"

@@ -1,8 +1,11 @@
 package com.hakunaa.app.whatsapp
 
+import android.app.Dialog
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Typeface
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
@@ -11,6 +14,7 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.webkit.MimeTypeMap
 import android.widget.Button
 import android.widget.FrameLayout
@@ -25,6 +29,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
 import com.google.android.material.appbar.MaterialToolbar
+import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.hakunaa.app.R
 import com.hakunaa.app.core.CacheManager
@@ -60,7 +65,8 @@ import com.hakunaa.app.core.StatusBar
  * Pick (three pick cards + limits card) → Detail (preview card
  * on top, file card + target chip, status / progress) → Result
  * (before/after sizes on a card, Share + Save in the bottom
- * bar, View for PDFs). Functional fixes in this version:
+ * bar, View for all three kinds — PDF in an external viewer,
+ * video in the in-app player, photo fullscreen). Functional fixes in this version:
  * - H14: optimizeImage / optimizePdf threads are try/catch
  *   guarded — no more stuck "Optimizing…" on failure.
  * - H15: header Back, bottom-bar Back and system Back all run
@@ -108,6 +114,9 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
     private var readingPick = false
     /** A save is running on a background thread (double-tap guard). */
     private var saving = false
+    /** The themed "Result not saved yet?" confirm dialog — kept
+     *  so a second Back press cannot stack a second one. */
+    private var unsavedDialog: Dialog? = null
     /** Step-1 resize intermediate (optimizeImage only) — deleted
      *  as soon as the result is chosen (L-F2). */
     private var resizeIntermediate: File? = null
@@ -124,6 +133,11 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
     private var fullScreenRoot: FrameLayout? = null
     private var fullScreenPlayer: ExoVideoView? = null
     private val playerHandler = Handler(Looper.getMainLooper())
+
+    // Full-screen in-app image viewer (result View for photos).
+    private var fullScreenImageRoot: FrameLayout? = null
+    private var fullScreenImageBitmap: android.graphics.Bitmap? = null
+    private var fullScreenImageToken = 0
 
     // v0.1.255: two-screen flow — Pick screen vs Detail screen.
     // Picking a file goes to the Detail screen (no scrolling to
@@ -239,6 +253,10 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
             closeFullScreenPlayer()
             return
         }
+        if (fullScreenImageRoot != null) {
+            closeFullScreenImage()
+            return
+        }
         if (optimizing) {
             // v0.1.260 (audit H22): Back DURING Optimize used
             // to drop to the Pick screen while the run kept
@@ -258,15 +276,113 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
             // result used to drop to the Pick screen and lose
             // it (Save / Share unreachable). Ask first — the
             // file stays in Cache either way.
-            androidx.appcompat.app.AlertDialog.Builder(this@WhatsAppOptimizeActivity)
-                .setTitle("Result not saved yet?")
-                .setMessage("Go back and lose this optimized file? It stays in Files → Cache, but you will need to optimize again to save or share it from here.")
-                .setPositiveButton("Leave") { _, _ -> showPickScreen() }
-                .setNegativeButton("Stay", null)
-                .show()
+            showUnsavedResultDialog()
             return
         }
         if (showingDetail) showPickScreen() else finish()
+    }
+
+    /** "Result not saved yet?" confirm — themed to match this
+     *  screen (WhatsApp green, rounded card, bottom-bar-style
+     *  buttons), built the same programmatic-card way as
+     *  PdfExport's Saved popup. The plain AlertDialog.Builder
+     *  used before rendered as a default white card with BLUE
+     *  text buttons that did not match the green screen behind
+     *  it (user report, v0.1.272 phone test).
+     *  Wording and behaviour are unchanged: Stay dismisses and
+     *  keeps the result; Leave drops to the Pick screen (the
+     *  file stays in Files → Cache); Back / outside tap = Stay. */
+    private fun showUnsavedResultDialog() {
+        if (unsavedDialog?.isShowing == true) return
+        if (!isAlive()) return
+        val density = resources.displayMetrics.density
+        val accent = getColor(R.color.whatsapp_green_dark)
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.setCancelable(true)
+        val outer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((24 * density).toInt(), 0, (24 * density).toInt(), 0)
+        }
+        val card = MaterialCardView(this).apply {
+            radius = 20f * density
+            cardElevation = 8f * density
+            setCardBackgroundColor(getColor(R.color.hakunaa_surface))
+        }
+        val inner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(
+                (24 * density).toInt(), (24 * density).toInt(),
+                (24 * density).toInt(), (20 * density).toInt()
+            )
+        }
+        val title = TextView(this).apply {
+            text = "Result not saved yet?"
+            textSize = 18f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(getColor(R.color.hakunaa_text))
+        }
+        val message = TextView(this).apply {
+            text = "Go back and lose this optimized file? It stays in Files → Cache, but you will need to optimize again to save or share it from here."
+            textSize = 15f
+            setTextColor(getColor(R.color.hakunaa_text_secondary))
+            setPadding(0, (12 * density).toInt(), 0, 0)
+        }
+        val buttons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, (20 * density).toInt(), 0, 0)
+        }
+        fun actionButton(text: String, filled: Boolean): MaterialButton {
+            return MaterialButton(this).apply {
+                this.text = text
+                cornerRadius = (12 * density).toInt()
+                layoutParams = LinearLayout.LayoutParams(
+                    0, (48 * density).toInt(), 1f
+                ).apply {
+                    marginStart = (6 * density).toInt()
+                    marginEnd = (6 * density).toInt()
+                }
+                if (filled) {
+                    setTextColor(getColor(android.R.color.white))
+                    backgroundTintList = ColorStateList.valueOf(accent)
+                } else {
+                    setTextColor(accent)
+                    backgroundTintList = ColorStateList.valueOf(getColor(R.color.hakunaa_surface))
+                    strokeColor = ColorStateList.valueOf(accent)
+                    strokeWidth = (1 * density).toInt()
+                }
+            }
+        }
+        val stayBtn = actionButton("Stay", true)
+        val leaveBtn = actionButton("Leave", false)
+        stayBtn.setOnClickListener { dialog.dismiss() }
+        leaveBtn.setOnClickListener {
+            dialog.dismiss()
+            showPickScreen()
+        }
+        buttons.addView(stayBtn)
+        buttons.addView(leaveBtn)
+        inner.addView(title)
+        inner.addView(message)
+        inner.addView(buttons)
+        card.addView(inner)
+        outer.addView(card)
+        dialog.setContentView(outer)
+        dialog.window?.setLayout(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        dialog.setOnDismissListener { unsavedDialog = null }
+        unsavedDialog = dialog
+        try {
+            dialog.show()
+        } catch (_: Throwable) {
+            // The popup could not be shown (e.g. the screen is
+            // going away): stay on the result screen — never
+            // drop a result the user did not confirm leaving.
+            unsavedDialog = null
+        }
     }
 
     override fun onPause() {
@@ -291,6 +407,8 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         // it for cache expiry.
         dropResizeIntermediate()
         closeFullScreenPlayer()
+        closeFullScreenImage()
+        unsavedDialog?.dismiss()
         super.onDestroy()
     }
 
@@ -814,8 +932,19 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         // Save.
         findViewById<ImageView>(R.id.ivPreview).visibility = View.GONE
         findViewById<ImageView>(R.id.ivPlayOverlay).visibility = View.GONE
-        findViewById<View>(R.id.btnViewResult).visibility =
-            if (kind == Kind.PDF) View.VISIBLE else View.GONE
+        // v0.1.273: View for ALL three kinds, same button, same
+        // place, same pill style — PDF opens in an external
+        // viewer, video plays in-app, photo opens fullscreen.
+        // (Before this it was PDF-only; image/video results had
+        // no View button at all — user report, v0.1.272 test.)
+        findViewById<Button>(R.id.btnViewResult).apply {
+            visibility = View.VISIBLE
+            text = when (kind) {
+                Kind.PDF -> "View PDF"
+                Kind.VIDEO -> "View video"
+                Kind.IMAGE -> "View photo"
+            }
+        }
         showResultPreview(out, kind)
         findViewById<View>(R.id.resultInfo).visibility = View.VISIBLE
         // v0.1.272: no-scroll result screen — the target chip and
@@ -949,22 +1078,118 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         }.start()
     }
 
-    /** View the optimized PDF in an external viewer (PdfExport
-     *  View-button pattern — the app has no built-in PDF reader).
-     *  View never changes the result and never saves. */
+    /** View the optimized result (the result card's View button
+     *  — same place and pill style for all three kinds).
+     *  PDF opens in an external viewer (PdfExport View-button
+     *  pattern — the app has no built-in PDF reader); video
+     *  plays in the in-app fullscreen player; photo opens in
+     *  the in-app fullscreen image viewer. Always the RESULT
+     *  file, never the original input. View never changes the
+     *  result and never saves. */
     private fun viewResult() {
         val out = resultFile ?: return
-        if (resultKind != Kind.PDF) return
-        try {
-            val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", out)
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/pdf")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            startActivity(intent)
-        } catch (_: Throwable) {
-            toast("No app can open PDF files")
+        if (!out.exists()) {
+            toast("Couldn't open this file")
+            return
         }
+        when (resultKind) {
+            Kind.PDF -> {
+                try {
+                    val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", out)
+                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, "application/pdf")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    startActivity(intent)
+                } catch (_: Throwable) {
+                    toast("No app can open PDF files")
+                }
+            }
+            Kind.VIDEO -> playVideo(out)
+            Kind.IMAGE -> showFullScreenImage(out)
+            null -> return
+        }
+    }
+
+    /** Full-screen view of the optimized PHOTO (result View
+     *  button). A plain black overlay like the video player —
+     *  no zoom, tap anywhere, X, or Back to close. Decodes
+     *  EXIF-aware on a background thread (the result is at
+     *  most 1600 px, so a 1600 cap shows it full quality); a
+     *  stale decode recycles its bitmap and paints nothing. */
+    private fun showFullScreenImage(file: File) {
+        if (!isAlive()) return
+        closeFullScreenPlayer()
+        closeFullScreenImage()
+        val token = ++fullScreenImageToken
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            isClickable = true
+            isFocusable = true
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        val image = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            adjustViewBounds = true
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+        root.addView(image)
+        val close = TextView(this).apply {
+            text = "✕"
+            textSize = 24f
+            setTextColor(Color.WHITE)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            ).apply { gravity = Gravity.TOP or Gravity.START }
+        }
+        root.addView(close)
+        root.setOnClickListener { closeFullScreenImage() }
+        close.setOnClickListener { closeFullScreenImage() }
+        (findViewById<View>(android.R.id.content) as ViewGroup).addView(root)
+        fullScreenImageRoot = root
+        Thread {
+            val bitmap = try {
+                FileUtils.decodeBitmapWithExif(file.absolutePath, 1600)
+            } catch (_: Throwable) {
+                null
+            }
+            runOnUiThread {
+                if (!isAlive() || token != fullScreenImageToken || fullScreenImageRoot !== root) {
+                    bitmap?.let { try { if (!it.isRecycled) it.recycle() } catch (_: Throwable) { } }
+                    return@runOnUiThread
+                }
+                if (bitmap == null) {
+                    toast("Couldn't open this image")
+                    closeFullScreenImage()
+                    return@runOnUiThread
+                }
+                fullScreenImageBitmap = bitmap
+                image.setImageBitmap(bitmap)
+            }
+        }.start()
+    }
+
+    private fun closeFullScreenImage() {
+        val root = fullScreenImageRoot ?: return
+        // Invalidate any decode still running for this viewer.
+        fullScreenImageToken++
+        fullScreenImageRoot = null
+        try {
+            (findViewById<View>(android.R.id.content) as ViewGroup).removeView(root)
+        } catch (_: Throwable) {
+        }
+        fullScreenImageBitmap?.let {
+            try { if (!it.isRecycled) it.recycle() } catch (_: Throwable) { }
+        }
+        fullScreenImageBitmap = null
     }
 
     /** Real MIME for an extension — MimeTypeMap first, kind
@@ -1031,6 +1256,7 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
     /** In-app full-screen video player (ExoPlayer, same as Video Tools). */
     private fun playVideo(file: File) {
         closeFullScreenPlayer()
+        closeFullScreenImage()
         val uri = Uri.fromFile(file)
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
