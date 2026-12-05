@@ -9093,6 +9093,10 @@ class VideoToolsActivity : AppCompatActivity() {
     // notification), so the notification reliably appears.
     private var singleNotifActive = false
     private var singleNotifText = "Compressing video…"
+    // v0.1.269: true only when the plain-notification fallback
+    // is the one showing (service start failed) — hide() then
+    // cancels it; false when the service owns the notification.
+    private var singleNotifFallback = false
     // v0.1.267: "done" notification id (plain notification, posted
     // only when an encode finishes while the app is backgrounded).
     private val doneNotifId = 4103
@@ -9702,13 +9706,102 @@ class VideoToolsActivity : AppCompatActivity() {
         requestCompressNotifPermission()
         try {
             SingleCompressService.start(this, text)
-        } catch (_: Throwable) {
+            singleNotifFallback = false
+        } catch (t: Throwable) {
+            // v0.1.269 (user report 2026-12-04 20:35 IST:
+            // "Notification permissions kotutha first time
+            // mattu.. Notifications varala" — Convert test):
+            // if the service fails to start for ANY reason, the
+            // old try/catch swallowed it silently — no
+            // notification, no error. Fall back to the plain
+            // NotificationManager post (v0.1.245 behaviour) so
+            // the user ALWAYS sees the progress; background
+            // protection is lost in that case, but visibility
+            // is not. The failure is also logged for diagnosis.
+            android.util.Log.e("Hakunaa", "SingleCompressService start failed, falling back to plain notification", t)
+            singleNotifFallback = true
+            postPlainSingleNotification(text)
         }
+        verifySingleNotificationShown()
+    }
+
+    // v0.1.269: VERIFY the notification actually appeared (user
+    // 2026-12-04 20:46 IST: "Notification perfect a work
+    // aaganum.. Enanu analyze pani Fix panu"). The 20:35 report
+    // (Convert, permission granted, no notification on first run,
+    // correct after app close + retry) had NO visible error —
+    // a service-start failure is swallowed silently. 2s after
+    // start, if the encode is still running and the service is
+    // NOT alive and the 4102 notification is not among the
+    // active ones, post the plain fallback. The isRunning guard
+    // means a slow service start never triggers a duplicate;
+    // hide() stops the service first, so the fallback cancel
+    // there can never remove a live service notification.
+    private fun verifySingleNotificationShown() {
+        Handler(Looper.getMainLooper()).postDelayed({
+            if (!singleNotifActive) return@postDelayed
+            if (SingleCompressService.isRunning()) return@postDelayed
+            try {
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                val showing = nm.activeNotifications.any { it.id == 4102 }
+                if (!showing) {
+                    android.util.Log.e("Hakunaa", "Single notification not showing after 2s, posting plain fallback")
+                    singleNotifFallback = true
+                    postPlainSingleNotification(singleNotifText)
+                }
+            } catch (_: Throwable) {
+            }
+        }, 2000)
     }
     private fun hideSingleCompressNotification() {
         singleNotifActive = false
         try {
             SingleCompressService.stop(this)
+        } catch (_: Throwable) {
+        }
+        // Only cancel the plain post when the fallback was the
+        // one showing — cancelling the service's own foreground
+        // notification ID while it runs can break the service.
+        if (singleNotifFallback) {
+            singleNotifFallback = false
+            try {
+                (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(4102)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    // v0.1.269: plain-notification fallback for the single
+    // compress notification (see the catch in
+    // showSingleCompressNotification). Same channel / ID / text
+    // as the service notification, static text (no live % —
+    // the % path lives in the service).
+    private fun postPlainSingleNotification(text: String) {
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val channel = NotificationChannel(
+                    "hakunaa_compress", "Compress",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                )
+                nm.createNotificationChannel(channel)
+            }
+            val intent = Intent(this, VideoToolsActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pi = PendingIntent.getActivity(
+                this, 0, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val notif = NotificationCompat.Builder(this, "hakunaa_compress")
+                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setContentTitle("Hakunaa — Compress Video")
+                .setContentText(text)
+                .setContentIntent(pi)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .build()
+            nm.notify(4102, notif)
         } catch (_: Throwable) {
         }
     }

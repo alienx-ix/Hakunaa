@@ -56,6 +56,9 @@ class SingleCompressService : Service() {
             }
         }
 
+        /** True while the service is alive (started, not yet destroyed). */
+        fun isRunning(): Boolean = instance != null
+
         fun start(context: Context, text: String) {
             val intent = Intent(context, SingleCompressService::class.java).apply {
                 putExtra(EXTRA_TEXT, text)
