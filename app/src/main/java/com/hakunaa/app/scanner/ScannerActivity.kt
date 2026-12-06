@@ -607,16 +607,49 @@ class ScannerActivity : AppCompatActivity() {
         try { scannerDraftFile().delete() } catch (_: Throwable) { }
     }
 
-    private fun loadScannerDraft() {
+    /** One parsed scanner draft (H-3): the name, the mode,
+     *  and the pages that still exist on disk. */
+    private data class ParsedScannerDraft(
+        val name: String,
+        val mode: Mode?,
+        val pages: List<File>,
+        val raws: Map<String, String>
+    )
+
+    /** A draft header line (H-3): only the headers the
+     *  writer ever emits. A document name that starts with
+     *  "#" is NOT a header — only "#mode=" is one here. */
+    private fun isScannerDraftHeader(line: String) =
+        line.startsWith("#mode=")
+
+    /** Parse the draft file BY POSITION (H-3): line 0 is
+     *  the document name even when it is EMPTY (the writer
+     *  writes "" when no name was ever set — captures and
+     *  imports never set one), then the "#mode=" header,
+     *  then one "page|raw" line per page. The old loader
+     *  filtered out empty lines, so the empty line 0
+     *  vanished, "#mode=BATCH" became the name, and the
+     *  mode was lost. A file written by the OLD (buggy)
+     *  version has "#mode=..." as its line 0 already — the
+     *  header check below treats that as a nameless draft
+     *  and parses the headers from line 0, so an upgrade
+     *  mid-draft still loads correctly. */
+    private fun parseScannerDraft(): ParsedScannerDraft? {
         try {
             val file = scannerDraftFile()
-            if (!file.exists()) return
-            val lines = file.readLines().filter { it.isNotEmpty() }
-            if (lines.isEmpty()) return
+            if (!file.exists()) return null
+            val lines = file.readLines()
+            if (lines.isEmpty()) return null
+            var start = 0
+            var name = ""
+            if (!isScannerDraftHeader(lines[0])) {
+                name = lines[0]
+                start = 1
+            }
+            var draftMode: Mode? = null
             val restored = mutableListOf<File>()
             val raws = mutableMapOf<String, String>()
-            var draftMode: Mode? = null
-            for (line in lines.drop(1)) {
+            for (line in lines.drop(start)) {
                 if (line.startsWith("#mode=")) {
                     try { draftMode = Mode.valueOf(line.substring(6)) } catch (_: Throwable) { }
                     continue
@@ -628,14 +661,42 @@ class ScannerActivity : AppCompatActivity() {
                 restored.add(page)
                 raws[page.absolutePath] = line.substring(sep + 1)
             }
-            if (restored.isEmpty()) return
-            docName = lines[0].ifEmpty { docName }
-            draftMode?.let { mode = it }
-            pages.clear()
-            pages.addAll(restored)
-            rawPaths.clear()
-            rawPaths.putAll(raws)
+            return ParsedScannerDraft(name, draftMode, restored, raws)
         } catch (_: Throwable) {
+            return null
+        }
+    }
+
+    private fun loadScannerDraft() {
+        val draft = parseScannerDraft() ?: return
+        // S-M5: the header settings apply even when no pages
+        // restore — a mode set before the first capture must
+        // survive a background kill, not reset to Batch.
+        if (draft.name.isNotEmpty()) docName = draft.name
+        draft.mode?.let { mode = it }
+        if (draft.pages.isEmpty()) return
+        pages.clear()
+        pages.addAll(draft.pages)
+        rawPaths.clear()
+        rawPaths.putAll(draft.raws)
+    }
+
+    /** S-M4: on recreation the bundle is frozen at
+     *  onSaveInstanceState time, but the import thread keeps
+     *  writing the draft after that — pages imported in that
+     *  window are in the draft, not the bundle. Merge any
+     *  draft-only pages (bundle order first, then the draft's
+     *  extras in draft order, never duplicated by path).
+     *  With no import in flight the draft and the bundle
+     *  hold the same pages, so the merge adds nothing and
+     *  the restore is exactly as before. */
+    private fun mergeDraftPages() {
+        val draft = parseScannerDraft() ?: return
+        val known = pages.map { it.absolutePath }.toSet()
+        for (page in draft.pages) {
+            if (page.absolutePath in known) continue
+            pages.add(page)
+            draft.raws[page.absolutePath]?.let { rawPaths[page.absolutePath] = it }
         }
     }
 
@@ -698,6 +759,11 @@ class ScannerActivity : AppCompatActivity() {
                     ).show()
                     return@registerForActivityResult
                 }
+                // H-5: count the pages actually replaced, so
+                // a partial Enhance can be reported (below) —
+                // applyEnhancedPages returns true for a subset
+                // too, and Enhance skips failed pages silently.
+                val beforeEnhance = pages.toList()
                 val applied = applyEnhancedPages(enhanced, sources)
                 var placed = applied
                 if (!applied && pages.size == 1) {
@@ -726,6 +792,22 @@ class ScannerActivity : AppCompatActivity() {
                         Toast.LENGTH_SHORT
                     ).show()
                     return@registerForActivityResult
+                }
+                // H-5: a partial Enhance used to proceed to
+                // Pages silently, with a mix of enhanced and
+                // raw pages. Say how many pages kept the
+                // original, like Pages does (S-M8) — and
+                // still proceed. Full success shows no toast.
+                val replacedCount = pages.indices.count {
+                    pages[it] != beforeEnhance.getOrNull(it)
+                }
+                if (replacedCount < pages.size) {
+                    val kept = pages.size - replacedCount
+                    Toast.makeText(
+                        this,
+                        "Enhanced $replacedCount of ${pages.size} pages — $kept page(s) kept the original",
+                        Toast.LENGTH_LONG
+                    ).show()
                 }
                 docName = result.data?.getStringExtra("doc_name") ?: docName
                 saveScannerDraft()
@@ -933,6 +1015,10 @@ class ScannerActivity : AppCompatActivity() {
             savedInstanceState.getString("mode")?.let {
                 try { mode = Mode.valueOf(it) } catch (_: Throwable) { }
             }
+            // S-M4: the import thread may have written pages
+            // to the draft after this bundle was frozen —
+            // merge those in instead of dropping them.
+            mergeDraftPages()
         } else {
             loadScannerDraft()
         }
@@ -2368,11 +2454,13 @@ class ScannerActivity : AppCompatActivity() {
             Toast.makeText(this, "Scan at least one page first", Toast.LENGTH_SHORT).show()
             return
         }
-        savePdfInFlight = true
         // Batch: Done goes to the Filter (Enhance) section
         // directly — not to the Pages / save screen. Single:
         // straight to export (it already went through Enhance
-        // after its one capture).
+        // after its one capture). The flag is set by the
+        // launch itself — openBatchEnhance sets it, and
+        // saveAsPdf sets it — so a second entry through
+        // either path sees it set (S-M3).
         if (mode == Mode.BATCH) openBatchEnhance(fromThumbnail) else saveAsPdf()
     }
 
@@ -2495,10 +2583,21 @@ class ScannerActivity : AppCompatActivity() {
     }
 
     private fun saveAsPdf() {
+        // S-M3: guard the launch itself — the Single fly
+        // animation's onLanded calls this directly, while an
+        // Export tap during that 450 ms animation goes
+        // through onSavePdfClicked, so both could launch
+        // Export and stack two export screens. The flag is
+        // set here (before the launch) and cleared when the
+        // Export screen returns (exportLauncher) — never on
+        // the empty-pages early return below, so a later
+        // legitimate Export still works.
+        if (savePdfInFlight) return
         if (pages.isEmpty()) {
             Toast.makeText(this, "Scan at least one page first", Toast.LENGTH_SHORT).show()
             return
         }
+        savePdfInFlight = true
         // Export opens as its OWN SCREEN (PdfExportActivity).
         // While it is open this activity stops, CameraX releases
         // the camera, and no scan runs in the background.
@@ -2509,6 +2608,13 @@ class ScannerActivity : AppCompatActivity() {
             ArrayList(pages.map { it.absolutePath })
         )
         intent.putExtra(PdfExportActivity.EXTRA_DOC_NAME, name)
-        exportLauncher.launch(intent)
+        try {
+            exportLauncher.launch(intent)
+        } catch (_: Throwable) {
+            // The launch failed — clear the guard so Export
+            // can be tried again instead of staying blocked.
+            savePdfInFlight = false
+            Toast.makeText(this, "Couldn't open the export screen — try again", Toast.LENGTH_SHORT).show()
+        }
     }
 }

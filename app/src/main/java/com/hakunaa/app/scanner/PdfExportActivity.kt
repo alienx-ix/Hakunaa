@@ -134,6 +134,10 @@ class PdfExportActivity : AppCompatActivity() {
     private val sessionTag = System.currentTimeMillis().toString()
     private var sessionFiles: List<File> = emptyList()
     @Volatile private var buildCancelled = false
+    /** H-4: the pages this export was built from, kept so a
+     *  retry can rebuild the tiers if a tier file is gone
+     *  (instead of failing forever on a deleted file). */
+    private var exportPages: List<File> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -160,6 +164,8 @@ class PdfExportActivity : AppCompatActivity() {
             return
         }
         pageCount = pages.size
+        // H-4: keep the pages for a rebuild-on-retry (below).
+        exportPages = pages
 
         // Restore after rotation (M-S8): a finished build
         // comes back with its files and shows the options
@@ -170,6 +176,12 @@ class PdfExportActivity : AppCompatActivity() {
         savedInstanceState?.let { state ->
             safeName = state.getString("safe_name", safeName)
             pageCount = state.getInt("page_count", pageCount)
+            // H-4: the pages, so a rebuild-on-retry works
+            // after a recreation too (not just in this
+            // instance).
+            state.getStringArrayList("export_pages")?.let { saved ->
+                exportPages = saved.map { File(it) }.filter { it.exists() }
+            }
             sessionFiles = state.getStringArrayList("session_files")
                 ?.map { File(it) }?.filter { it.exists() } ?: emptyList()
             val restored = state.getStringArrayList("built")?.mapNotNull { entry ->
@@ -245,6 +257,11 @@ class PdfExportActivity : AppCompatActivity() {
         )
         outState.putString("safe_name", safeName)
         outState.putInt("page_count", pageCount)
+        // H-4: the pages, so a rebuild-on-retry works after a
+        // recreation too.
+        outState.putStringArrayList(
+            "export_pages", ArrayList(exportPages.map { it.absolutePath })
+        )
         selectedTier?.let { outState.putString("selected_tier", it.name) }
         // A save that already succeeded: restore the popup
         // for it after a rotation (never re-save).
@@ -268,12 +285,17 @@ class PdfExportActivity : AppCompatActivity() {
                 )
                 sessionFiles = variants.map { it.second }
                 val done = mutableListOf<Pair<Tier, File>>()
+                // P-M1: the tier builders return ImagePdfResult
+                // (ok + the pages they had to skip) — aggregate
+                // the skipped pages across tiers and report them
+                // once, after the loop.
+                val skipped = mutableListOf<String>()
                 for ((tier, file) in variants) {
                     // M-S5: stop early if this screen is gone —
                     // a backing-out build must not keep writing
                     // files (or post results) for a dead screen.
                     if (buildCancelled || isFinishing || isDestroyed) return@Thread
-                    val ok = when (tier) {
+                    val result = when (tier) {
                         Tier.ORIGINAL -> PdfTools.imageToPdfOriginal(pages, file)
                         Tier.COMPRESSED -> PdfTools.imageToPdfOptimized(pages, file)
                         Tier.EXTREME -> PdfTools.imageToPdfExtreme(pages, file)
@@ -282,7 +304,8 @@ class PdfExportActivity : AppCompatActivity() {
                         try { file.delete() } catch (_: Throwable) { }
                         return@Thread
                     }
-                    if (ok && file.exists()) done.add(tier to file)
+                    skipped.addAll(result.skipped)
+                    if (result.ok && file.exists()) done.add(tier to file)
                 }
                 runOnUiThread {
                     if (buildCancelled || isFinishing || isDestroyed) return@runOnUiThread
@@ -292,6 +315,18 @@ class PdfExportActivity : AppCompatActivity() {
                         return@runOnUiThread
                     }
                     built = done
+                    // P-M1: one toast for the whole build, only
+                    // when a page was actually skipped. The
+                    // same page can be skipped by every tier,
+                    // so count distinct pages, not tier reports.
+                    val skippedPages = skipped.distinct()
+                    if (skippedPages.isNotEmpty()) {
+                        Toast.makeText(
+                            this,
+                            "${skippedPages.size} page(s) couldn't be added to the PDF",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                     showOptions()
                 }
             } catch (_: Throwable) {
@@ -350,6 +385,28 @@ class PdfExportActivity : AppCompatActivity() {
                 .firstOrNull { byTier[it] != null }
         restoredTier = null
         if (def != null) selectTier(def)
+        // L-3: a rebuild (H-4) ends here — the Save button is
+        // usable again. (On a first build it was never disabled.)
+        setSaveButtonIdle()
+    }
+
+    /** L-3: the Save button's state while a save is running
+     *  (disabled + "Saving…") versus idle ("Save Selected").
+     *  Every exit from saving restores the idle state — see
+     *  saveChosen's failure paths, waitForSaveOutcome's
+     *  timeout, and adoptSaved. */
+    private fun setSaveButtonSaving() {
+        findViewById<MaterialButton>(R.id.btnSaveSelected).apply {
+            isEnabled = false
+            text = "Saving…"
+        }
+    }
+
+    private fun setSaveButtonIdle() {
+        findViewById<MaterialButton>(R.id.btnSaveSelected).apply {
+            isEnabled = true
+            text = "Save Selected"
+        }
     }
 
     /** Select a tier: Sky Blue 2dp border + light tint +
@@ -367,7 +424,11 @@ class PdfExportActivity : AppCompatActivity() {
                 if (selected) R.color.scanner_sky_blue else R.color.hakunaa_outline
             )
             views.card.setCardBackgroundColor(
-                if (selected) Color.parseColor("#E1F3FE") else Color.WHITE
+                // L-6: the app surface colour, not hardcoded
+                // white — identical on today's light theme
+                // (hakunaa_surface is #FFFFFF), and correct if
+                // a dark theme ever applies to this screen.
+                if (selected) Color.parseColor("#E1F3FE") else getColor(R.color.hakunaa_surface)
             )
             views.radio.setImageResource(
                 if (selected) R.drawable.ic_radio_checked
@@ -399,10 +460,42 @@ class PdfExportActivity : AppCompatActivity() {
     private fun saveChosen(tier: Tier, chosen: File) {
         // Prevent double taps saving twice.
         if (finished || saving) return
+        // H-4: the tier file is gone — the old instance's
+        // save thread deleted it before its outcome was
+        // adopted (a slow save + a poll timeout, or a second
+        // recreation). Rebuild the tiers instead of failing
+        // forever on a deleted file; the pages are still
+        // here, so the export is recoverable. While the
+        // rebuild runs the Save button is disabled (built is
+        // empty, and showOptions re-enables it when the
+        // rebuild lands).
+        if (!chosen.exists()) {
+            if (exportPages.isEmpty()) {
+                Toast.makeText(this, "Couldn't make the PDF — try again", Toast.LENGTH_SHORT).show()
+                return
+            }
+            finished = false
+            saving = false
+            built = emptyList()
+            selectedTier = null
+            findViewById<View>(R.id.layoutPreparing).visibility = View.VISIBLE
+            findViewById<View>(R.id.layoutOptions).visibility = View.GONE
+            findViewById<MaterialButton>(R.id.btnSaveSelected).apply {
+                isEnabled = false
+                text = "Preparing…"
+            }
+            Toast.makeText(this, "Rebuilding PDF — please wait", Toast.LENGTH_SHORT).show()
+            buildVariants(exportPages)
+            return
+        }
         finished = true
         saving = true
         savingTier = tier
         savingSize = chosen.length()
+        // L-3: disable the Save button and show "Saving…"
+        // on it while the save runs (the guard above used
+        // to ignore taps silently, with no feedback).
+        setSaveButtonSaving()
         // S-H1: drop any stale receipt from an earlier save —
         // the receipt below must belong to THIS save only.
         clearSaveReceipt()
@@ -420,13 +513,15 @@ class PdfExportActivity : AppCompatActivity() {
                     // drop the save entirely (and a retry then
                     // made a second MediaStore copy).
                     writeSaveReceipt(uri, outName, size)
-                    // S-H6: delete the temps only after a
-                    // SUCCESSFUL save — the old code deleted
-                    // them before checking the result, so a
-                    // failed save left the user with nothing
-                    // to retry with (the tier file was gone,
-                    // and `built` still listed it).
-                    deleteTemps()
+                    // H-4: do NOT delete the temps here. The
+                    // runOnUiThread callback below may never
+                    // run (a recreation drops it), and a
+                    // recreated instance polling past ~10 s
+                    // would then find its tier file gone and
+                    // fail every retry. The temps are deleted
+                    // only once the outcome is adopted — in
+                    // the callback below, or by the adopting
+                    // instance (adoptSaved).
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
                         saving = false
@@ -434,6 +529,7 @@ class PdfExportActivity : AppCompatActivity() {
                         savedUri = uri
                         savedFileName = outName
                         savedSizeBytes = size
+                        deleteTemps()
                         showSavedDialog()
                     }
                 } else {
@@ -441,6 +537,10 @@ class PdfExportActivity : AppCompatActivity() {
                         if (isFinishing || isDestroyed) return@runOnUiThread
                         finished = false
                         saving = false
+                        // L-3: the button comes back on every
+                        // failure path — a stuck-disabled Save
+                        // button is worse than a double tap.
+                        setSaveButtonIdle()
                         Toast.makeText(this, "Save failed — try again", Toast.LENGTH_SHORT).show()
                     }
                 }
@@ -449,6 +549,8 @@ class PdfExportActivity : AppCompatActivity() {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     finished = false
                     saving = false
+                    // L-3: see above — re-enable on failure.
+                    setSaveButtonIdle()
                     Toast.makeText(this, "Save failed — try again", Toast.LENGTH_SHORT).show()
                 }
             }
@@ -495,21 +597,27 @@ class PdfExportActivity : AppCompatActivity() {
      *  insert time, before the copy finishes). Matched by
      *  name + size, and only inside Documents/Hakunaa, so
      *  an older same-name file is not mistaken for this
-     *  save. Null when no such row exists yet. */
+     *  save. Null when no such row exists yet. L-8: rows
+     *  are read newest-first (DATE_MODIFIED DESC), so when
+     *  several same-name+same-size files exist, the most
+     *  recent one — this save — is adopted, not an older
+     *  copy that happens to come first. */
     private fun findSavedUri(displayName: String, sizeBytes: Long): Uri? {
         return try {
             val collection =
                 MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
             val projection = arrayOf(
                 MediaStore.MediaColumns._ID,
-                MediaStore.MediaColumns.RELATIVE_PATH
+                MediaStore.MediaColumns.RELATIVE_PATH,
+                MediaStore.MediaColumns.DATE_MODIFIED
             )
             val selection =
                 "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND " +
                     "${MediaStore.MediaColumns.SIZE}=? AND " +
                     "${MediaStore.MediaColumns.IS_PENDING}=0"
             val args = arrayOf(displayName, sizeBytes.toString())
-            contentResolver.query(collection, projection, selection, args, null)?.use { cursor ->
+            val sortOrder = "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+            contentResolver.query(collection, projection, selection, args, sortOrder)?.use { cursor ->
                 val idIndex = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
                 val pathIndex = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
                 while (cursor.moveToNext()) {
@@ -536,7 +644,9 @@ class PdfExportActivity : AppCompatActivity() {
      *  with the tier file still intact (see S-H6). */
     private fun waitForSaveOutcome() {
         saveWaitAttempts = 0
-        findViewById<View>(R.id.btnSaveSelected).isEnabled = false
+        // L-3: the Save button shows the save in progress
+        // while this instance waits for the old one's outcome.
+        setSaveButtonSaving()
         Toast.makeText(this, "Finishing save — please wait", Toast.LENGTH_SHORT).show()
         val check = object : Runnable {
             override fun run() {
@@ -553,9 +663,29 @@ class PdfExportActivity : AppCompatActivity() {
                 }
                 saveWaitAttempts++
                 if (saveWaitAttempts >= 20) {
+                    // H-4: the save may have landed between
+                    // the check above and this timeout — look
+                    // once more before giving up, so a slow
+                    // save is adopted instead of retried into
+                    // a second copy. Only then clear any stale
+                    // receipt, so it can never be adopted by a
+                    // later retry as if it belonged to it.
+                    clearSaveReceipt()
+                    val lateReceipt = readSaveReceipt()
+                    if (lateReceipt != null) {
+                        adoptSaved(lateReceipt.first, lateReceipt.second, lateReceipt.third)
+                        return
+                    }
+                    val lateFound = findSavedUri("$safeName.pdf", savingSize)
+                    if (lateFound != null) {
+                        adoptSaved(lateFound, "$safeName.pdf", savingSize)
+                        return
+                    }
                     saving = false
                     finished = false
-                    findViewById<View>(R.id.btnSaveSelected).isEnabled = true
+                    // L-3: the button comes back on timeout —
+                    // the retry must be tappable.
+                    setSaveButtonIdle()
                     savingTier?.let { tier ->
                         if (built.toMap()[tier] != null) selectTier(tier)
                     }
@@ -578,7 +708,16 @@ class PdfExportActivity : AppCompatActivity() {
         savedUri = uri
         savedFileName = name
         savedSizeBytes = size
-        findViewById<View>(R.id.btnSaveSelected).isEnabled = true
+        // H-4: the save is adopted now — the tier files were
+        // kept (not deleted by the old instance before
+        // adoption), and the MediaStore copy is done, so
+        // they are safe to clean up here. Without this, a
+        // save adopted after a recreation would leave its
+        // tier files behind.
+        deleteTemps()
+        // L-3: the button comes back (the save is done; the
+        // popup is the confirmation now).
+        setSaveButtonIdle()
         showSavedDialog()
     }
 
@@ -828,6 +967,15 @@ class PdfExportActivity : AppCompatActivity() {
         // If the system killed the screen mid-build, the temps
         // are cache files and the OS clears them anyway.
         // deleteTemps() removes ONLY this session's files.
-        if (!finished) deleteTemps()
+        // L-2: skip the delete when a build already succeeded
+        // (built is non-empty) and no save / discard happened
+        // yet — a non-rotation recreation (locale /
+        // multi-window) used to delete the tier files here,
+        // and the new instance had to rebuild them. The new
+        // instance restores `built` from its bundle and owns
+        // the files now; its own save / discard / destroy
+        // cleans them up. A mid-build destroy still deletes
+        // (built is empty then), so no partial pile-up.
+        if (!finished && built.isEmpty()) deleteTemps()
     }
 }

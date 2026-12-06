@@ -93,6 +93,12 @@ class PagesActivity : AppCompatActivity() {
                 val sourcePaths =
                     result.data?.getStringArrayListExtra(EnhanceActivity.EXTRA_ENHANCED_SOURCE_PATHS)
                 var replaced = 0
+                // S-M2: a claimed-index set (like Scanner /
+                // Book's applyEnhancedPages) — duplicate
+                // source entries in Enhance's return used to
+                // count twice, inflating `replaced` and
+                // under-reporting the partial-Enhance toast.
+                val claimed = mutableSetOf<Int>()
                 if (enhancedPaths != null) {
                     for (i in enhancedPaths.indices) {
                         val file = File(enhancedPaths[i])
@@ -105,7 +111,8 @@ class PagesActivity : AppCompatActivity() {
                             // replaces the i-th page.
                             if (i < pages.size) i else -1
                         }
-                        if (idx < 0) continue
+                        if (idx < 0 || idx in claimed) continue
+                        claimed.add(idx)
                         pages[idx] = file
                         adapter.notifyItemChanged(idx)
                         replaced++

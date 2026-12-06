@@ -111,10 +111,31 @@ object SavedDialog {
         // 512px decode looks identical. A TIFF input returns null
         // here (BitmapFactory cannot decode TIFF) — the thumb
         // stays blank, as before; no TIFF decoder is added.
+        // 2026-12-06 (audit L-3): the decode runs on a background
+        // thread now — even capped, a decode on the UI thread
+        // janks the success moment. The bitmap is posted back on
+        // the UI thread; thumbDropped (set in the dismiss listener,
+        // same thread as the post) guarantees a bitmap decoded
+        // after the dialog went away is recycled, never set into
+        // the dead view and never double-recycled.
         var thumbBmp: Bitmap? = null
-        thumbFile?.let {
-            thumbBmp = try { FileUtils.decodeBitmapWithExif(it.absolutePath, 512) } catch (_: Throwable) { null }
-            thumbBmp?.let { bmp -> thumb.setImageBitmap(bmp) }
+        var thumbDropped = false
+        thumbFile?.let { file ->
+            Thread {
+                val bmp = try {
+                    FileUtils.decodeBitmapWithExif(file.absolutePath, 512)
+                } catch (_: Throwable) {
+                    null
+                }
+                activity.runOnUiThread {
+                    if (thumbDropped) {
+                        try { bmp?.recycle() } catch (_: Throwable) { }
+                    } else if (bmp != null) {
+                        thumbBmp = bmp
+                        thumb.setImageBitmap(bmp)
+                    }
+                }
+            }.start()
         }
         val name = TextView(activity).apply {
             text = outFile.name
@@ -214,6 +235,7 @@ object SavedDialog {
         // v0.1.270 (C2): recycle the thumbnail bitmap when the
         // dialog goes away — it used to leak one bitmap per save.
         dialog.setOnDismissListener {
+            thumbDropped = true
             try { thumbBmp?.recycle() } catch (_: Throwable) { }
             thumbBmp = null
             onDismiss?.invoke()

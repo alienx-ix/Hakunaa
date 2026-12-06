@@ -31,9 +31,10 @@ import java.io.File
  * it, drag a corner (Square) or the edge (Circle) to resize it
  * — and pick the outer area (Blur / Color / Transparent for
  * Circle), drawn live exactly as the saved DP will look. Save
- * renders full-res via [ImageCompressor.dpCircleRect] /
- * [ImageCompressor.dpSquareRect] and shows the professional
- * Saved popup.
+ * renders full-res via [ImageCompressor.dpCircleRect] (Circle)
+ * or crop-to-frame + [ImageCompressor.dpSquare] (Square — the
+ * dragged frame IS the saved crop, 2026-12-06 audit H-9) and
+ * shows the professional Saved popup.
  */
 class DpAdjustActivity : AppCompatActivity() {
 
@@ -262,11 +263,11 @@ class DpAdjustActivity : AppCompatActivity() {
         bottomPanel.addView(colorRow)
 
         val hint = TextView(this).apply {
-            // 2026-12-06 (audit I-H5): Square saves the WHOLE
-            // photo fitted inside the square (dpSquare), not the
-            // frame — say so, instead of promising a crop.
+            // 2026-12-06 (audit H-9): the Square frame is LIVE
+            // now — Save crops to it, so the hint promises the
+            // frame, not a whole-photo fit.
             text = if (circle) "Drag the circle to move • Drag the edge to resize"
-            else "Whole photo fitted inside the square — pick the outer area"
+            else "Drag the square to move • Drag a corner to resize"
             textSize = 13f
             setTextColor(getColor(R.color.hakunaa_text_secondary))
             gravity = Gravity.CENTER
@@ -501,6 +502,23 @@ class DpAdjustActivity : AppCompatActivity() {
         return FileUtils.decodeBitmapWithExif(file.absolutePath, 1600)
     }
 
+    /** EXIF-corrected full-res dims of [input] (the dimensions
+     *  the user sees), or null when they cannot be read.
+     *  exifCorrectedDims swaps on 90°/270° AND on the transposes
+     *  (5, 7) — the old rotation-degrees check missed the mirrors. */
+    private fun fullResDims(input: File): Pair<Int, Int>? {
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(input.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) null
+            else FileUtils.exifCorrectedDims(
+                input.absolutePath, bounds.outWidth, bounds.outHeight
+            )
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     /** Scale a rect from the downsampled preview bitmap's pixels to
      * full-res pixels (v0.1.260, audit H8). The preview bitmap is
      * EXIF-rotated, so the full-res dimensions are EXIF-corrected
@@ -512,19 +530,7 @@ class DpAdjustActivity : AppCompatActivity() {
         val down = bitmap ?: return rect
         if (down.width <= 0 || down.height <= 0) return rect
         return try {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(input.absolutePath, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return rect
-            // 2026-12-06 (audit I-H11): the preview bitmap is
-            // EXIF-corrected, so the full-res dimensions are
-            // EXIF-corrected too — swapped on 90°/270° rotations
-            // AND on the transposes (5, 7). The old code only
-            // swapped on 90°/270° (exifRotationDegrees returns 0
-            // for the mirrors), so a mirrored photo scaled its
-            // frame to the wrong full-res size.
-            val (fullW, fullH) = FileUtils.exifCorrectedDims(
-                input.absolutePath, bounds.outWidth, bounds.outHeight
-            )
+            val (fullW, fullH) = fullResDims(input) ?: return rect
             val scaleX = fullW.toFloat() / down.width
             val scaleY = fullH.toFloat() / down.height
             android.graphics.Rect(
@@ -567,17 +573,22 @@ class DpAdjustActivity : AppCompatActivity() {
                 // Crop tool (v0.1.133, Batch 17): the frame the
                 // user picked, in bitmap pixels — Circle masks it
                 // with the outer area.
-                // 2026-12-06 (audit I-H5): Square NO LONGER saves
-                // the frame as a plain centre-square-crop JPG —
-                // that ignored the outer-area choice entirely and
-                // cropped away the sides the menu preview showed
-                // fitted with blurred / coloured / transparent
-                // bands. Square now saves through dpSquare (the
-                // WHOLE photo fitted inside the square canvas with
-                // the chosen outer area, PNG when transparent) —
-                // exactly what the menu preview promises. The
-                // frame the user drags on this screen is not used
-                // for Square; the hint above says so.
+                // 2026-12-06 (audit H-9): Square now CROPS to the
+                // dragged frame too (decision (b) — frame made
+                // live, not hidden): crop the frame to a temp,
+                // then fit that crop with dpSquare and the chosen
+                // outer area. The frame is square in bitmap pixels
+                // (DpAdjustView enforces 1:1), so the fit is exact
+                // and the bands are zero-width; the outer-area
+                // choice still governs the fit call (PNG when
+                // Transparent, blur/colour otherwise). The crop
+                // temp is deleted right after the fit, in the
+                // same call — no other thread touches it. When the
+                // frame already covers the whole photo, skip the
+                // crop and call dpSquare on the input directly —
+                // byte-identical to today's path for users who
+                // never drag on a square photo. Circle is
+                // untouched (same dpCircleRect path as before).
                 // v0.1.260 (audit H8): the rect is in the DOWNSAMPLED
                 // bitmap's pixels (≤1600px), but dpCircleRect
                 // decodes the FULL-RES file — passing the rect raw
@@ -591,9 +602,31 @@ class DpAdjustActivity : AppCompatActivity() {
                         dpBackground, dpBgColor
                     )
                 } else {
-                    ImageCompressor.dpSquare(
-                        input, outFile, dpBackground, dpBgColor
-                    )
+                    val (fullW, fullH) = fullResDims(input) ?: (0 to 0)
+                    val coversWhole = fullW > 0 && fullH > 0 &&
+                        rect.left <= 0 && rect.top <= 0 &&
+                        rect.right >= fullW && rect.bottom >= fullH
+                    if (coversWhole) {
+                        ImageCompressor.dpSquare(
+                            input, outFile, dpBackground, dpBgColor
+                        )
+                    } else {
+                        val cropTmp = File(
+                            cacheDir,
+                            "hakunaa_dp_crop_${System.currentTimeMillis()}.jpg"
+                        )
+                        try {
+                            val cropped = ImageCompressor.crop(
+                                input, cropTmp,
+                                rect.left, rect.top, rect.right, rect.bottom
+                            )
+                            cropped && ImageCompressor.dpSquare(
+                                cropTmp, outFile, dpBackground, dpBgColor
+                            )
+                        } finally {
+                            try { cropTmp.delete() } catch (_: Throwable) { }
+                        }
+                    }
                 }
                 runOnUiThread {
                     saving = false
@@ -601,6 +634,12 @@ class DpAdjustActivity : AppCompatActivity() {
                     tvStatus.visibility = View.GONE
                     if (ok && outFile.exists()) {
                         previewFile = outFile
+                        // 2026-12-06 (audit L-7): the rendered
+                        // preview is a live result file — mark it
+                        // in-use so a cache clear cannot delete it
+                        // while the preview dialog is up; unmarked
+                        // when it is saved or dropped.
+                        try { CacheManager.markInUse(outFile) } catch (_: Throwable) { }
                         showCropPreview(outFile)
                     } else {
                         tvStatus.text = "Failed — try another image"
@@ -637,6 +676,7 @@ class DpAdjustActivity : AppCompatActivity() {
             // fresh one is rendered if the user taps Save again.
             previewFile?.let { f ->
                 if (f == outFile) {
+                    try { CacheManager.unmarkInUse(f) } catch (_: Throwable) { }
                     try { f.delete() } catch (_: Throwable) {}
                     previewFile = null
                 }
@@ -749,7 +789,11 @@ class DpAdjustActivity : AppCompatActivity() {
                         // The preview did its job — close it first
                         // (previewFile = null so the dismiss
                         // listener does not delete the saved file),
-                        // then the professional Saved popup.
+                        // then the professional Saved popup. The
+                        // cache copy is now the user's saved file's
+                        // twin — unmark it so a later cache clear
+                        // can take it (L-7).
+                        try { CacheManager.unmarkInUse(outFile) } catch (_: Throwable) { }
                         previewFile = null
                         dialog.dismiss()
                         SavedDialog.show(
@@ -782,6 +826,7 @@ class DpAdjustActivity : AppCompatActivity() {
         previewDialog?.dismiss()
         previewDialog = null
         previewFile?.let { f ->
+            try { CacheManager.unmarkInUse(f) } catch (_: Throwable) { }
             try { f.delete() } catch (_: Throwable) {}
             previewFile = null
         }

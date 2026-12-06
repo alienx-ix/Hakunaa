@@ -36,6 +36,10 @@ import java.io.FileOutputStream
  * Extract Images, Sign, Repair and Resize Pages are all here.
  */
 object PdfTools {
+    // (P-M8): Split window — at most this many part documents are
+    // materialised at once. splitLength stays 1 (one page per part).
+    private const val SPLIT_WINDOW_PAGES = 20
+
     /** Merge [inputs] in order into [output]. Returns true on success.
      *  v0.1.260 (audit H15): the input streams are closed explicitly
      *  (they leaked before — the only unclosed streams in this file),
@@ -73,16 +77,47 @@ object PdfTools {
         val created = mutableListOf<File>()
         try {
             PDDocument.load(input).use { doc ->
-                val splitter = com.tom_roush.pdfbox.multipdf.Splitter()
-                val parts = splitter.split(doc)
+                val total = doc.numberOfPages
                 var index = 1
-                for (part in parts) {
-                    part.use {
+                // (P-M8): the old code ran Splitter.split(doc) once,
+                // which materialises EVERY part PDDocument in memory
+                // before a single part was saved — a large PDF could
+                // OOM, and a failure in the split phase yielded zero
+                // parts. Split in windows of 20 pages with the SAME
+                // Splitter engine (setStartPage/setEndPage are
+                // 1-based inclusive — verified against the
+                // pdfbox-android 2.0.27 bytecode): each window's
+                // parts are saved + closed at once, so at most one
+                // window is ever in memory and a failure still
+                // keeps every part saved so far (P-M11).
+                var start = 1
+                while (start <= total) {
+                    val end = minOf(start + SPLIT_WINDOW_PAGES - 1, total)
+                    val splitter = com.tom_roush.pdfbox.multipdf.Splitter()
+                    // (v0.1.277 build fix): explicit setter calls —
+                    // Splitter has setStartPage/setEndPage but NO
+                    // getters, so Kotlin property syntax
+                    // (splitter.startPage = …) does not resolve and
+                    // fails with "cannot access: it is private".
+                    splitter.setStartPage(start)
+                    splitter.setEndPage(end)
+                    val parts = splitter.split(doc)
+                    for (part in parts) {
                         val out = File(outputDir, "hakunaa_page_$index.pdf")
-                        it.save(out)
-                        created.add(out)
+                        try {
+                            part.use { it.save(out) }
+                            created.add(out)
+                        } catch (e: Throwable) {
+                            // A part that failed to save must not
+                            // linger as a partial file — and the
+                            // failure aborts the split (as before),
+                            // keeping only the parts saved so far.
+                            try { out.delete() } catch (_: Throwable) { }
+                            throw e
+                        }
+                        index++
                     }
-                    index++
+                    start = end + 1
                 }
             }
         } catch (_: Throwable) {
@@ -214,10 +249,23 @@ object PdfTools {
             val bpc = stream.getInt(COSName.BITS_PER_COMPONENT)
             val cs = stream.getNameAsString(COSName.COLORSPACE) ?: ""
             val filter = stream.filters?.toString() ?: ""
-            val raw = stream.createInputStream().use { it.readBytes() }
-            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(raw)
-            val hex = digest.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
-            "$w|$h|$bpc|$cs|$filter|${raw.size}|$hex"
+            // (L-6): stream the hash in 8 KB chunks — the old
+            // code loaded the image's full raw bytes with
+            // readBytes() just to hash them. Same bytes in, same
+            // digest out, so dedup behaviour is unchanged.
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            var rawSize = 0L
+            stream.createInputStream().use { inp ->
+                val buf = ByteArray(8192)
+                while (true) {
+                    val n = inp.read(buf)
+                    if (n <= 0) break
+                    digest.update(buf, 0, n)
+                    rawSize += n
+                }
+            }
+            val hex = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+            "$w|$h|$bpc|$cs|$filter|$rawSize|$hex"
         } catch (_: Throwable) {
             null
         }
@@ -367,6 +415,12 @@ object PdfTools {
                 // Report failure (null), never a success-shaped
                 // Pair. A partial copy at [output] must not linger.
                 try { output.delete() } catch (_: Throwable) { }
+                // (L-5): the kept candidate used to stay at its
+                // _try path, invisible in pdf/ until expiry, with
+                // NO reference to it ever escaping this function
+                // (null is returned and the path is not exposed) —
+                // delete it instead of stranding it.
+                try { keptCandidate.delete() } catch (_: Throwable) { }
                 null
             }
             else -> Pair(bestReplaced, bestNote)
@@ -521,9 +575,18 @@ object PdfTools {
         resources: PDResources?,
         maxW: Int,
         maxH: Int,
-        quality: Float
+        quality: Float,
+        // (L-7): forms visited on THIS call, by object identity —
+        // a self-referencing form recursed forever and overflowed
+        // the stack. A fresh set per top-level call (the default);
+        // normal nested forms have distinct dictionaries, so they
+        // still extract fully.
+        visited: MutableSet<COSDictionary> = java.util.Collections.newSetFromMap(
+            java.util.IdentityHashMap<COSDictionary, Boolean>()
+        )
     ): Int {
         if (resources == null) return 0
+        if (!visited.add(resources.cosObject)) return 0
         var count = 0
         val names = resources.xObjectNames?.toList() ?: return 0
         for (name in names) {
@@ -540,7 +603,7 @@ object PdfTools {
                         count++
                     }
                 }
-                is PDFormXObject -> count += downscaleImages(doc, xObject.resources, maxW, maxH, quality)
+                is PDFormXObject -> count += downscaleImages(doc, xObject.resources, maxW, maxH, quality, visited)
             }
         }
         return count
@@ -758,8 +821,8 @@ object PdfTools {
      * It is the "Compressed" tier of the export dialog — see
      * [imageToPdfOriginal] and [imageToPdfExtreme].
      */
-    fun imageToPdfOptimized(imageFiles: List<File>, output: File): Boolean {
-        return imageToPdfQuality(imageFiles, output, 2000, 0.8f).ok
+    fun imageToPdfOptimized(imageFiles: List<File>, output: File): ImagePdfResult {
+        return imageToPdfQuality(imageFiles, output, 2000, 0.8f)
     }
 
     /**
@@ -768,8 +831,8 @@ object PdfTools {
      * Biggest file, best quality. A 2-page 12 MP scan is
      * roughly 4–8 MB instead of 22 MB (lossless PNG).
      */
-    fun imageToPdfOriginal(imageFiles: List<File>, output: File): Boolean {
-        return imageToPdfQuality(imageFiles, output, Int.MAX_VALUE, 0.95f).ok
+    fun imageToPdfOriginal(imageFiles: List<File>, output: File): ImagePdfResult {
+        return imageToPdfQuality(imageFiles, output, Int.MAX_VALUE, 0.95f)
     }
 
     /**
@@ -777,8 +840,8 @@ object PdfTools {
      * quality 60. Smallest file, for sharing over WhatsApp or
      * slow connections. A 2-page scan is a few hundred KB.
      */
-    fun imageToPdfExtreme(imageFiles: List<File>, output: File): Boolean {
-        return imageToPdfQuality(imageFiles, output, 1200, 0.6f).ok
+    fun imageToPdfExtreme(imageFiles: List<File>, output: File): ImagePdfResult {
+        return imageToPdfQuality(imageFiles, output, 1200, 0.6f)
     }
 
     /** Shared engine for the three export tiers. [maxSidePx] is
@@ -1280,9 +1343,15 @@ object PdfTools {
         outputDir: File,
         startIndex: Int,
         created: MutableList<File>,
-        seen: MutableSet<String>
+        seen: MutableSet<String>,
+        // (L-7): same cycle guard as downscaleImages — visited
+        // form dictionaries on THIS call, by object identity.
+        visited: MutableSet<COSDictionary> = java.util.Collections.newSetFromMap(
+            java.util.IdentityHashMap<COSDictionary, Boolean>()
+        )
     ): Int {
         if (resources == null) return startIndex
+        if (!visited.add(resources.cosObject)) return startIndex
         var index = startIndex
         val names = resources.xObjectNames?.toList() ?: return index
         for (name in names) {
@@ -1335,7 +1404,7 @@ object PdfTools {
                     }
                 }
                 is PDFormXObject -> index = extractImagesFromResources(
-                    xObject.resources, outputDir, index, created, seen
+                    xObject.resources, outputDir, index, created, seen, visited
                 )
             }
         }
@@ -1588,7 +1657,14 @@ object PdfTools {
                 val total = doc.numberOfPages
                 if (pageIndex !in 0 until total) return null
                 val page = doc.getPage(pageIndex)
-                val box = page.mediaBox
+                // (H-7): the DISPLAYED size comes from the cropBox
+                // — the visible area the renderer shows and the Sign
+                // UI works in — not the mediaBox. Watermark / Page
+                // Numbers already use cropBox; Sign stamped from a
+                // mediaBox size but a cropBox origin, so the two
+                // disagreed whenever cropBox != mediaBox. When they
+                // are equal (the common case) this is identical.
+                val box = page.cropBox
                 val rot = ((page.rotation % 360) + 360) % 360
                 val w = if (rot == 90 || rot == 270) box.height else box.width
                 val h = if (rot == 90 || rot == 270) box.width else box.height
@@ -1672,7 +1748,10 @@ object PdfTools {
                     val img = LosslessFactory.createFromImage(doc, bitmap)
                     // (P-H4): (x, y, w, h) are DISPLAYED points —
                     // convert + counter-rotate, like pageNumbers.
-                    val box = page.mediaBox
+                    // (H-7): displayed size from the cropBox, so it
+                    // matches the cropBox origin stampImageAtDisplayRect
+                    // uses. Identical when cropBox == mediaBox.
+                    val box = page.cropBox
                     val rot = ((page.rotation % 360) + 360) % 360
                     val dispW = if (rot == 90 || rot == 270) box.height else box.width
                     val dispH = if (rot == 90 || rot == 270) box.width else box.height
@@ -1723,7 +1802,9 @@ object PdfTools {
                     val img = LosslessFactory.createFromImage(doc, p.bitmap)
                     // (P-H4): placements are DISPLAYED points —
                     // convert + counter-rotate, like pageNumbers.
-                    val box = page.mediaBox
+                    // (H-7): displayed size from the cropBox — see
+                    // signPdf above. Identical when cropBox == mediaBox.
+                    val box = page.cropBox
                     val rot = ((page.rotation % 360) + 360) % 360
                     val dispW = if (rot == 90 || rot == 270) box.height else box.width
                     val dispH = if (rot == 90 || rot == 270) box.width else box.height

@@ -294,6 +294,13 @@ class ZoomableImageView @JvmOverloads constructor(
         super.onDetachedFromWindow()
         zoomAnimator?.cancel()
         loadGeneration++
+        // 2026-12-06 (audit L-5): clear the drawable BEFORE
+        // recycling — the ImageView drawable still references the
+        // bitmap, so recycling it first left the view drawing a
+        // dead bitmap. Every use creates a fresh view (preview /
+        // compare halves, DP preview), so no reattach path shows
+        // a blank image.
+        setImageDrawable(null)
         bitmap?.recycle()
         bitmap = null
     }

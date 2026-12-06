@@ -96,6 +96,15 @@ object VideoToolsEngine {
             } catch (_: Throwable) {
             }
         }
+        // (v0.1.277 L-7): prune the cancelled ids — the old code
+        // left dead ids in liveSessionIds until their session
+        // callbacks fired (or forever, if a callback never came).
+        // Only the ids this call cancelled are pruned: a session
+        // started after the snapshot is untouched, and a later
+        // cancel() on a pruned id is a no-op. The session
+        // callback's own remove() is idempotent, so a callback
+        // firing after the prune is harmless.
+        synchronized(liveSessionIds) { liveSessionIds.removeAll(ids.toSet()) }
     }
 
     /** Cancel one session only (the id runSession returned). */

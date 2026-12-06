@@ -137,11 +137,37 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
     private var fullScreenRoot: FrameLayout? = null
     private var fullScreenPlayer: ExoVideoView? = null
     private val playerHandler = Handler(Looper.getMainLooper())
+    /** The file the fullscreen player is showing (picked video or
+     *  result video) — saved/restored with the viewer (L-2). */
+    private var fullScreenVideoFile: File? = null
+    /** Restore-paused state for the fullscreen player (L-2): set
+     *  just before re-opening the player after recreation, consumed
+     *  once in onPrepared, cleared in closeFullScreenPlayer so a
+     *  later manual play is never wrongly paused. */
+    private var restoreVideoPaused = false
+    private var restoreVideoPositionMs = 0
+    /** Whether the player was playing when onPause paused it (L-2):
+     *  onPause runs before onSaveInstanceState on recreation, so the
+     *  live isPlaying() read at save time would always be false.
+     *  Captured here, read at save time; only used when the viewer
+     *  is open at recreation. */
+    private var playerWasPlayingBeforePause = false
 
     // Full-screen in-app image viewer (result View for photos).
     private var fullScreenImageRoot: FrameLayout? = null
     private var fullScreenImageBitmap: android.graphics.Bitmap? = null
     private var fullScreenImageToken = 0
+    /** The file the fullscreen image viewer is showing (always the
+     *  result photo) — saved/restored with the viewer (L-2). */
+    private var fullScreenImageFile: File? = null
+
+    /** Video encode output (optimizeVideo only, H-10/L-8): the
+     *  foreground service + in-use mark that belong to the running
+     *  encode. Cleared (without unmarking) once showResult adopts
+     *  the file as the result — the result's own protection then
+     *  owns it. Unmarked on failure / dead screen / destroy. */
+    private var encodeOutFile: File? = null
+    private var encodeOutMarked = false
 
     // v0.1.255: two-screen flow — Pick screen vs Detail screen.
     // Picking a file goes to the Detail screen (no scrolling to
@@ -247,6 +273,9 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         // a run that was still optimizing cannot resume (its thread
         // died with the old instance) and is reported as interrupted.
         savedInstanceState?.let { restoreState(it) }
+        // 2026-12-06 (L-2): re-open the fullscreen player/viewer
+        // after restoreState re-adopts the files it shows.
+        savedInstanceState?.let { restoreViewer(it) }
     }
 
     /** 2026-12-06 (W-M4): persist the run across recreation — picked
@@ -272,6 +301,24 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         outState.putString("result_note", resultNote)
         savedUri?.let { outState.putString("saved_uri", it.toString()) }
         outState.putString("saved_mime", savedMime)
+        // 2026-12-06 (L-2): fullscreen player/viewer state — which
+        // file is open, and (video) whether it was playing + where.
+        // Without this a recreation silently dropped the open
+        // player/viewer and the video stopped. The position is read
+        // here (player still exists, paused by onPause); the
+        // playing flag is the one onPause captured BEFORE pausing
+        // (a live read here would always be false).
+        if (fullScreenRoot != null && fullScreenVideoFile != null) {
+            outState.putBoolean("viewer_video", true)
+            outState.putString("viewer_video_path", fullScreenVideoFile!!.absolutePath)
+            outState.putBoolean("viewer_video_playing", playerWasPlayingBeforePause)
+            val pos = try { fullScreenPlayer?.currentPosition ?: 0 } catch (_: Throwable) { 0 }
+            outState.putInt("viewer_video_pos", pos)
+        }
+        if (fullScreenImageRoot != null && fullScreenImageFile != null) {
+            outState.putBoolean("viewer_image", true)
+            outState.putString("viewer_image_path", fullScreenImageFile!!.absolutePath)
+        }
     }
 
     /** Re-adopt a saved run after recreation (W-M4). Files that are
@@ -322,34 +369,215 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
             showResult(result, resultKindRestored, before, note, ext)
             // Re-apply the saved state showResult() resets.
             state.getString("saved_uri")?.let { uriStr ->
-                try { savedUri = Uri.parse(uriStr) } catch (_: Throwable) { }
-                savedMime = state.getString("saved_mime") ?: ""
-                if (savedUri != null) {
-                    val folder = when (resultKindRestored) {
-                        Kind.VIDEO -> "Movies/Hakunaa"
-                        Kind.IMAGE -> "Pictures/Hakunaa"
-                        Kind.PDF -> "Documents/Hakunaa"
-                    }
-                    findViewById<TextView>(R.id.tvSaved).apply {
-                        text = "Saved to $folder"
-                        visibility = View.VISIBLE
-                    }
-                    findViewById<Button>(R.id.btnSave).apply {
-                        text = "Saved ✓"
-                        isEnabled = false
-                    }
-                    setStatus("Saved — ready for WhatsApp.")
+                val uri = try { Uri.parse(uriStr) } catch (_: Throwable) { null }
+                if (uri != null) {
+                    applySavedState(uri, state.getString("saved_mime") ?: "", resultKindRestored)
                 }
+            }
+            // 2026-12-06 (W-M2): the save thread may have finished
+            // its MediaStore insert+copy AFTER this state was saved
+            // but BEFORE its callback set savedUri — the new
+            // instance then restores with savedUri == null and Save
+            // re-enabled, and tapping Save inserts a SECOND row
+            // with the same display name. Only when a save was
+            // actually in flight (wasSaving) look for the row it
+            // must have written; a normal restore never adopts
+            // here, so a legitimate first Save is never blocked by
+            // an older same-named save from an earlier run.
+            if (wasSaving && savedUri == null) {
+                adoptSavedIfExists(result, resultKindRestored, ext)
             }
         } else if (wasOptimizing) {
             setStatus("Optimization was interrupted — tap Optimize to try again.")
         } else if (wasSaving) {
-            // The save thread died with the old screen; its outcome
-            // is unknown (the saved URI was not persisted). The
-            // result file is still here, so Save stays available —
-            // tap it again if the file is not in Files yet.
-            setStatus("Preview it, then Save or Share to WhatsApp.")
+            // The save thread died with the old screen AND the
+            // result file itself is gone (the if above failed) —
+            // there is nothing left to save; the Save button is
+            // hidden. Say the result was lost (L-1), not "Preview
+            // it, then Save…" for a file that no longer exists.
+            setStatus("The optimized file was lost before it could be saved — tap Optimize to try again.")
         }
+    }
+
+    /** Mark a result as saved: the saved URI + MIME plus the
+     *  "Saved to …" line, disabled Save button and status — the
+     *  same UI the save callback and the restore path both show,
+     *  in one place so they can never disagree (W-M2). */
+    private fun applySavedState(uri: Uri, mime: String, kind: Kind) {
+        savedUri = uri
+        savedMime = mime
+        val folder = when (kind) {
+            Kind.VIDEO -> "Movies/Hakunaa"
+            Kind.IMAGE -> "Pictures/Hakunaa"
+            Kind.PDF -> "Documents/Hakunaa"
+        }
+        findViewById<TextView>(R.id.tvSaved).apply {
+            text = "Saved to $folder"
+            visibility = View.VISIBLE
+        }
+        findViewById<Button>(R.id.btnSave).apply {
+            text = "Saved ✓"
+            isEnabled = false
+        }
+        setStatus("Saved — ready for WhatsApp.")
+    }
+
+    /** Look for a row the (dead) save thread already wrote for this
+     *  result: same display name in the kind's Hakunaa folder.
+     *  Returns the row URI + whether it is still pending (copy in
+     *  flight), or null when no such row exists / the query fails.
+     *  RELATIVE_PATH needs API 29 — below that the query throws,
+     *  is caught, and the caller simply leaves Save enabled,
+     *  exactly as today. */
+    private fun findExistingSavedUri(kind: Kind, displayName: String): Pair<Uri, Boolean>? {
+        return try {
+            val collection = when (kind) {
+                Kind.VIDEO -> android.provider.MediaStore.Video.Media.getContentUri(
+                    android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY
+                )
+                Kind.IMAGE -> android.provider.MediaStore.Images.Media.getContentUri(
+                    android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY
+                )
+                Kind.PDF -> android.provider.MediaStore.Files.getContentUri(
+                    android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY
+                )
+            }
+            val folder = when (kind) {
+                Kind.VIDEO -> "Movies/Hakunaa/"
+                Kind.IMAGE -> "Pictures/Hakunaa/"
+                Kind.PDF -> "Documents/Hakunaa/"
+            }
+            contentResolver.query(
+                collection,
+                arrayOf(
+                    android.provider.MediaStore.MediaColumns._ID,
+                    android.provider.MediaStore.MediaColumns.IS_PENDING
+                ),
+                "${android.provider.MediaStore.MediaColumns.DISPLAY_NAME} = ? AND " +
+                    "${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} = ?",
+                arrayOf(displayName, folder),
+                null
+            )?.use { c ->
+                if (!c.moveToFirst()) return null
+                val id = c.getLong(
+                    c.getColumnIndexOrThrow(android.provider.MediaStore.MediaColumns._ID)
+                )
+                val pending = try {
+                    c.getInt(
+                        c.getColumnIndexOrThrow(android.provider.MediaStore.MediaColumns.IS_PENDING)
+                    )
+                } catch (_: Throwable) {
+                    0
+                } != 0
+                android.content.ContentUris.withAppendedId(collection, id) to pending
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** W-M2: adopt the row the dead save thread already wrote, so
+     *  Save cannot insert a second one. Runs off the UI thread (a
+     *  MediaStore query at restore time). A completed row is adopted
+     *  at once; a still-pending row (copy in flight from the old
+     *  thread) is re-checked once after 2s — adopted only if the
+     *  copy finished, so a failed copy that deletes its row never
+     *  shows a false "Saved". Guards on adopt: the screen is alive,
+     *  this result is still the current one, no save is running now
+     *  (the user may have tapped Save meanwhile — their in-flight
+     *  save owns savedUri then), and savedUri is still unset.
+     *  Anything inconclusive leaves Save enabled, as today. */
+    private fun adoptSavedIfExists(result: File, kind: Kind, ext: String) {
+        val displayName = displayNameFor(kind, ext)
+        Thread {
+            val first = findExistingSavedUri(kind, displayName)
+            val completed = when {
+                first == null -> null
+                !first.second -> first.first
+                else -> {
+                    try {
+                        Thread.sleep(2000)
+                    } catch (_: Throwable) {
+                    }
+                    findExistingSavedUri(kind, displayName)
+                        ?.takeIf { !it.second }?.first
+                }
+            } ?: return@Thread
+            runOnUiThread {
+                if (!isAlive()) return@runOnUiThread
+                if (resultFile != result || savedUri != null || saving) return@runOnUiThread
+                applySavedState(completed, mimeForExt(ext, kind), kind)
+            }
+        }.start()
+    }
+
+    /** L-2: re-open the fullscreen player/viewer that was open at
+     *  recreation, with the file restoreState re-adopted. Video
+     *  restores at its saved position; it auto-plays only if it was
+     *  playing when onPause paused it (never auto-play audio the
+     *  user had paused). A missing file opens nothing — the normal
+     *  (no-viewer-open) restore is untouched. */
+    private fun restoreViewer(state: Bundle) {
+        // Only re-open a viewer for a file restoreState actually
+        // adopted (picked or result) — if the pick is gone,
+        // restoreState drops to the Pick screen and the result with
+        // it, so a viewer for that dropped file must not reopen
+        // over the Pick screen.
+        if (state.getBoolean("viewer_video", false)) {
+            val file = state.getString("viewer_video_path")?.let { File(it) }
+            if (file != null && file.exists() && file.length() > 0L &&
+                (file == pickedFile || file == resultFile)
+            ) {
+                restoreVideoPaused = !state.getBoolean("viewer_video_playing", false)
+                restoreVideoPositionMs = state.getInt("viewer_video_pos", 0)
+                playVideo(file)
+            }
+            return
+        }
+        if (state.getBoolean("viewer_image", false)) {
+            val file = state.getString("viewer_image_path")?.let { File(it) }
+            if (file != null && file.exists() && file.length() > 0L && file == resultFile) {
+                showFullScreenImage(file)
+            }
+        }
+    }
+
+    /** L-8: mark the video encode output in-use once it exists, so
+     *  cleanExpired cannot delete it mid-encode (its lastModified
+     *  never changes while the encode runs, so it ages past the
+     *  duration). Only called when the file exists — a
+     *  not-yet-created output is never marked. Idempotent. */
+    private fun markEncodeOutIfExists() {
+        val out = encodeOutFile ?: return
+        if (!encodeOutMarked && out.exists()) {
+            try {
+                CacheManager.markInUse(out)
+            } catch (_: Throwable) {
+            }
+            encodeOutMarked = true
+        }
+    }
+
+    /** Drop the encode output's in-use mark (failure / dead screen /
+     *  destroy). Never unmarks the adopted result: callers clear
+     *  the tracking without unmarking once showResult owns it. */
+    private fun unmarkEncodeOut() {
+        val out = encodeOutFile
+        if (out != null && encodeOutMarked) {
+            try {
+                CacheManager.unmarkInUse(out)
+            } catch (_: Throwable) {
+            }
+        }
+        encodeOutMarked = false
+        encodeOutFile = null
+    }
+
+    /** showResult adopted the encode output as the result and marked
+     *  it itself — drop the encode tracking without unmarking. */
+    private fun clearEncodeOutTracking() {
+        encodeOutMarked = false
+        encodeOutFile = null
     }
 
     /**
@@ -506,7 +734,12 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         // keep playing when the user pressed Home / switched
         // apps — only onDestroy closed it. Pause here; the
         // player stays open and the user resumes with one tap.
+        // 2026-12-06 (L-2): capture whether it WAS playing
+        // before pausing — onSaveInstanceState runs after this
+        // on recreation, so a live read there would always be
+        // false and a playing video would restore paused.
         try {
+            playerWasPlayingBeforePause = fullScreenPlayer?.isPlaying() == true
             if (fullScreenPlayer?.isPlaying() == true) fullScreenPlayer?.pause()
         } catch (_: Throwable) {
         }
@@ -514,6 +747,25 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        // 2026-12-06 (H-10): the encode cannot survive its
+        // activity — its completion callback targets this dead
+        // instance — so a foreground service left running here
+        // would be stuck with no encode behind it. Stop it on
+        // EVERY destroy, including a config change (the new
+        // instance reports the run interrupted and never starts
+        // a service of its own). stop() is a no-op when the
+        // service is not running (image/PDF runs, finished runs).
+        // 2026-12-06 (L-8): same for the encode output's in-use
+        // mark — the encode is dead with this instance, so the
+        // mark is meaningless after destroy; unmarking here (also
+        // on a config change, where the new instance never adopts
+        // an in-progress encode output) cannot strip protection
+        // from any file the new instance owns.
+        try {
+            WhatsAppOptimizeService.stop(this)
+        } catch (_: Throwable) {
+        }
+        unmarkEncodeOut()
         // v0.1.270 (C5): drop the in-use registration — the
         // activity is going away, so the picked file is no longer
         // a live job's input and normal cache expiry applies again.
@@ -879,6 +1131,21 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         // can be made smaller. Only a video that cannot shrink at all
         // is left as-is.
         val out = File(cacheDir, "hakunaa_wa_video_${System.currentTimeMillis()}.mp4")
+        // 2026-12-06 (H-10): keep the process alive for the whole
+        // ladder — a long encode backgrounded mid-run used to be
+        // killed with no result. The service start must never break
+        // the encode itself: if it throws, the encode still runs
+        // exactly as before (today's behaviour, no service).
+        // 2026-12-06 (L-8): the output is the running encode's
+        // file — mark it in-use once FFmpeg creates it (first
+        // progress callback), so cleanExpired cannot delete it
+        // mid-encode. Unmarked on every exit path below.
+        encodeOutFile = out
+        markEncodeOutIfExists()
+        try {
+            WhatsAppOptimizeService.start(this, "Optimizing video for WhatsApp…")
+        } catch (_: Throwable) {
+        }
         // 2026-12-06: defence-in-depth try/catch (H14-style guard) —
         // the call runs on the UI thread with no guard; a synchronous
         // throw used to crash instead of reaching optimizeFailed.
@@ -888,20 +1155,39 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         try {
             VideoCompressor.compressForWhatsApp(
                 file.absolutePath, out.absolutePath, inputSize, VIDEO_TARGET_BYTES,
-                onProgress = { p -> runOnUiThread { updateProgress(p) } },
+                onProgress = { p ->
+                    runOnUiThread {
+                        updateProgress(p)
+                        WhatsAppOptimizeService.updateProgress(p)
+                        markEncodeOutIfExists()
+                    }
+                },
                 onDone = { ok, note ->
                     runOnUiThread {
+                        // The service stops on completion, success
+                        // or failure — stopping it is what removes
+                        // the ongoing notification. optimizeFailed
+                        // stops it too; the double stop is a no-op.
+                        try {
+                            WhatsAppOptimizeService.stop(this)
+                        } catch (_: Throwable) {
+                        }
                         // 2026-12-06: a dead screen adopts no output —
                         // delete the orphan instead of leaving it until
                         // cache expiry (same fix as the pick copy).
                         if (!isAlive()) {
+                            unmarkEncodeOut()
                             try { out.delete() } catch (_: Throwable) { }
                             return@runOnUiThread
                         }
                         if (!ok) {
+                            unmarkEncodeOut()
                             optimizeFailed("Couldn't optimize: $note")
                         } else {
                             showResult(out, Kind.VIDEO, inputSize, note, "mp4")
+                            // showResult marked the file as the
+                            // result — the encode no longer owns it.
+                            clearEncodeOutTracking()
                         }
                     }
                 }
@@ -1274,7 +1560,12 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
                 Kind.PDF -> "Documents/Hakunaa"
             }
             val uri = try {
-                MediaStoreSaver.save(this, out, folderKind, displayName)
+                // 2026-12-06 (L-5): pass the explicit MIME — save()
+                // already takes a mimeOverride, but this call never
+                // passed it, so the stored MIME relied on MimeTypeMap
+                // alone and fell back to the kind default for any
+                // extension it doesn't know (.flv/.heic/.avif/.opus).
+                MediaStoreSaver.save(this, out, folderKind, displayName, mime)
             } catch (_: Throwable) {
                 null
             }
@@ -1358,6 +1649,9 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         if (!isAlive()) return
         closeFullScreenPlayer()
         closeFullScreenImage()
+        // 2026-12-06 (L-2): remember which file the viewer shows,
+        // so recreation can re-open it.
+        fullScreenImageFile = file
         val token = ++fullScreenImageToken
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
@@ -1419,6 +1713,7 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         // Invalidate any decode still running for this viewer.
         fullScreenImageToken++
         fullScreenImageRoot = null
+        fullScreenImageFile = null
         try {
             (findViewById<View>(android.R.id.content) as ViewGroup).removeView(root)
         } catch (_: Throwable) {
@@ -1505,6 +1800,11 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
     private fun playVideo(file: File) {
         closeFullScreenPlayer()
         closeFullScreenImage()
+        // 2026-12-06 (L-2): remember which file the player shows,
+        // so recreation can re-open it. (Not cleared by the closes
+        // above: restoreViewer sets the restore flags before calling
+        // here, and closeFullScreenPlayer must not touch them.)
+        fullScreenVideoFile = file
         val uri = Uri.fromFile(file)
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
@@ -1602,11 +1902,30 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
             // used to touch dead views (all other completion
             // callbacks already guard with isAlive()).
             if (isAlive()) {
-                player.start()
+                // 2026-12-06 (L-2): a restored player resumes
+                // paused at its saved position when it was paused
+                // at recreation — never auto-play audio the user
+                // had paused. The flag is consumed here, so a later
+                // manual play is never wrongly paused.
+                if (restoreVideoPaused) {
+                    restoreVideoPaused = false
+                    try {
+                        player.seekTo(restoreVideoPositionMs)
+                    } catch (_: Throwable) {
+                    }
+                } else {
+                    player.start()
+                }
                 playerHandler.post(tick)
+            } else {
+                restoreVideoPaused = false
             }
         }
         player.onError = {
+            // 2026-12-06 (L-2): onPrepared never fires after an
+            // error, so a pending restore flag would otherwise
+            // leak into the next manual play and pause it.
+            restoreVideoPaused = false
             // 2026-12-06: same guard — a Toast on a destroyed
             // activity was the residual risk here.
             if (isAlive()) {
@@ -1644,6 +1963,13 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         } catch (_: Throwable) {
         }
         fullScreenPlayer = null
+        // 2026-12-06 (L-2): the player shows no file now. (The
+        // restore flags are deliberately NOT cleared here:
+        // restoreViewer sets them before calling playVideo, and
+        // playVideo closes any previous player first — clearing
+        // them here would drop the pending restore. They are
+        // consumed in onPrepared / cleared in onError instead.)
+        fullScreenVideoFile = null
         try {
             (findViewById<View>(android.R.id.content) as ViewGroup).removeView(root)
         } catch (_: Throwable) {
@@ -1652,6 +1978,20 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
     }
 
     private fun optimizeFailed(message: String) {
+        // 2026-12-06 (H-10/L-8): a failed run ends here — stop the
+        // foreground service and drop the encode output's in-use
+        // mark FIRST, before the isAlive guard: a dead screen's
+        // failure must still release both (a return above them
+        // would strand a running service + a permanently-marked
+        // file). Both are no-ops when never started (image/PDF
+        // runs, or a service start that threw). optimizeFailed is
+        // the one failure exit for all three kinds, so every
+        // failure path funnels here.
+        try {
+            WhatsAppOptimizeService.stop(this)
+        } catch (_: Throwable) {
+        }
+        unmarkEncodeOut()
         if (!isAlive()) return
         optimizing = false
         hideProgress()

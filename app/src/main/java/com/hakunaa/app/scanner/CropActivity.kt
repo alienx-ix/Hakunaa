@@ -77,11 +77,30 @@ class CropActivity : AppCompatActivity() {
     private var detectGeneration = 0
     private var detectRunning = false
     private val detectHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    /** L-5: set in onDestroy before the bitmap is recycled —
+     *  the straighten thread checks it before touching the
+     *  bitmap, so a destroy mid-straighten cannot race the
+     *  recycle. */
+    private var destroyed = false
+    /** L-7: the straightened file from the last Next tap.
+     *  It is owned by this screen until it is adopted —
+     *  handed to the scanner as a page (Batch skip-Enhance)
+     *  or, after Enhance returns OK, superseded by the
+     *  enhanced file — and is deleted on destroy only while
+     *  unadopted, so backing out of Crop → Enhance never
+     *  leaves an orphaned cache file behind. */
+    private var straightenedFile: File? = null
+    private var straightenedAdopted = false
 
     private val enhanceLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             if (result.resultCode == RESULT_OK) {
                 // Enhance finished — pass the result back to the scanner.
+                // L-7: the straightened file is superseded by
+                // the enhanced file now — it stays owned (not
+                // deleted on destroy), exactly as before; only
+                // the cancelled / discarded flow cleans it up.
+                straightenedAdopted = true
                 val data = Intent()
                 data.putExtra(
                     EXTRA_CROPPED_PATH,
@@ -330,9 +349,34 @@ class CropActivity : AppCompatActivity() {
         val status = findViewById<TextView>(R.id.tvStatus)
         status.text = "Straightening…"
         nextInFlight = true
+        // L-7: a previous straighten whose Enhance was
+        // cancelled (or never adopted) is orphaned by a new
+        // Next tap — delete it now, while this screen still
+        // owns it and nothing else references it. (nextInFlight
+        // above guarantees no Enhance is open for it.)
+        straightenedFile?.let { prev ->
+            if (!straightenedAdopted) {
+                try { prev.delete() } catch (_: Throwable) { }
+            }
+            straightenedFile = null
+            straightenedAdopted = false
+        }
         Thread {
+            // L-5: the screen may have been destroyed while
+            // this thread was starting — never touch the
+            // bitmap after that (onDestroy recycles it).
+            if (destroyed || isFinishing || isDestroyed) return@Thread
             try {
                 val straightened = DocumentDetector.warpToRectangle(bmp, corners) ?: bmp
+                // L-5: re-check before the write — a destroy
+                // during the warp must not write (or post) for
+                // a dead screen.
+                if (destroyed || isFinishing || isDestroyed) {
+                    if (straightened != bmp) {
+                        try { straightened.recycle() } catch (_: Throwable) { }
+                    }
+                    return@Thread
+                }
                 val out = File(cacheDir, "scan_cropped_${System.currentTimeMillis()}.jpg")
                 // S-M14: check the compress result — a failed
                 // write used to hand an empty / partial file to
@@ -353,17 +397,34 @@ class CropActivity : AppCompatActivity() {
                 if (!wrote || !out.exists() || out.length() <= 0) {
                     try { out.delete() } catch (_: Throwable) { }
                     runOnUiThread {
+                        if (destroyed || isFinishing || isDestroyed) return@runOnUiThread
                         nextInFlight = false
                         status.text = "Couldn't straighten — try again"
                     }
                     return@Thread
                 }
                 runOnUiThread {
+                    if (destroyed || isFinishing || isDestroyed) {
+                        // L-5: destroyed mid-straighten — the
+                        // file is orphaned (nobody adopted it),
+                        // so delete it instead of leaking it.
+                        try { out.delete() } catch (_: Throwable) { }
+                        return@runOnUiThread
+                    }
+                    // L-7: track the straightened file until
+                    // it is adopted (Batch return / Enhance OK)
+                    // or discarded with this screen.
+                    straightenedFile = out
+                    straightenedAdopted = false
                     if (skipEnhance) {
                         // Batch: the crop is done — back to the
                         // camera for the next capture. No filter
                         // screen here; the filters are picked at
                         // the end, for the whole batch.
+                        // L-7: the scanner adopts this file as
+                        // a page now — it must NOT be deleted
+                        // on destroy.
+                        straightenedAdopted = true
                         val data = Intent()
                         data.putExtra(EXTRA_CROPPED_PATH, out.absolutePath)
                         setResult(RESULT_OK, data)
@@ -384,6 +445,7 @@ class CropActivity : AppCompatActivity() {
                 }
             } catch (_: Throwable) {
                 runOnUiThread {
+                    if (destroyed || isFinishing || isDestroyed) return@runOnUiThread
                     nextInFlight = false
                     status.text = "Couldn't straighten — try again"
                 }
@@ -405,8 +467,25 @@ class CropActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        // L-5: flag the destroy BEFORE recycling the bitmap,
+        // so the straighten thread sees it before touching it.
+        destroyed = true
         detectHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
         bitmap?.recycle()
+        // L-7: the straightened file is deleted here only
+        // while it is still this screen's unadopted temp —
+        // i.e. the user backed out of Crop (or of Enhance,
+        // then of Crop) without it ever becoming a page.
+        // It is NOT deleted while Enhance is open for it
+        // (nextInFlight) — Enhance still needs it — nor
+        // after it was adopted as a page / superseded by an
+        // Enhance result (straightenedAdopted).
+        if (!straightenedAdopted && !nextInFlight) {
+            straightenedFile?.let { file ->
+                try { file.delete() } catch (_: Throwable) { }
+            }
+        }
+        straightenedFile = null
     }
 }

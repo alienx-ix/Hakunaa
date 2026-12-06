@@ -346,8 +346,17 @@ object CacheManager {
      *  Returns "" when nothing readable is left. */
     private fun cleanCacheBaseName(name: String): String {
         var base = name.substringBeforeLast(".", name)
-        while (base.startsWith("hakunaa_") || base.startsWith("wa_")) {
+        // 2026-12-06 (L-3): strip export_ too — displayNameFor
+        // already strips it (W-H2), so a Scanner export restored
+        // as "export_original" here while displaying as "original"
+        // there. Same loop shape as displayNameFor (repeated
+        // prefixes strip repeatedly, e.g. hakunaa_hakunaa_); only
+        // a LEADING prefix is ever removed, so a name like
+        // "my_export_file" is untouched.
+        while (base.startsWith("hakunaa_") || base.startsWith("wa_") ||
+            base.startsWith("export_")) {
             base = base.removePrefix("hakunaa_").removePrefix("wa_")
+                .removePrefix("export_")
         }
         base = base.replace(Regex("_?\\d{4,}.*$"), "").trim('_')
         return base.replace(Regex("[^A-Za-z0-9._-]"), "_").trim('_')

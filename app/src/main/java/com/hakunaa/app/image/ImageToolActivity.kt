@@ -108,6 +108,10 @@ class ImageToolActivity : AppCompatActivity() {
      *  A Dialog used to swallow Back itself; the overlay is a
      *  plain View, so backStep() calls this first. */
     private fun dismissWebpWindow() {
+        // 2026-12-06 (audit L-11): invalidates any in-flight
+        // WebP thread — its UI post must not write into this
+        // (now detached) overlay or a reopened one.
+        webpGeneration++
         webpOverlayRoot?.let { root ->
             (root.parent as? ViewGroup)?.removeView(root)
             webpOverlayRoot = null
@@ -128,6 +132,34 @@ class ImageToolActivity : AppCompatActivity() {
      *  (2026-12-06, audit I-H8 — a double-tap used to save the
      *  cleaned file twice). */
     private var metadataSaving = false
+    /** True while a Smart / Quality / Target / HD "Save selected"
+     *  is running (2026-12-06, audit I-M1): saveSmartResult
+     *  spawns a worker thread per tap, so a rapid double-tap
+     *  published the same result to Pictures twice. Set on the
+     *  UI thread before the thread starts; cleared on EVERY exit
+     *  — success (Saved dialog dismiss), failure, dead activity,
+     *  or a thrown save — never left stuck. */
+    private var smartSaving = false
+    /** The "Save selected" button that started the current save
+     *  (I-M1): disabled while smartSaving, re-enabled when it
+     *  clears — the FullPreviewDialog pattern. */
+    private var smartSaveButton: com.google.android.material.button.MaterialButton? = null
+    /** True while an HD compress run is in flight (2026-12-06,
+     *  audit I-M2): the mode cards stay visible and tappable for
+     *  the whole full-res encode, so a double-tap (or a Quality
+     *  tap mid-run) started two concurrent runs. Cleared on every
+     *  exit path — success, empty, failure. */
+    private var hdRunning = false
+    /** True while a Crop / DP activity launch is in flight
+     *  (2026-12-06, audit I-M3): the in-tool cards had no
+     *  double-tap guard, so two identical activities stacked.
+     *  Cleared in onResume, when the launched activity returns. */
+    private var launchingTool = false
+    /** Generation of the WebP window's background run (2026-12-06,
+     *  audit L-11): a stale thread's UI post must not write into
+     *  a dismissed / reopened overlay. Bumped on every open and
+     *  every dismiss; the thread checks it before touching views. */
+    private var webpGeneration = 0
     /** Saved state waiting to be applied once the input loads
      *  (2026-12-06, audit I-M4 — the load is async). */
     private var pendingRestore: Bundle? = null
@@ -305,6 +337,15 @@ class ImageToolActivity : AppCompatActivity() {
         } else {
             attemptLeave()
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 2026-12-06 (audit I-M3): a launched Crop / DP activity
+        // has returned — a second legitimate launch must work
+        // again. (Also clears the guard if the launch never left,
+        // e.g. startActivity threw — the launcher clears it too.)
+        launchingTool = false
     }
 
     private fun titleForMode(): String = when (mode) {
@@ -1513,12 +1554,15 @@ class ImageToolActivity : AppCompatActivity() {
         val color = dpBgColor
         Thread {
             try {
-                // v0.1.260 (audit M-I6): the previous preview pair
-                // is deleted once this render has its own files —
-                // the old code wrote a new timestamped pair on every
-                // tap and never deleted any of them.
-                val prevCircle = dpPreviewCircleFile
-                val prevSquare = dpPreviewSquareFile
+                // 2026-12-06 (audit L-1): each render deletes ONLY
+                // its OWN files after decoding them. The old code
+                // also deleted the PREVIOUS render's files here —
+                // while that render could still be writing or
+                // decoding them (a newer render's delete racing an
+                // older render's write = a dropped preview frame).
+                // Deleting them was redundant anyway: every render
+                // deletes its own pair right below, so no files
+                // pile up.
                 val ts = System.currentTimeMillis()
                 val circleExt =
                     if (bg == ImageCompressor.DpBackground.TRANSPARENT) "png" else "jpg"
@@ -1548,8 +1592,6 @@ class ImageToolActivity : AppCompatActivity() {
                 // them already (2026-12-06, audit I-H4c).
                 if (dpPreviewCircleFile == circleFile) dpPreviewCircleFile = null
                 if (dpPreviewSquareFile == squareFile) dpPreviewSquareFile = null
-                try { prevCircle?.delete() } catch (_: Throwable) { }
-                try { prevSquare?.delete() } catch (_: Throwable) { }
                 runOnUiThread {
                     // Stale post, or the user left: drop THIS
                     // render's bitmaps (they were never displayed)
@@ -1604,7 +1646,22 @@ class ImageToolActivity : AppCompatActivity() {
         // new instance re-marks it first (WhatsApp pattern).
         if (!isChangingConfigurations) {
             inputFile?.let { try { CacheManager.unmarkInUse(it) } catch (_: Throwable) { } }
+            // 2026-12-06 (audit L-7): the displayed Smart results
+            // too — same pattern (the new instance re-marks them
+            // when it re-shows the results screen).
+            for (r in smartDisplayed) {
+                try { CacheManager.unmarkInUse(r.file) } catch (_: Throwable) { }
+            }
         }
+        // 2026-12-06 (audit L-7): the WebP cache and the metadata
+        // cleaned file are NOT restored after a config change, so
+        // they are unmarked on EVERY destroy — otherwise a
+        // config-changed session would keep them marked forever
+        // (the opposite bug: a file that is never cleaned).
+        webpLazyResults?.forEach { r ->
+            try { CacheManager.unmarkInUse(r.file) } catch (_: Throwable) { }
+        }
+        metadataCleanFile?.let { try { CacheManager.unmarkInUse(it) } catch (_: Throwable) { } }
         super.onDestroy()
     }
 
@@ -1612,13 +1669,22 @@ class ImageToolActivity : AppCompatActivity() {
      *  to frame the photo inside the shape, pick the outer area,
      *  then Save. Used for BOTH Circle and Square. */
     private fun launchDpAdjust(circle: Boolean) {
+        // 2026-12-06 (audit I-M3): one launch at a time — a
+        // double-tap stacked two identical activities. Same
+        // launchingTool pattern as the hub (ImageCompressActivity).
+        if (launchingTool) return
         val uri = inputUriString ?: return
         val intent = android.content.Intent(this, DpAdjustActivity::class.java)
         intent.putExtra(DpAdjustActivity.EXTRA_IMAGE_URI, uri)
         intent.putExtra(DpAdjustActivity.EXTRA_CIRCLE, circle)
         intent.putExtra(DpAdjustActivity.EXTRA_DP_BG, dpBackground.name)
         intent.putExtra(DpAdjustActivity.EXTRA_DP_COLOR, dpBgColor)
-        startActivity(intent)
+        launchingTool = true
+        try {
+            startActivity(intent)
+        } catch (_: Throwable) {
+            launchingTool = false
+        }
     }
 
     /** Open the crop preview with an aspect ratio locked (and
@@ -1631,6 +1697,10 @@ class ImageToolActivity : AppCompatActivity() {
         dpBackground: ImageCompressor.DpBackground? = null,
         dpBgColor: Int = 0xFFFFFFFF.toInt()
     ) {
+        // 2026-12-06 (audit I-M3): one launch at a time — see
+        // launchDpAdjust. Cleared in onResume when the launched
+        // activity returns.
+        if (launchingTool) return
         val uri = inputUriString ?: return
         val intent = android.content.Intent(this, ImageCropActivity::class.java)
         intent.putExtra(ImageCropActivity.EXTRA_IMAGE_URI, uri)
@@ -1641,7 +1711,12 @@ class ImageToolActivity : AppCompatActivity() {
             intent.putExtra(ImageCropActivity.EXTRA_DP_BG, dpBackground.name)
             intent.putExtra(ImageCropActivity.EXTRA_DP_COLOR, dpBgColor)
         }
-        startActivity(intent)
+        launchingTool = true
+        try {
+            startActivity(intent)
+        } catch (_: Throwable) {
+            launchingTool = false
+        }
     }
 
     /** Small light-grey checkerboard tile, repeated — the
@@ -1896,33 +1971,55 @@ class ImageToolActivity : AppCompatActivity() {
             // Save the cleaned file ONLY here — never before.
             // After the Saved popup is dismissed, the flow is done.
             if (step == 1) {
-                // 2026-12-06 (audit I-H8): this save runs on the
-                // UI thread — a double-tap on Save used to publish
-                // the cleaned file to Pictures twice.
+                // 2026-12-06 (audit I-H8): the double-tap guard —
+                // a double-tap on Save used to publish the cleaned
+                // file to Pictures twice.
                 if (metadataSaving) return
                 metadataSaving = true
                 val out = metadataCleanFile
-                if (out != null && out.exists()) {
-                    val saved = MediaStoreSaver.save(
-                        this, out, MediaStoreSaver.Kind.IMAGE, out.name,
-                        ImageCompressor.formatOf(out).mime
-                    )
-                    if (saved != null) {
-                        setStatusText("")
-                        SavedDialog.show(
-                            this, out, saved, ImageCompressor.formatOf(out), input,
-                            onDismiss = { finish() }
-                        )
-                    } else {
-                        // Save failed — release the guard so the
-                        // user can tap Save again and retry.
-                        metadataSaving = false
-                        setStatusText("Done, but couldn't save to Pictures — please try again")
-                    }
-                } else {
+                if (out == null || !out.exists()) {
                     metadataSaving = false
                     finish()
+                    return
                 }
+                // 2026-12-06 (audit L-4): the MediaStore write
+                // runs on a worker thread now (mirror
+                // saveSmartResult) — it used to block the UI
+                // thread. The guard clears on EVERY exit: failure,
+                // thrown save, dead activity; on success it clears
+                // when the Saved popup is dismissed (then finish(),
+                // as before).
+                Thread {
+                    try {
+                        val saved = MediaStoreSaver.save(
+                            this, out, MediaStoreSaver.Kind.IMAGE, out.name,
+                            ImageCompressor.formatOf(out).mime
+                        )
+                        runOnUiThread {
+                            if (!isAlive()) {
+                                metadataSaving = false
+                                return@runOnUiThread
+                            }
+                            if (saved != null) {
+                                setStatusText("")
+                                SavedDialog.show(
+                                    this, out, saved, ImageCompressor.formatOf(out), input,
+                                    onDismiss = { metadataSaving = false; finish() }
+                                )
+                            } else {
+                                // Save failed — release the guard so the
+                                // user can tap Save again and retry.
+                                metadataSaving = false
+                                setStatusText("Done, but couldn't save to Pictures — please try again")
+                            }
+                        }
+                    } catch (_: Throwable) {
+                        runOnUiThread {
+                            metadataSaving = false
+                            if (isAlive()) setStatusText("Done, but couldn't save to Pictures — please try again")
+                        }
+                    }
+                }.start()
             }
             return
         }
@@ -2281,7 +2378,16 @@ class ImageToolActivity : AppCompatActivity() {
      *  menus — it NEVER saves silently. */
     private fun runHdCompress() {
         val input = inputFile ?: return
+        // 2026-12-06 (audit I-M2): one HD run at a time — the mode
+        // cards stay visible for the whole full-res encode, so a
+        // double-tap (or a Quality tap mid-run) started two
+        // concurrent runs. The cards are also hidden synchronously
+        // below, mirroring the Quality path (which hides its picker
+        // at runQualitySmartResults). Cleared on every exit path.
+        if (hdRunning) return
+        hdRunning = true
         setStatusText("Working…")
+        findViewById<LinearLayout>(R.id.modeContainer).visibility = View.GONE
         showCompressingProgress()
         val nextBtn = findViewById<com.google.android.material.button.MaterialButton>(R.id.btnNext)
         nextBtn.isEnabled = false
@@ -2313,6 +2419,7 @@ class ImageToolActivity : AppCompatActivity() {
                 runOnUiThread {
                     nextBtn.isEnabled = true
                     if (allResults.isNotEmpty()) {
+                        hdRunning = false
                         webpLazyResults = null
                         // Better Compress for HD uses quality 95.
                         qualityChoice = 95
@@ -2332,7 +2439,12 @@ class ImageToolActivity : AppCompatActivity() {
                             fixedSizeCards = true, showBetterButton = false
                         )
                     } else {
-                        hideCompressingProgress()
+                        // I-M2: the mode cards were hidden above —
+                        // renderStep() rebuilds them (step is still
+                        // 0 with compressMode 3), instead of leaving
+                        // a blank screen with only a status line.
+                        hdRunning = false
+                        renderStep()
                         // 2026-12-06 (audit I-H6): "Already
                         // optimized — this photo is already small"
                         // overclaims — HD tried only the 95/90
@@ -2342,7 +2454,9 @@ class ImageToolActivity : AppCompatActivity() {
                 }
             } catch (_: Throwable) {
                 runOnUiThread {
-                    hideCompressingProgress()
+                    hdRunning = false
+                    // I-M2: restore the mode cards, as above.
+                    renderStep()
                     nextBtn.isEnabled = true
                     setStatusText("Failed — try another image")
                 }
@@ -3838,17 +3952,34 @@ class ImageToolActivity : AppCompatActivity() {
         }
         saveBtn.setOnClickListener {
             selectedWebp?.let {
+                // 2026-12-06 (audit I-M1): same shared save guard
+                // as the main results screen.
+                smartSaveButton = saveBtn
                 dismissWebpWindow()
                 saveSmartResult(it)
             }
         }
+        // 2026-12-06 (audit L-11): stamp this run — a later open
+        // or dismiss bumps webpGeneration, and the posts below
+        // drop their writes then (the stale thread used to write
+        // into the detached old overlay's views).
+        val webpGen = ++webpGeneration
         Thread {
             try {
                 val results = webpLazyResults ?: ImageCompressor.compressWebpLevels(
                     input,
                     File(cacheDir, "hakunaa_webp_${System.currentTimeMillis()}")
-                ).also { webpLazyResults = it }
+                ).also { computed ->
+                    webpLazyResults = computed
+                    // 2026-12-06 (audit L-7): the WebP results are
+                    // live files — mark them in-use; unmarked in
+                    // onDestroy.
+                    for (r in computed) {
+                        try { CacheManager.markInUse(r.file) } catch (_: Throwable) { }
+                    }
+                }
                 runOnUiThread {
+                    if (webpGen != webpGeneration) return@runOnUiThread
                     progressBox.visibility = View.GONE
                     if (results.isEmpty()) {
                         status.text = "WebP couldn't shrink this photo further."
@@ -3879,6 +4010,9 @@ class ImageToolActivity : AppCompatActivity() {
                 }
             } catch (_: Throwable) {
                 runOnUiThread {
+                    // 2026-12-06 (audit L-11): same generation
+                    // guard as the success post above.
+                    if (webpGen != webpGeneration) return@runOnUiThread
                     progressBox.visibility = View.GONE
                     status.text = "WebP check failed — try again"
                     status.visibility = View.VISIBLE
@@ -3973,6 +4107,15 @@ class ImageToolActivity : AppCompatActivity() {
             }
         }
         smartHideBestBadge = fixedSizeCards
+        // 2026-12-06 (audit L-7): the displayed results are live
+        // files — mark them in-use so a cache clear (Files tab)
+        // cannot delete a result while its screen is up. Unmarked
+        // in onDestroy (kept across a config change — the new
+        // instance re-marks them when it re-shows the results).
+        // Marking is idempotent, so re-showing is safe.
+        for (r in smartDisplayed) {
+            try { CacheManager.markInUse(r.file) } catch (_: Throwable) { }
+        }
         // Default selection is the BALANCED Best (v0.1.124) — not
         // the smallest — except on the 2-box screens, where the
         // JPEG box is the preferred (default selected) one.
@@ -4079,6 +4222,12 @@ class ImageToolActivity : AppCompatActivity() {
                 )
             }
             saveBtn.setOnClickListener {
+                // 2026-12-06 (audit I-M1): remember the button for
+                // the shared save guard (saveSmartResult disables
+                // it while saving and re-enables it when the Saved
+                // popup is dismissed); the flag itself blocks the
+                // double-tap even before the button state lands.
+                smartSaveButton = saveBtn
                 selectedSmartResult?.let { saveSmartResult(it) }
             }
             saveBar.addView(saveBtn)
@@ -4253,9 +4402,22 @@ class ImageToolActivity : AppCompatActivity() {
                         removed.add(label)
                     }
                 }
-                // Save with the ACTUAL format's extension (a WebP
-                // input stays a WebP file, not a misnamed .jpg).
-                val ext = ImageCompressor.formatOf(input).extension
+                // 2026-12-06 (audit I-M6): name the output with
+                // the ACTUAL written format's extension. JPEG / PNG
+                // / WebP are byte-preserving streams, so the output
+                // format IS the input format and the extension is
+                // unchanged. TIFF / BMP / AVIF / GIF fall back to a
+                // re-encode that always writes JPEG (PNG only when
+                // the input is PNG — and PNG streams) — a stripped
+                // TIFF named .tif would be JPEG bytes under a TIFF
+                // name, which Gallery refuses. So non-streaming
+                // formats get .jpg. (The old code used the input
+                // extension for every format.)
+                val inputFormat = ImageCompressor.formatOf(input)
+                val ext = if (inputFormat == ImageCompressor.Format.JPEG ||
+                    inputFormat == ImageCompressor.Format.PNG ||
+                    inputFormat == ImageCompressor.Format.WEBP
+                ) inputFormat.extension else ImageCompressor.Format.JPEG.extension
                 val out = File(cacheDir, "hakunaa_clean_${System.currentTimeMillis()}.$ext")
                 val ok = ImageCompressor.stripMetadata(input, out)
                 runOnUiThread {
@@ -4266,7 +4428,16 @@ class ImageToolActivity : AppCompatActivity() {
                         // file waits in cache until the user taps
                         // Save on the Before/After screen. The
                         // bottom button there is "Save", not "Done".
+                        // 2026-12-06 (audit L-7): mark it in-use
+                        // (it exists: ok && out.exists() above) and
+                        // unmark any file it replaces, so a replaced
+                        // cleaned file is not marked forever.
+                        val oldClean = metadataCleanFile
+                        if (oldClean != null && oldClean != out) {
+                            try { CacheManager.unmarkInUse(oldClean) } catch (_: Throwable) { }
+                        }
                         metadataCleanFile = out
+                        try { CacheManager.markInUse(out) } catch (_: Throwable) { }
                         setStatusText("")
                         setResultText("${FileUtils.formatSize(inputSize)} → ${FileUtils.formatSize(out.length())}")
                         step = 1
@@ -4349,23 +4520,62 @@ class ImageToolActivity : AppCompatActivity() {
      *  UI thread — it now runs on a worker thread; only the
      *  dialog/status comes back to the UI thread. */
     private fun saveSmartResult(r: ImageCompressor.LevelResult) {
+        // 2026-12-06 (audit I-M1): one Save only — the guard
+        // lives HERE, in the shared function, so all three call
+        // sites are covered (the results "Save selected", the WebP
+        // window's "Save selected", and the FullPreviewDialog Save
+        // — which already disables its own button). A rapid second
+        // tap used to spawn a second worker thread and publish the
+        // same result to Pictures twice.
+        if (smartSaving) return
+        smartSaving = true
+        smartSaveButton?.isEnabled = false
         Thread {
-            val saved = MediaStoreSaver.save(
-                this, r.file, MediaStoreSaver.Kind.IMAGE, r.file.name,
-                ImageCompressor.formatOf(r.file).mime
-            )
-            runOnUiThread {
-                if (!isAlive()) return@runOnUiThread
-                if (saved != null) {
-                    // Professional Saved popup on EVERY save (v0.1.124) —
-                    // not just Convert.
-                    setStatusText("")
-                    SavedDialog.show(this, r.file, saved, ImageCompressor.formatOf(r.file), inputFile)
-                } else {
-                    setStatusText("Done, but couldn't save to Pictures — please try again")
+            try {
+                val saved = MediaStoreSaver.save(
+                    this, r.file, MediaStoreSaver.Kind.IMAGE, r.file.name,
+                    ImageCompressor.formatOf(r.file).mime
+                )
+                runOnUiThread {
+                    if (!isAlive()) {
+                        // The activity is gone — the new instance
+                        // (if any) has a fresh flag. Never leave
+                        // this instance's flag set.
+                        clearSmartSaving()
+                        return@runOnUiThread
+                    }
+                    if (saved != null) {
+                        // Professional Saved popup on EVERY save (v0.1.124) —
+                        // not just Convert. The guard clears ONLY when
+                        // the popup is dismissed — a second tap while
+                        // it is up must not save again.
+                        setStatusText("")
+                        SavedDialog.show(
+                            this, r.file, saved, ImageCompressor.formatOf(r.file), inputFile,
+                            onDismiss = { clearSmartSaving() }
+                        )
+                    } else {
+                        clearSmartSaving()
+                        setStatusText("Done, but couldn't save to Pictures — please try again")
+                    }
+                    setResultText("${FileUtils.formatSize(inputSize)} → ${FileUtils.formatSize(r.size)} (${r.savingPercent}% smaller)")
                 }
-                setResultText("${FileUtils.formatSize(inputSize)} → ${FileUtils.formatSize(r.size)} (${r.savingPercent}% smaller)")
+            } catch (_: Throwable) {
+                runOnUiThread {
+                    clearSmartSaving()
+                    if (isAlive()) setStatusText("Done, but couldn't save to Pictures — please try again")
+                }
             }
         }.start()
+    }
+
+    /** Release the I-M1 save guard (and re-enable the Save button
+     *  that started the save, if it is still on screen). Called on
+     *  EVERY exit path of saveSmartResult — success (dialog
+     *  dismiss), failure, dead activity, thrown save. */
+    private fun clearSmartSaving() {
+        smartSaving = false
+        smartSaveButton?.isEnabled = true
+        smartSaveButton = null
     }
 }

@@ -3,6 +3,7 @@ package com.hakunaa.app.image
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -55,6 +56,12 @@ class ImageCropActivity : AppCompatActivity() {
 
     private var bitmap: Bitmap? = null
     private var inputFile: File? = null
+    /** EXIF-corrected FULL-RES dims of the input (2026-12-06,
+     *  audit I-M8): the interactive bitmap is capped at 2048px,
+     *  so the frame/rect math needs the real dims to scale back
+     *  up for saving. 0 = unknown (no scaling applied). */
+    private var fullW = 0
+    private var fullH = 0
     private var circleMode = false
     private var saving = false
     /** DP Crop outer area (from the DP screen; Blur by default). */
@@ -90,7 +97,12 @@ class ImageCropActivity : AppCompatActivity() {
         sbRotation = findViewById(R.id.sbRotation)
         tvStatus = findViewById(R.id.tvStatus)
 
-        cropView.onFrameChanged = { w, h -> tvDimensions.text = "$w × $h" }
+        cropView.onFrameChanged = { w, h ->
+            // 2026-12-06 (audit I-M8): the label shows the REAL
+            // crop size (full-res), not the capped display size.
+            val (fw, fh) = scaleCropDims(w, h)
+            tvDimensions.text = "$fw × $fh"
+        }
 
         sbRotation.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
@@ -153,14 +165,20 @@ class ImageCropActivity : AppCompatActivity() {
                         return@Thread
                     }
                 }
-                // 2026-12-06 (audit I-H2): EXIF-aware decode —
-                // the raw decode showed a portrait photo sideways
-                // in the crop frame and saved it sideways. The
-                // rect the view reports is in these corrected
-                // pixels, and crop() decodes the same way, so no
-                // rect mapping is needed any more (the circle
-                // path's mapRectForExif is dropped in save()).
-                val bmp = FileUtils.decodeBitmapWithExif(file.absolutePath)
+                // 2026-12-06 (audit I-M8): the INTERACTIVE decode
+                // is capped at 2048px — a 50 MP photo held full-res
+                // for the whole session was ~200 MB and OOMed low-
+                // RAM phones. EXIF-aware as before (a portrait
+                // photo shows upright in the frame). The cap affects
+                // ONLY the interactive / display bitmap: the saved
+                // crop re-reads the source file (crop() /
+                // dpCircleRect decode full-res), and the frame rect
+                // is scaled back to full-res pixels in save()
+                // (scaleRectToFullRes). 2048px keeps the frame
+                // precise (≤1px error at full-res scale, absorbed
+                // by crop()'s clamp) and the session to ~16 MB
+                // of bitmap.
+                val bmp = FileUtils.decodeBitmapWithExif(file.absolutePath, 2048)
                 // Best effort: keep the source URI readable if the
                 // activity is recreated (e.g. process death).
                 try {
@@ -181,6 +199,19 @@ class ImageCropActivity : AppCompatActivity() {
                     // mid-session; dropped again in onDestroy.
                     try { CacheManager.markInUse(file) } catch (_: Throwable) { }
                     bitmap = bmp
+                    // 2026-12-06 (audit I-M8): the full-res dims
+                    // the rect scaling needs — read before the view
+                    // is set up, so the first frame label is already
+                    // scaled (onFrameChanged fires in setBitmap).
+                    val fullBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(file.absolutePath, fullBounds)
+                    if (fullBounds.outWidth > 0 && fullBounds.outHeight > 0) {
+                        val (cw, ch) = FileUtils.exifCorrectedDims(
+                            file.absolutePath, fullBounds.outWidth, fullBounds.outHeight
+                        )
+                        fullW = cw
+                        fullH = ch
+                    }
                     val aspectW = intent.getIntExtra(EXTRA_ASPECT_W, 0)
                     val aspectH = intent.getIntExtra(EXTRA_ASPECT_H, 0)
                     circleMode = intent.getBooleanExtra(EXTRA_CIRCLE, false)
@@ -249,6 +280,55 @@ class ImageCropActivity : AppCompatActivity() {
         sbRotation.progress = saved.getInt("rotation_progress", 45)
         val frame = saved.getFloatArray("frame")
         if (frame != null) cropView.setFrameFractions(frame)
+    }
+
+    /** Scale from the capped interactive bitmap's rotated pixels
+     *  to full-res rotated pixels (2026-12-06, audit I-M8).
+     *  The view's rect/dims are computed from the capped bitmap
+     *  (≤2048px); the save decodes the full-res source, so the
+     *  rect must be scaled by the rotated-bounding-box ratio
+     *  (|w·cos|+|h·sin| — the same formula getCropRectPx uses).
+     *  Null when the full dims are unknown — callers then use the
+     *  rect/dims as-is (the pre-cap behaviour). */
+    private fun fullResScale(): Pair<Float, Float>? {
+        val bmp = bitmap ?: return null
+        if (fullW <= 0 || fullH <= 0 || bmp.width <= 0 || bmp.height <= 0) return null
+        return try {
+            val rotation = cropView.getCropRotation()
+            val rad = Math.toRadians(rotation.toDouble())
+            val cos = kotlin.math.abs(kotlin.math.cos(rad)).toFloat()
+            val sin = kotlin.math.abs(kotlin.math.sin(rad)).toFloat()
+            val cappedRotW = (bmp.width * cos + bmp.height * sin).coerceAtLeast(1f)
+            val cappedRotH = (bmp.width * sin + bmp.height * cos).coerceAtLeast(1f)
+            val fullRotW = (fullW * cos + fullH * sin).coerceAtLeast(1f)
+            val fullRotH = (fullW * sin + fullH * cos).coerceAtLeast(1f)
+            (fullRotW / cappedRotW) to (fullRotH / cappedRotH)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** A crop rect in interactive pixels → full-res pixels. */
+    private fun scaleRectToFullRes(rect: android.graphics.Rect): android.graphics.Rect {
+        val (sx, sy) = fullResScale() ?: return rect
+        return try {
+            android.graphics.Rect(
+                (rect.left * sx).toInt(),
+                (rect.top * sy).toInt(),
+                (rect.right * sx).toInt(),
+                (rect.bottom * sy).toInt()
+            )
+        } catch (_: Throwable) {
+            rect
+        }
+    }
+
+    /** Crop dims in interactive pixels → full-res pixels (for the
+     *  dimensions label). */
+    private fun scaleCropDims(w: Int, h: Int): Pair<Int, Int> {
+        val (sx, sy) = fullResScale() ?: return w to h
+        return ((w * sx).toInt().coerceAtLeast(1) to
+            (h * sy).toInt().coerceAtLeast(1))
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -370,7 +450,10 @@ class ImageCropActivity : AppCompatActivity() {
 
     private fun save() {
         if (saving) return
-        val rect = cropView.getCropRectPx()
+        // 2026-12-06 (audit I-M8): the view's rect is in the
+        // CAPPED interactive bitmap's pixels — scale it to
+        // full-res pixels before the save decodes the source.
+        val rect = scaleRectToFullRes(cropView.getCropRectPx())
         if (rect.width() <= 0 || rect.height() <= 0 || inputFile == null) return
         saving = true
         tvStatus.text = "Cropping…"
@@ -394,7 +477,25 @@ class ImageCropActivity : AppCompatActivity() {
                     // crop() decodes EXIF-aware, so the rect —
                     // already in the corrected pixels — applies
                     // directly.
-                    val rotatedBmp = cropView.getFullResRotatedBitmap()
+                    // 2026-12-06 (audit I-M8): rotate the FULL-RES
+                    // source file, not the view's capped bitmap —
+                    // the view's getFullResRotatedBitmap rotates
+                    // its (now capped) original, which would save
+                    // a 2048px crop instead of a full-res one.
+                    val fullBmp = FileUtils.decodeBitmapWithExif(inputFile!!.absolutePath)
+                    if (fullBmp == null) {
+                        runOnUiThread { tvStatus.text = "Crop failed — try again"; saving = false }
+                        return@Thread
+                    }
+                    val rotatedBmp = try {
+                        val matrix = Matrix().apply { postRotate(rotation) }
+                        Bitmap.createBitmap(
+                            fullBmp, 0, 0, fullBmp.width, fullBmp.height, matrix, true
+                        )
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    try { fullBmp.recycle() } catch (_: Throwable) { }
                     if (rotatedBmp == null) {
                         runOnUiThread { tvStatus.text = "Crop failed — try again"; saving = false }
                         return@Thread
@@ -403,9 +504,7 @@ class ImageCropActivity : AppCompatActivity() {
                     FileOutputStream(tmp).use { out ->
                         rotatedBmp.compress(Bitmap.CompressFormat.PNG, 100, out)
                     }
-                    if (rotatedBmp !== bitmap) {
-                        try { rotatedBmp.recycle() } catch (_: Throwable) { }
-                    }
+                    try { rotatedBmp.recycle() } catch (_: Throwable) { }
                     tmp
                 }
                 val out = if (circleMode) {
@@ -449,9 +548,32 @@ class ImageCropActivity : AppCompatActivity() {
                         // Save tap inside the preview; dismissing it
                         // saves nothing (the cache file is left for
                         // CacheManager to clean up).
-                        val srcSize = sourceFile.length()
-                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        BitmapFactory.decodeFile(sourceFile.absolutePath, bounds)
+                        // 2026-12-06 (audit I-M9): the Before
+                        // dims / size / format describe the ORIGINAL
+                        // photo, not the rotation temp. The old code
+                        // passed the source file's raw bounds, so an
+                        // EXIF-portrait photo showed 4032×3024 — and
+                        // when rotation was applied, srcSize was the
+                        // lossless PNG temp's size, so the shown
+                        // "saved %" was inflated/meaningless. The
+                        // displayed Before IMAGE stays the source
+                        // file (the rotated photo, matching what the
+                        // user framed); only its label numbers come
+                        // from the original. Unrotated crops are
+                        // unchanged (sourceFile IS the input there).
+                        val input = inputFile ?: sourceFile
+                        val srcSize = input.length()
+                        val (beforeW, beforeH) = try {
+                            val b = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            BitmapFactory.decodeFile(input.absolutePath, b)
+                            if (b.outWidth > 0 && b.outHeight > 0)
+                                FileUtils.exifCorrectedDims(
+                                    input.absolutePath, b.outWidth, b.outHeight
+                                )
+                            else b.outWidth to b.outHeight
+                        } catch (_: Throwable) {
+                            0 to 0
+                        }
                         val savingPct = if (srcSize > 0) ((1.0 - out.length().toDouble() / srcSize.toDouble()) * 100.0).toInt().coerceIn(0, 100) else 0
                         val result = ImageCompressor.LevelResult(
                             label = if (circleMode) "DP Circle" else "Cropped",
@@ -463,8 +585,8 @@ class ImageCropActivity : AppCompatActivity() {
                         )
                         FullPreviewDialog(
                             this, sourceFile, result, srcSize,
-                            ImageCompressor.formatOf(sourceFile),
-                            bounds.outWidth, bounds.outHeight
+                            ImageCompressor.formatOf(input),
+                            beforeW, beforeH
                         ) {
                             // Save ONLY here — the user tapped Save
                             // in the preview.

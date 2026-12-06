@@ -249,6 +249,11 @@ class BookScannerActivity : AppCompatActivity() {
                 // success. Proceeding would open Pages with
                 // the raw pages and no error.
                 var placed = false
+                // H-5: count the pages actually replaced, so
+                // a partial Enhance can be reported (below) —
+                // applyEnhancedPages returns true for a subset
+                // too, and Enhance skips failed pages silently.
+                val beforeEnhance = pages.toList()
                 if (!enhanced.isNullOrEmpty()) {
                     placed = applyEnhancedPages(enhanced, sources)
                     if (!placed && pages.size == 1) {
@@ -275,6 +280,22 @@ class BookScannerActivity : AppCompatActivity() {
                         Toast.LENGTH_SHORT
                     ).show()
                     return@registerForActivityResult
+                }
+                // H-5: a partial Enhance used to proceed to
+                // Pages silently, with a mix of enhanced and
+                // raw pages. Say how many pages kept the
+                // original, like Pages does (S-M8) — and
+                // still proceed. Full success shows no toast.
+                val replacedCount = pages.indices.count {
+                    pages[it] != beforeEnhance.getOrNull(it)
+                }
+                if (replacedCount < pages.size) {
+                    val kept = pages.size - replacedCount
+                    Toast.makeText(
+                        this,
+                        "Enhanced $replacedCount of ${pages.size} pages — $kept page(s) kept the original",
+                        Toast.LENGTH_LONG
+                    ).show()
                 }
                 docName = result.data?.getStringExtra("doc_name") ?: docName
                 saveBookDraft()
@@ -566,21 +587,54 @@ class BookScannerActivity : AppCompatActivity() {
         try { draftFile().delete() } catch (_: Throwable) { }
     }
 
-    private fun loadBookDraft() {
+    /** One parsed book draft (H-3): the name, the spine /
+     *  mode / side / torch settings, and the pages that
+     *  still exist on disk. */
+    private data class ParsedBookDraft(
+        val name: String,
+        val spine: Float?,
+        val double: Boolean?,
+        val side: Int?,
+        val torch: Boolean?,
+        val pages: List<File>,
+        val raws: Map<String, String>
+    )
+
+    /** A book-draft header line (H-3): only the headers the
+     *  writer ever emits. */
+    private fun isBookDraftHeader(line: String) =
+        line.startsWith("#spine=") || line.startsWith("#mode=") ||
+            line.startsWith("#side=") || line.startsWith("#torch=")
+
+    /** Parse the draft file BY POSITION (H-3): line 0 is
+     *  the document name even when it is EMPTY, then the
+     *  "#..." header lines, then one "page|raw" line per
+     *  page. The old loader filtered out empty lines, so
+     *  an empty line 0 vanished and the first header became
+     *  the name. A file written by the OLD version has a
+     *  header as its line 0 already — the header check
+     *  below treats that as a nameless draft and parses
+     *  the headers from line 0, so an upgrade mid-draft
+     *  still loads correctly. */
+    private fun parseBookDraft(): ParsedBookDraft? {
         try {
             val file = draftFile()
-            if (!file.exists()) return
-            val lines = file.readLines().filter { it.isNotEmpty() }
-            if (lines.isEmpty()) return
-            val restored = mutableListOf<File>()
-            val raws = mutableMapOf<String, String>()
-            // S-M3: the spine / mode / side / torch saved
-            // alongside the pages (see saveBookDraft).
+            if (!file.exists()) return null
+            val lines = file.readLines()
+            if (lines.isEmpty()) return null
+            var start = 0
+            var name = ""
+            if (!isBookDraftHeader(lines[0])) {
+                name = lines[0]
+                start = 1
+            }
             var draftSpine: Float? = null
             var draftDouble: Boolean? = null
             var draftSide: Int? = null
             var draftTorch: Boolean? = null
-            for (line in lines.drop(1)) {
+            val restored = mutableListOf<File>()
+            val raws = mutableMapOf<String, String>()
+            for (line in lines.drop(start)) {
                 when {
                     line.startsWith("#spine=") ->
                         draftSpine = line.substring(7).toFloatOrNull()
@@ -600,26 +654,42 @@ class BookScannerActivity : AppCompatActivity() {
                     }
                 }
             }
-            if (restored.isEmpty()) return
-            docName = lines[0].ifEmpty { docName }
-            draftSpine?.let { spineFraction = it }
-            draftDouble?.let { doubleMode = it }
-            draftSide?.let { selectedSide = it }
-            draftTorch?.let { torchOn = it }
-            pages.clear()
-            pages.addAll(restored)
-            rawPaths.clear()
-            rawPaths.putAll(raws)
-            // Apply the restored settings to the UI, like
-            // restoreBookState does for the bundle.
-            spineLine().setSpineFraction(spineFraction)
-            setDoubleMode(doubleMode)
-            findViewById<ImageButton>(R.id.btnTorch).setImageResource(
-                if (torchOn) R.drawable.ic_bolt_on else R.drawable.ic_bolt
+            return ParsedBookDraft(
+                name, draftSpine, draftDouble, draftSide,
+                draftTorch, restored, raws
             )
-            updateLabels()
         } catch (_: Throwable) {
+            return null
         }
+    }
+
+    private fun loadBookDraft() {
+        val draft = parseBookDraft() ?: return
+        // S-M5: the header settings apply even when no pages
+        // restore — a spine / mode set before the first
+        // capture must survive a background kill.
+        if (draft.name.isNotEmpty()) docName = draft.name
+        draft.spine?.let { spineFraction = it }
+        draft.double?.let { doubleMode = it }
+        draft.side?.let { selectedSide = it }
+        draft.torch?.let { torchOn = it }
+        if (draft.pages.isNotEmpty()) {
+            pages.clear()
+            pages.addAll(draft.pages)
+            rawPaths.clear()
+            rawPaths.putAll(draft.raws)
+        }
+        // Apply the restored settings to the UI, like
+        // restoreBookState does for the bundle. This runs
+        // AFTER the pages are in place: setDoubleMode saves
+        // the draft, so it must see the restored pages, not
+        // an empty list that would wipe them from the file.
+        spineLine().setSpineFraction(spineFraction)
+        setDoubleMode(doubleMode)
+        findViewById<ImageButton>(R.id.btnTorch).setImageResource(
+            if (torchOn) R.drawable.ic_bolt_on else R.drawable.ic_bolt
+        )
+        updateLabels()
     }
 
     /** Delete every page + raw file of the current book
@@ -1047,6 +1117,14 @@ class BookScannerActivity : AppCompatActivity() {
                 }
                 return
             }
+            // S-M1: one side can fail while the other saves
+            // (a failed compress above drops just that side),
+            // and the old code only reported a total failure.
+            // Say so when fewer pages saved than the mode
+            // asked for — Double expects 2, Single expects 1.
+            // Full success shows no toast.
+            val expectedPages = if (doubleMode) 2 else 1
+            val partialSplit = newPages.size < expectedPages
             // The spine line stays where the user put it
             // (manual only) — it is not reset between spreads.
             // A small thumbnail of the first new page, for the
@@ -1063,6 +1141,15 @@ class BookScannerActivity : AppCompatActivity() {
                 // raw source (v0.1.77).
                 for (file in newPages) rawPaths[file.absolutePath] = file.absolutePath
                 saveBookDraft()
+                // S-M1: one side failed — say so (the page
+                // that did save is still added, above).
+                if (partialSplit) {
+                    Toast.makeText(
+                        this@BookScannerActivity,
+                        "Saved ${newPages.size} of $expectedPages page(s) — one side couldn't be saved",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
                 // The count ticks up only when the thumbnail
                 // lands on the Pages button (v0.1.73) — the
                 // fly animation finishes that (or, if the

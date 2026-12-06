@@ -257,8 +257,10 @@ class ProCropView @JvmOverloads constructor(
      *  bitmap, so the rect is scaled to the full-res rotated
      *  bounding box (|w·cos|+|h·sin| × |w·sin|+|h·cos|) — never
      *  to the display copy's pixels (2026-12-06, audit I-H9).
-     *  crop() clamps the rect into the temp file, so a ±1px
-     *  rounding difference in the bounding box is harmless. */
+     *  crop() clamps the rect into the temp file (2026-12-06,
+     *  audit I-M4: w/h are clamped against the pixels remaining
+     *  after l/t), so a ±1px rounding difference in the bounding
+     *  box is harmless. */
     fun getCropRectPx(): Rect {
         val bmp = original ?: return Rect(0, 0, 0, 0)
         val rad = Math.toRadians(rotationDeg.toDouble())

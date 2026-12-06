@@ -75,6 +75,16 @@
             android:name=".video.SingleCompressService"
             android:exported="false"
             android:foregroundServiceType="mediaProcessing" />
+        <!-- WhatsApp Optimize background service (v0.1.276, H-10):
+             keeps a WhatsApp video encode running when the app is in
+             the background — the old plain encode had no service, so
+             Android could kill the process mid-encode (same failure
+             mode as SingleCompressService, v0.1.267). Own channel/id
+             (4104); tap returns to WhatsApp Optimize, not Video Tools. -->
+        <service
+            android:name=".whatsapp.WhatsAppOptimizeService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProcessing" />
         <activity android:name=".whatsapp.WhatsAppOptimizeActivity" android:exported="false"
             android:screenOrientation="portrait" />
         <activity android:name=".files.FilesActivity" android:exported="false"

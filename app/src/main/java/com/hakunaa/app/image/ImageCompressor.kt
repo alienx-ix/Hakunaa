@@ -117,15 +117,21 @@ object ImageCompressor {
                 input.copyTo(output, overwrite = true)
                 return true
             }
-            val scale = maxDimension.toFloat() / largest.toFloat()
-            val targetW = (options.outWidth * scale).toInt().coerceAtLeast(1)
-            val targetH = (options.outHeight * scale).toInt().coerceAtLeast(1)
-            // 2026-12-06 (audit I-M9): EXIF-aware decode — the
-            // raw decode saved a portrait photo sideways in the
-            // WhatsApp flow (its only caller). Only the decode
-            // changes; the scale, JPEG 90 and format are untouched.
+            // 2026-12-06 (audit H-8): the target dims MUST come
+            // from the EXIF-CORRECTED bitmap, not the raw stored
+            // bounds above. For orientations 5–8 the corrected
+            // bitmap has swapped dims, so targets computed from
+            // outWidth/outHeight stretched a portrait photo to
+            // transposed dims (e.g. 4032×3024 stored → scaled to
+            // 1600×1200 instead of 1200×1600). The scale factor
+            // is identical either way (the longest side is the
+            // same swapped or not); only which side gets which
+            // target changes. JPEG 90 and the format are untouched.
             val bitmap = FileUtils.decodeBitmapWithExif(input.absolutePath)
                 ?: return false
+            val scale = maxDimension.toFloat() / largest.toFloat()
+            val targetW = (bitmap.width * scale).toInt().coerceAtLeast(1)
+            val targetH = (bitmap.height * scale).toInt().coerceAtLeast(1)
             val scaled = Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
             FileOutputStream(output).use { out ->
                 scaled.compress(Bitmap.CompressFormat.JPEG, 90, out)
@@ -995,10 +1001,19 @@ object ImageCompressor {
             // preview). Only the decode changes; the rect math,
             // JPEG 92 and format are untouched.
             val bitmap = FileUtils.decodeBitmapWithExif(input.absolutePath) ?: return false
-            val w = (right - left).coerceIn(1, bitmap.width)
-            val h = (bottom - top).coerceIn(1, bitmap.height)
+            // 2026-12-06 (audit I-M4): clamp w/h against the
+            // REMAINING pixels (width - l, height - t), not the
+            // full bitmap — the old code clamped w to
+            // bitmap.width, so a rect touching the right/bottom
+            // edge with rotation (ProCropView's truncated
+            // bounding box can be 1px over) made createBitmap
+            // throw "Crop failed". l/t are clamped first, so
+            // width - l is always >= 1 here. In-bounds rects
+            // are unaffected (w/h keep their exact values).
             val l = left.coerceIn(0, bitmap.width - 1)
             val t = top.coerceIn(0, bitmap.height - 1)
+            val w = (right - left).coerceIn(1, bitmap.width - l)
+            val h = (bottom - top).coerceIn(1, bitmap.height - t)
             val cropped = Bitmap.createBitmap(bitmap, l, t, w, h)
             FileOutputStream(output).use { out ->
                 cropped.compress(Bitmap.CompressFormat.JPEG, 92, out)
@@ -1443,8 +1458,9 @@ object ImageCompressor {
      *  (Square). BLUR is the default — the photo's own blurred
      *  colours. TRANSPARENT leaves the area transparent and saves
      *  as PNG (v0.1.260, audit M-I4 — Square used to fill white
-     *  and save JPEG). (The rect-based Square save, dpSquareRect,
-     *  is a direct crop with no outer area at all.) */
+     *  and save JPEG). Square now crops to the dragged frame
+     *  first (DpAdjustActivity) and then fits that crop with
+     *  dpSquare, so the outer area still applies. */
     enum class DpBackground { BLUR, COLOR, TRANSPARENT }
 
     /** Cheap, good-looking blur: downscale to ~32px on the short
@@ -1609,112 +1625,6 @@ object ImageCompressor {
             fitted.recycle()
             result.recycle()
             true
-        } catch (_: Throwable) {
-            false
-        }
-    }
-
-    /** DP Crop — Square from a CHOSEN square rect (crop tool,
-     *  v0.1.133 Batch 17): crop the [left, top, size] square and
-     *  save it as JPG 92. The cropped region IS the square, so
-     *  there is no outer area to fill (unlike the old fit flow). */
-    fun dpSquareRect(
-        input: File,
-        output: File,
-        left: Int,
-        top: Int,
-        size: Int
-    ): Boolean {
-        return try {
-            val bitmap = FileUtils.decodeBitmapWithExif(input.absolutePath) ?: return false
-            val s = size.coerceIn(1, minOf(bitmap.width, bitmap.height))
-            val l = left.coerceIn(0, bitmap.width - s)
-            val t = top.coerceIn(0, bitmap.height - s)
-            val square = Bitmap.createBitmap(bitmap, l, t, s, s)
-            val ok = try {
-                FileOutputStream(output).use { out ->
-                    square.compress(Bitmap.CompressFormat.JPEG, 92, out)
-                }
-                true
-            } catch (_: Throwable) {
-                false
-            }
-            bitmap.recycle()
-            square.recycle()
-            ok
-        } catch (_: Throwable) {
-            false
-        }
-    }
-
-    /**
-     * DP Crop — from the ADJUST step (v0.1.124): the photo is placed
-     * with the user's adjust transform ([userScale] relative to fit,
-     * 1x–4x; [userDx]/[userDy] as fractions of the output square,
-     * 0 = centred) on a square canvas with the chosen outer area.
-     * Circle masks the photo to a circle; Transparent saves as PNG
-     * for either shape (v0.1.260, audit M-I4 — Square + Transparent
-     * used to save JPEG, turning the transparent bands black).
-     * Square keeps the whole fitted-adjusted photo. Always full
-     * resolution — the adjust view works on a preview, this renders
-     * the real file.
-     */
-    fun dpAdjust(
-        input: File,
-        output: File,
-        circle: Boolean,
-        background: DpBackground,
-        color: Int,
-        userScale: Float,
-        userDx: Float,
-        userDy: Float
-    ): Boolean {
-        return try {
-            val bitmap = FileUtils.decodeBitmapWithExif(input.absolutePath) ?: return false
-            val size = maxOf(bitmap.width, bitmap.height)
-            val result = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(result)
-            when (background) {
-                DpBackground.BLUR -> {
-                    val bg = blurredBackground(bitmap, size, size)
-                    canvas.drawBitmap(bg, 0f, 0f, null)
-                    bg.recycle()
-                }
-                DpBackground.COLOR -> canvas.drawColor(color)
-                DpBackground.TRANSPARENT -> { /* leave transparent */ }
-            }
-            // Fit scale, then the user's zoom + pan (fractions of the square).
-            val fitScale = minOf(size.toFloat() / bitmap.width, size.toFloat() / bitmap.height)
-            val scale = fitScale * userScale.coerceIn(1f, 4f)
-            val drawW = bitmap.width * scale
-            val drawH = bitmap.height * scale
-            val cx = size / 2f + userDx * size
-            val cy = size / 2f + userDy * size
-            val left = cx - drawW / 2f
-            val top = cy - drawH / 2f
-            if (circle) {
-                val path = Path()
-                path.addCircle(size / 2f, size / 2f, size / 2f, Path.Direction.CW)
-                canvas.clipPath(path)
-            }
-            val matrix = Matrix()
-            matrix.setScale(scale, scale)
-            matrix.postTranslate(left, top)
-            canvas.drawBitmap(bitmap, matrix, Paint(Paint.ANTI_ALIAS_FLAG))
-            val ok = if (background == DpBackground.TRANSPARENT) {
-                FileOutputStream(output).use { out ->
-                    result.compress(Bitmap.CompressFormat.PNG, 100, out)
-                }
-                true
-            } else {
-                FileOutputStream(output).use { out ->
-                    result.compress(Bitmap.CompressFormat.JPEG, 92, out)
-                }
-                true
-            }
-            bitmap.recycle()
-            result.recycle()
-            ok
         } catch (_: Throwable) {
             false
         }

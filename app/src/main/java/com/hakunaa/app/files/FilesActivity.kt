@@ -101,6 +101,13 @@ class FilesActivity : AppCompatActivity() {
     private var refreshFilesSeq = 0
     private var refreshCacheSeq = 0
 
+    // 2026-12-06 (L-6): onCreate already refreshes via showTab(),
+    // and onResume fires immediately after it — without this flag
+    // every open ran two MediaStore queries. Set in onCreate,
+    // consumed (cleared) by the first onResume only; returning from
+    // another screen later still refreshes, as before.
+    private var skipNextResumeRefresh = false
+
     // Save As: the file being saved, set just before launching the picker.
     private var pendingSaveAsUri: Uri? = null
     private val createDocLauncher = registerForActivityResult(
@@ -296,6 +303,9 @@ class FilesActivity : AppCompatActivity() {
         buildCacheTab()
         refreshStorage()
         showTab(false)
+        // 2026-12-06 (L-6): showTab just refreshed — the onResume
+        // that follows immediately must not refresh again.
+        skipNextResumeRefresh = true
     }
 
     // v0.1.260 (audit L-W5): keep the pending Save As source
@@ -311,6 +321,14 @@ class FilesActivity : AppCompatActivity() {
     // switched tabs or reopened Files. Refresh the shown tab.
     override fun onResume() {
         super.onResume()
+        // 2026-12-06 (L-6): skip the duplicate refresh when onCreate
+        // just refreshed (flag consumed here, so only the first
+        // onResume after creation skips — returning from another
+        // screen still refreshes).
+        if (skipNextResumeRefresh) {
+            skipNextResumeRefresh = false
+            return
+        }
         if (showingCache) refreshCacheTab() else refreshFilesTab()
     }
 
@@ -975,9 +993,20 @@ class FilesActivity : AppCompatActivity() {
             // downloaded video was stored as text: it never showed
             // under the Video chip and opened in a text viewer.
             // Fall back to the extension when MediaStore has no mime.
-            val mime = f.mime.takeIf { it.isNotBlank() && !it.contains("*") }
+            // 2026-12-06 (W-M1): extensions MimeTypeMap doesn't know
+            // (.m2ts/.mts, .flv, .heic, .avif, .opus) used to fall
+            // through to null, so MediaStoreSaver stored the Kind.LOG
+            // default text/plain — a video downloaded as text/plain
+            // showed under the PDF chip and opened in a text viewer.
+            // The explicit map wins (same entries as WhatsApp's
+            // mimeForExt, plus the MPEG-TS containers); everything
+            // else resolves exactly as today (stored MIME, then
+            // MimeTypeMap), so no other extension changes MIME.
+            val ext = f.name.substringAfterLast(".", "").lowercase()
+            val mime = explicitMimeFor(ext)
+                ?: f.mime.takeIf { it.isNotBlank() && !it.contains("*") }
                 ?: android.webkit.MimeTypeMap.getSingleton()
-                    .getMimeTypeFromExtension(f.name.substringAfterLast(".", "").lowercase())
+                    .getMimeTypeFromExtension(ext)
             val saved = MediaStoreSaver.save(
                 this, tmp, MediaStoreSaver.Kind.LOG, f.name, mime
             )
@@ -1364,7 +1393,25 @@ class FilesActivity : AppCompatActivity() {
                     return@setPositiveButton
                 }
                 if (newBase == base) return@setPositiveButton
-                val newName = if (ext.isNotEmpty()) "$newBase.$ext" else newBase
+                // 2026-12-06 (L-4): the pre-filled name carries the
+                // cache prefix (hakunaa_/wa_/export_) that
+                // isCacheFile requires — deleting it renamed the file
+                // out of the Cache list until expiry deleted it.
+                // Re-add the file's OWN prefix if the new name lost
+                // it; a name that already starts with it is left
+                // exactly as typed. (Only cache rows reach this
+                // dialog, so a prefix is always present.)
+                val prefix = when {
+                    base.startsWith("hakunaa_") -> "hakunaa_"
+                    base.startsWith("wa_") -> "wa_"
+                    base.startsWith("export_") -> "export_"
+                    else -> ""
+                }
+                val enforcedBase =
+                    if (prefix.isNotEmpty() && !newBase.startsWith(prefix)) prefix + newBase
+                    else newBase
+                if (enforcedBase == base) return@setPositiveButton
+                val newName = if (ext.isNotEmpty()) "$enforcedBase.$ext" else enforcedBase
                 try {
                     val dest = File(entry.file.parentFile, newName)
                     if (entry.file.renameTo(dest)) {
@@ -1379,6 +1426,21 @@ class FilesActivity : AppCompatActivity() {
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    /** Exact MIME for extensions MimeTypeMap does not know (W-M1):
+     *  same entries as WhatsAppOptimizeActivity.mimeForExt, plus the
+     *  MPEG-TS containers .m2ts/.mts. Null for everything else —
+     *  the caller falls back to the stored MIME / MimeTypeMap. */
+    private fun explicitMimeFor(ext: String): String? {
+        return when (ext.lowercase()) {
+            "m2ts", "mts" -> "video/mp2t"
+            "flv" -> "video/x-flv"
+            "heic" -> "image/heic"
+            "avif" -> "image/avif"
+            "opus" -> "audio/opus"
+            else -> null
+        }
     }
 
     /** Exact MIME for a cache file (2026-12-06, W-H3): MimeTypeMap

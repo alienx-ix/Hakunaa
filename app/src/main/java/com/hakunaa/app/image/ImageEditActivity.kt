@@ -19,6 +19,7 @@ import com.hakunaa.app.core.CacheManager
 import com.hakunaa.app.core.FileUtils
 import com.hakunaa.app.core.MediaStoreSaver
 import java.io.File
+import java.io.FileOutputStream
 import com.hakunaa.app.core.StatusBar
 
 /**
@@ -168,8 +169,35 @@ class ImageEditActivity : AppCompatActivity() {
                     // in-use so cleanExpired cannot delete it
                     // mid-session; dropped again in onDestroy.
                     try { CacheManager.markInUse(file) } catch (_: Throwable) { }
-                    bitmap = bmp
-                    findViewById<ImageView>(R.id.ivPreview).setImageBitmap(bmp)
+                    // 2026-12-06 (audit I-M5): restore the Auto
+                    // result lost on process death — baseFile is the
+                    // edit_auto_*.jpg temp, not the original. Only
+                    // adopt it when it is really an Auto temp in
+                    // this cache dir and still on disk; anything
+                    // else falls back to the original input (never
+                    // crash on a missing temp). Read BEFORE
+                    // restoreEditState() below consumes the bundle.
+                    var previewBmp = bmp
+                    val autoPath = pendingRestore?.getString("auto_base")
+                    if (autoPath != null) {
+                        val autoFile = File(autoPath)
+                        if (autoFile.exists() && autoFile.isFile &&
+                            autoFile.name.startsWith("edit_auto_") &&
+                            autoFile.parent == cacheDir.absolutePath
+                        ) {
+                            val autoBmp = FileUtils.decodeBitmapWithExif(autoPath, 2048)
+                            if (autoBmp != null) {
+                                baseFile = autoFile
+                                previewBmp = autoBmp
+                                try { CacheManager.markInUse(autoFile) } catch (_: Throwable) { }
+                                if (previewBmp !== bmp) {
+                                    try { bmp.recycle() } catch (_: Throwable) { }
+                                }
+                            }
+                        }
+                    }
+                    bitmap = previewBmp
+                    findViewById<ImageView>(R.id.ivPreview).setImageBitmap(previewBmp)
                     // 2026-12-06 (audit I-M4): restore the slider
                     // values, selected tool and rotation lost on
                     // process death.
@@ -349,6 +377,14 @@ class ImageEditActivity : AppCompatActivity() {
         outState.putIntArray("tool_values", tools.map { it.value }.toIntArray())
         outState.putInt("selected_tool", selectedTool)
         outState.putFloat("rotation", rotation)
+        // 2026-12-06 (audit I-M5): the Auto temp path — the cheap
+        // slice that saves the Auto result across process death.
+        // Only when an Auto result is actually the base; a plain
+        // session saves nothing extra.
+        val base = baseFile
+        if (base != null && base != inputFile) {
+            outState.putString("auto_base", base.absolutePath)
+        }
     }
 
     /** Auto: run the one-tap auto enhance, then reset the sliders. */
@@ -368,6 +404,11 @@ class ImageEditActivity : AppCompatActivity() {
                 val ok = ImageCompressor.autoEnhance(input, out)
                 runOnUiThread {
                     autoRunning = false
+                    // 2026-12-06 (audit L-8): the flag above is
+                    // cleared first — a dead activity must never
+                    // leave Auto stuck — but no view is touched
+                    // once the activity is gone.
+                    if (!isAlive()) return@runOnUiThread
                     if (ok && out.exists()) {
                         // v0.1.260 (audit H10): preview only — decode
                         // capped at 2048px, not full-res.
@@ -395,8 +436,17 @@ class ImageEditActivity : AppCompatActivity() {
                             bitmap = bmp
                             retireBitmap(oldBitmap)
                             if (oldBase != null && oldBase != inputFile) {
+                                // 2026-12-06 (audit L-7): drop the
+                                // in-use mark before deleting the
+                                // retired Auto temp.
+                                try { CacheManager.unmarkInUse(oldBase) } catch (_: Throwable) { }
                                 try { oldBase.delete() } catch (_: Throwable) { }
                             }
+                            // 2026-12-06 (audit L-7): the new Auto
+                            // temp is a live result file — mark it
+                            // in-use (it exists: ok && out.exists()
+                            // above); unmarked on destroy / replace.
+                            try { CacheManager.markInUse(out) } catch (_: Throwable) { }
                             displayedPreview?.recycle()
                             displayedPreview = null
                             for (t in tools) t.value = t.def
@@ -411,7 +461,11 @@ class ImageEditActivity : AppCompatActivity() {
                     }
                 }
             } catch (_: Throwable) {
-                runOnUiThread { autoRunning = false; status.text = "Auto failed — try again" }
+                runOnUiThread {
+                    autoRunning = false
+                    if (!isAlive()) return@runOnUiThread
+                    status.text = "Auto failed — try again"
+                }
             }
         }.start()
     }
@@ -475,6 +529,13 @@ class ImageEditActivity : AppCompatActivity() {
         previewHandler.postDelayed(runnable, 40)
     }
 
+    /** C-4 pattern (2026-12-06, audit L-8): this activity's
+     *  worker threads post only toasts / status text, never
+     *  dialogs — no BadToken risk was found — but the posts are
+     *  still guarded so a finished activity is never touched.
+     *  There is genuinely no dialog site here to guard. */
+    private fun isAlive(): Boolean = !isDestroyed && !isFinishing
+
     private fun save() {
         // 2026-12-06 (audit I-H8): one Save at a time — a
         // double-tap used to start two save threads and publish
@@ -489,10 +550,47 @@ class ImageEditActivity : AppCompatActivity() {
         Thread {
             try {
                 // Apply rotation first, then the adjustments.
+                // 2026-12-06 (audit L-2): the rotation intermediate
+                // is a lossless PNG temp, not JPEG 92 — the old
+                // rotate() (JPEG 92) + adjustFull (JPEG 90) was a
+                // double lossy encode, the same flaw Crop fixed with
+                // its PNG temp. Same pixels as rotate() (EXIF-aware
+                // decode + the same matrix rotation); only the
+                // intermediate format changed. On any failure the
+                // working file stays the input, exactly as
+                // rotate()'s false did. The temp is deleted below,
+                // exactly as the old JPEG temp was.
                 var working = input
                 if (rotation != 0f) {
-                    val rotated = File(cacheDir, "edit_rotated_${System.currentTimeMillis()}.jpg")
-                    if (ImageCompressor.rotate(input, rotated, rotation)) working = rotated
+                    val rotatedBmp = try {
+                        FileUtils.decodeBitmapWithExif(input.absolutePath)?.let { src ->
+                            try {
+                                val matrix = Matrix().apply { postRotate(rotation) }
+                                Bitmap.createBitmap(
+                                    src, 0, 0, src.width, src.height, matrix, true
+                                )
+                            } catch (_: Throwable) {
+                                null
+                            } finally {
+                                try { src.recycle() } catch (_: Throwable) { }
+                            }
+                        }
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (rotatedBmp != null) {
+                        val rotated = File(cacheDir, "edit_rotated_${System.currentTimeMillis()}.png")
+                        var wrote = false
+                        try {
+                            FileOutputStream(rotated).use { out ->
+                                rotatedBmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                            }
+                            wrote = rotated.exists() && rotated.length() > 0
+                        } catch (_: Throwable) { }
+                        try { rotatedBmp.recycle() } catch (_: Throwable) { }
+                        if (wrote) working = rotated
+                        else { try { rotated.delete() } catch (_: Throwable) { } }
+                    }
                 }
                 val out = File(cacheDir, "hakunaa_edited_${System.currentTimeMillis()}.jpg")
                 val ok = ImageCompressor.adjustFull(working, out, params)
@@ -501,6 +599,11 @@ class ImageEditActivity : AppCompatActivity() {
                 }
                 runOnUiThread {
                     saving = false
+                    // 2026-12-06 (audit L-8): the flag above is
+                    // cleared first — a dead activity must never
+                    // leave Save stuck — but no view is touched
+                    // once the activity is gone.
+                    if (!isAlive()) return@runOnUiThread
                     if (ok) {
                         val saved = MediaStoreSaver.save(
                             this, out, MediaStoreSaver.Kind.IMAGE, out.name,
@@ -513,7 +616,11 @@ class ImageEditActivity : AppCompatActivity() {
                     }
                 }
             } catch (_: Throwable) {
-                runOnUiThread { saving = false; status.text = "Save failed — try again" }
+                runOnUiThread {
+                    saving = false
+                    if (!isAlive()) return@runOnUiThread
+                    status.text = "Save failed — try again"
+                }
             }
         }.start()
     }
@@ -526,6 +633,14 @@ class ImageEditActivity : AppCompatActivity() {
         // the file (same pattern as WhatsAppOptimizeActivity).
         if (!isChangingConfigurations) {
             inputFile?.let { try { CacheManager.unmarkInUse(it) } catch (_: Throwable) { } }
+            // 2026-12-06 (audit L-7): the Auto temp too — same
+            // pattern as the input (the new instance re-marks it
+            // on adopt, I-M5 restore).
+            baseFile?.let { b ->
+                if (b != inputFile) {
+                    try { CacheManager.unmarkInUse(b) } catch (_: Throwable) { }
+                }
+            }
         }
         displayedPreview?.recycle()
         bitmap?.recycle()

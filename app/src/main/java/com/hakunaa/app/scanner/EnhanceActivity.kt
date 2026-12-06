@@ -583,6 +583,20 @@ class EnhanceActivity : AppCompatActivity() {
      *  when the screen was finished, false while saving. */
     private fun finishIfNotSaving(): Boolean {
         if (isSaving) return false
+        // S-M6: keep in-progress drawing strokes — Back used
+        // to finish without storing them, so strokes made
+        // since the last tool-mode exit / swipe / rotate /
+        // save were lost. storeCurrentOverlays() replaces
+        // the page's slot (it never appends), so calling it
+        // here cannot duplicate strokes on return, and the
+        // normal save path (which stores first, too) is
+        // unchanged. Skipped mid-load: while a page is still
+        // loading the DrawView still holds the previous
+        // page's strokes (or none), and storing those under
+        // the new page's path would corrupt it — the previous
+        // page's strokes were already stored before the
+        // swipe, so nothing is lost by skipping.
+        if (!loadInFlight) storeCurrentOverlays()
         finish()
         return true
     }
@@ -1126,7 +1140,33 @@ class EnhanceActivity : AppCompatActivity() {
                                 filtered.recycle()
                                 return@runOnUiThread
                             }
-                            if (firstBuild) {
+                            // L-1: decide add-vs-update HERE, by
+                            // the row's state at this moment —
+                            // not from the `firstBuild` captured
+                            // when this build started. Two
+                            // concurrent builds could both
+                            // capture firstBuild=true and both
+                            // inflate+add the same slot. A slot
+                            // that already exists is updated in
+                            // place; a new item is added only
+                            // into the next empty slot (index ==
+                            // childCount), so the strip can never
+                            // hold the same filter twice. A gap
+                            // (index > childCount) cannot happen
+                            // for the current generation — its
+                            // posts run in order — and is dropped
+                            // rather than added out of place.
+                            if (index < row.childCount) {
+                                // Update the existing thumbnail in place.
+                                // S-M5: recycle the bitmap being
+                                // replaced instead of leaking one
+                                // 160px bitmap per swipe.
+                                val image = row.getChildAt(index)
+                                    .findViewById<ImageView>(R.id.ivFilterThumb)
+                                val old = (image.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                                if (old != null && old != filtered && !old.isRecycled) old.recycle()
+                                image.setImageBitmap(filtered)
+                            } else if (index == row.childCount) {
                                 val item = layoutInflater.inflate(R.layout.item_filter, row, false)
                                 val image = item.findViewById<ImageView>(R.id.ivFilterThumb)
                                 val label = item.findViewById<TextView>(R.id.tvFilterLabel)
@@ -1142,16 +1182,6 @@ class EnhanceActivity : AppCompatActivity() {
                                 item.findViewById<ImageView>(R.id.ivFilterAdjust)
                                     .setOnClickListener { toggleAdjustPanel() }
                                 row.addView(item)
-                            } else if (index < row.childCount) {
-                                // Update the existing thumbnail in place.
-                                // S-M5: recycle the bitmap being
-                                // replaced instead of leaking one
-                                // 160px bitmap per swipe.
-                                val image = row.getChildAt(index)
-                                    .findViewById<ImageView>(R.id.ivFilterThumb)
-                                val old = (image.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
-                                if (old != null && old != filtered && !old.isRecycled) old.recycle()
-                                image.setImageBitmap(filtered)
                             } else {
                                 filtered.recycle()
                             }

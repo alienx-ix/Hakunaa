@@ -32,9 +32,13 @@ import kotlin.math.min
  * The outer area (Blur / Color / Transparent) is drawn live in
  * the frame's corners (Circle mode), exactly as the saved DP will
  * look. The activity reads the frame back in bitmap pixels
- * ([getCropRectPx]) and renders full-res with
- * [ImageCompressor.dpCircleRect] / [ImageCompressor.dpSquareRect].
- * The bitmap is owned by the caller — this view never recycles it.
+ * ([getCropRectPx]) and renders full-res: Circle via
+ * [ImageCompressor.dpCircleRect]; Square crops to the frame
+ * ([ImageCompressor.crop]) and then fits that crop with
+ * [ImageCompressor.dpSquare] and the chosen outer area — the
+ * frame the user drags IS the saved Square crop (2026-12-06,
+ * audit H-9). The bitmap is owned by the caller — this view
+ * never recycles it.
  *
  * v0.1.134 (Batch 18): bigger, bolder resize handles (8dp
  * dots, 3dp ring, 4dp frame outline) — the v0.1.133 dots were
