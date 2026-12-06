@@ -46,6 +46,11 @@ class ImageCompressActivity : AppCompatActivity() {
     /** True while a tool screen is open — the pick is cleared on return. */
     private var launchedTool = false
 
+    /** True while a tool launch is in flight (2026-12-06, LOW:
+     *  a double-tap on a tool card used to launch the tool
+     *  activity twice). Cleared in onResume, with launchedTool. */
+    private var launchingTool = false
+
     private val pickImage =
         registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
             inputUri = uri
@@ -73,6 +78,7 @@ class ImageCompressActivity : AppCompatActivity() {
             launchedTool = false
             clearPickedPhoto()
         }
+        launchingTool = false
     }
 
     /** The tool tapped while no image was picked yet — runs after the pick. */
@@ -139,6 +145,8 @@ class ImageCompressActivity : AppCompatActivity() {
                 // v0.1.132 (Batch 16): multi-page screen — pick
                 // MULTIPLE images, drag to reorder, then Create
                 // PDF. The old single-image flow is gone.
+                if (launchingTool) return@ToolDef
+                launchingTool = true
                 launchedTool = true
                 startActivity(Intent(this, ImageToPdfActivity::class.java))
             },
@@ -208,6 +216,8 @@ class ImageCompressActivity : AppCompatActivity() {
 
     private fun openTool(mode: String) {
         if (!requireImage()) return
+        if (launchingTool) return
+        launchingTool = true
         launchedTool = true
         val intent = Intent(this, ImageToolActivity::class.java)
         intent.putExtra(ImageToolActivity.EXTRA_MODE, mode)
@@ -217,6 +227,8 @@ class ImageCompressActivity : AppCompatActivity() {
 
     private fun openEdit() {
         if (!requireImage()) return
+        if (launchingTool) return
+        launchingTool = true
         launchedTool = true
         val intent = Intent(this, ImageEditActivity::class.java)
         intent.putExtra(ImageEditActivity.EXTRA_IMAGE_URI, inputUri.toString())
@@ -225,6 +237,8 @@ class ImageCompressActivity : AppCompatActivity() {
 
     private fun openCrop() {
         if (!requireImage()) return
+        if (launchingTool) return
+        launchingTool = true
         launchedTool = true
         val intent = Intent(this, ImageCropActivity::class.java)
         intent.putExtra(ImageCropActivity.EXTRA_IMAGE_URI, inputUri.toString())

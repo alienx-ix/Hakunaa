@@ -74,14 +74,72 @@ object VideoToolsEngine {
     // Shared execution (mirrors VideoCompressor.runSession).
     // ------------------------------------------------------------------
 
+    // V-M1 (2026-12-06 audit): one global currentSessionId meant
+    // cancel() only killed the LATEST session — a thumbnail / frame
+    // extraction started after an encode stole the id, so a
+    // leave-cancel killed the thumbnail and the encode kept running
+    // invisibly. Every live session id is tracked now and cancel()
+    // cancels ALL of them. runSession returns its session id so a
+    // caller can cancel one run precisely (cancelSession).
     var currentSessionId: Long = 0L
         private set
 
+    private val liveSessionIds = mutableSetOf<Long>()
+
+    /** Cancel every live Engine session (the encode plus any
+     *  thumbnail / frame extraction running alongside it). */
     fun cancel() {
-        if (currentSessionId != 0L) {
+        val ids = synchronized(liveSessionIds) { liveSessionIds.toList() }
+        for (id in ids) {
             try {
-                FFmpegKit.cancel(currentSessionId)
+                FFmpegKit.cancel(id)
             } catch (_: Throwable) {
+            }
+        }
+    }
+
+    /** Cancel one session only (the id runSession returned). */
+    fun cancelSession(sessionId: Long) {
+        if (sessionId == 0L) return
+        try {
+            FFmpegKit.cancel(sessionId)
+        } catch (_: Throwable) {
+        }
+    }
+
+    // V-M1: progress dispatch. The statistics callback is global
+    // (one per process) — installing it per runSession meant the
+    // LAST starter owned it, so a thumbnail extraction during an
+    // encode stole the encode's progress and, when the thumbnail
+    // finished, the encode's progress stayed dead. One callback is
+    // installed once and dispatches to the most recent LIVE run;
+    // when that run finishes, the previous live run (if any) gets
+    // progress again.
+    private data class ActiveRun(
+        val sessionId: Long,
+        val durationMs: Long,
+        val onProgress: (Int) -> Unit
+    )
+
+    private val activeRuns = mutableListOf<ActiveRun>()
+    private var statisticsInstalled = false
+
+    private fun installStatisticsCallbackOnce() {
+        synchronized(activeRuns) {
+            if (statisticsInstalled) return
+            statisticsInstalled = true
+        }
+        FFmpegKitConfig.enableStatisticsCallback { statistics: Statistics ->
+            val run = synchronized(activeRuns) { activeRuns.lastOrNull() }
+                ?: return@enableStatisticsCallback
+            val time = statistics.time
+            if (run.durationMs > 0 && time > 0) {
+                val percent = ((time.toDouble() / run.durationMs.toDouble()) * 100.0)
+                    .toInt().coerceIn(0, 100)
+                try {
+                    run.onProgress(percent)
+                } catch (_: Throwable) {
+                }
             }
         }
     }
@@ -141,20 +199,22 @@ object VideoToolsEngine {
         durationMs: Long,
         onProgress: (Int) -> Unit,
         onDone: (Boolean, String) -> Unit
-    ) {
-        var finished = false
-        FFmpegKitConfig.enableStatisticsCallback { statistics: Statistics ->
-            if (finished) return@enableStatisticsCallback
-            val time = statistics.time
-            if (durationMs > 0 && time > 0) {
-                val percent = ((time.toDouble() / durationMs.toDouble()) * 100.0)
-                    .toInt().coerceIn(0, 100)
-                onProgress(percent)
+    ): Long {
+        installStatisticsCallbackOnce()
+        val outputPath = argv.last()
+        // V-M2: no probe duration (probe failed, or a single frame)
+        // — signal indeterminate (-1) once, so the UI shows
+        // "Working…" instead of a progress bar frozen at 0%.
+        if (durationMs <= 0) {
+            try {
+                onProgress(-1)
+            } catch (_: Throwable) {
             }
         }
-        val outputPath = argv.last()
         val session = FFmpegSession.create(argv) { s ->
-            finished = true
+            val sid = s.sessionId
+            synchronized(liveSessionIds) { liveSessionIds.remove(sid) }
+            synchronized(activeRuns) { activeRuns.removeAll { it.sessionId == sid } }
             val ok = ReturnCode.isSuccess(s.returnCode)
             val detail = if (ok) outputPath else {
                 val out = s.output ?: ""
@@ -169,8 +229,13 @@ object VideoToolsEngine {
             }
             onDone(ok, detail)
         }
+        synchronized(liveSessionIds) { liveSessionIds.add(session.sessionId) }
+        synchronized(activeRuns) {
+            activeRuns.add(ActiveRun(session.sessionId, durationMs, onProgress))
+        }
         FFmpegKitConfig.asyncFFmpegExecute(session)
         currentSessionId = session.sessionId
+        return session.sessionId
     }
 
     // ------------------------------------------------------------------
@@ -386,9 +451,14 @@ object VideoToolsEngine {
         onDone: (Boolean, String) -> Unit
     ) {
         try {
-            // Stream copy has no time-based progress (no re-encode),
-            // so the session runs without a duration denominator.
-            runSession(buildCutCommand(inputPath, outputPath, startMs, endMs), durationMs, onProgress, onDone)
+            // V-M6: stream-copy statistics time restarts at 0 for
+            // the CLIP, so the progress denominator must be the clip
+            // length (endMs - startMs), not the full video duration
+            // — the old denominator capped a 10 s clip from a 120 s
+            // video near 8% and then jumped to "Done". The encode
+            // command itself is unchanged (still stream copy).
+            val clipMs = (endMs - startMs).coerceAtLeast(0L)
+            runSession(buildCutCommand(inputPath, outputPath, startMs, endMs), clipMs, onProgress, onDone)
         } catch (t: Throwable) {
             onDone(false, t.message ?: "Video engine failed to start")
         }
@@ -664,7 +734,11 @@ object VideoToolsEngine {
         opts: AdvancedOptions,
         cacheDir: File,
         onProgress: (Int) -> Unit,
-        onDone: (Boolean, String) -> Unit
+        onDone: (Boolean, String) -> Unit,
+        // V-H1: checked before pass 2 starts — if the user left /
+        // cancelled during pass 1, pass 2 must not start for a
+        // discarded run. Progress scaling only, no encode change.
+        isCancelled: (() -> Boolean)? = null
     ) {
         try {
             val useTwoPass = opts.useBitrate && opts.twoPass
@@ -689,14 +763,24 @@ object VideoToolsEngine {
                 }
             }
             val pass1 = buildAdvancedCommand(inputPath, outputPath, opts, true, 1, logFile)
-            runWithProbe(pass1, false, onProgress) { ok1, msg1 ->
+            // V-M8: the two passes used to share one 0–100 scale, so
+            // progress reset 100% → 0% between passes. Pass 1 now
+            // reports 0–50% and pass 2 reports 50–100%.
+            // V-M2: pass the -1 indeterminate signal through
+            // unchanged (-1 / 2 would be 0 and lose it).
+            runWithProbe(pass1, false, { p -> if (p < 0) onProgress(-1) else onProgress((p / 2).coerceIn(0, 50)) }) { ok1, msg1 ->
                 if (!ok1) {
                     cleanPassLogs()
                     onDone(false, msg1)
                     return@runWithProbe
                 }
+                if (isCancelled?.invoke() == true) {
+                    cleanPassLogs()
+                    onDone(false, "Cancelled")
+                    return@runWithProbe
+                }
                 val pass2 = buildAdvancedCommand(inputPath, outputPath, opts, true, 2, logFile)
-                runWithProbe(pass2, false, onProgress) { ok2, msg2 ->
+                runWithProbe(pass2, false, { p -> if (p < 0) onProgress(-1) else onProgress((50 + p / 2).coerceIn(50, 100)) }) { ok2, msg2 ->
                     cleanPassLogs()
                     onDone(ok2, msg2)
                 }

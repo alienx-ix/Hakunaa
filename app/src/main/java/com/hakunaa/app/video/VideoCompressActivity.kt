@@ -215,6 +215,11 @@ class VideoCompressActivity : AppCompatActivity() {
         // (scoped storage — direct writes to Movies fail on Android 10+).
         val out = File(cacheDir, "hakunaa_crf${selectedCrf}_${System.currentTimeMillis()}.mp4")
         val inputFile = FileUtils.copyUriToCache(this, uri, "input_${System.currentTimeMillis()}.mp4")
+        if (inputFile == null) {
+            progress.visibility = View.GONE
+            status.text = "Couldn't open this video — try again"
+            return
+        }
 
         // Best compression: the app tries the user's settings first,
         // and if the result isn't smaller it automatically escalates
@@ -255,6 +260,11 @@ class VideoCompressActivity : AppCompatActivity() {
 
         val out = File(cacheDir, "hakunaa_convert_${System.currentTimeMillis()}.${format.extension}")
         val inputFile = FileUtils.copyUriToCache(this, uri, "input_${System.currentTimeMillis()}.mp4")
+        if (inputFile == null) {
+            progress.visibility = View.GONE
+            status.text = "Couldn't open this video — try again"
+            return
+        }
 
         VideoCompressor.convert(
             inputFile.absolutePath, out.absolutePath, format, 28, resolution,
@@ -289,6 +299,11 @@ class VideoCompressActivity : AppCompatActivity() {
 
         val out = File(cacheDir, "hakunaa_audio_${System.currentTimeMillis()}.mp3")
         val inputFile = FileUtils.copyUriToCache(this, uri, "input_${System.currentTimeMillis()}.mp4")
+        if (inputFile == null) {
+            progress.visibility = View.GONE
+            status.text = "Couldn't open this video — try again"
+            return
+        }
 
         VideoCompressor.extractMp3(
             inputFile.absolutePath, out.absolutePath,
@@ -325,6 +340,11 @@ class VideoCompressActivity : AppCompatActivity() {
 
         val out = File(cacheDir, "hakunaa_rotated_${System.currentTimeMillis()}.mp4")
         val inputFile = FileUtils.copyUriToCache(this, uri, "input_${System.currentTimeMillis()}.mp4")
+        if (inputFile == null) {
+            progress.visibility = View.GONE
+            status.text = "Couldn't open this video — try again"
+            return
+        }
 
         VideoCompressor.rotate(
             inputFile.absolutePath, out.absolutePath, rotateMode,

@@ -182,6 +182,10 @@ class FullPreviewDialog(
             ).apply { marginStart = (6 * density).toInt() }
         }
         saveBtn.setOnClickListener {
+            // 2026-12-06 (audit I-H8): one Save only — a rapid
+            // second tap used to invoke onSave twice before the
+            // dismiss landed, saving the same result twice.
+            saveBtn.isEnabled = false
             dismiss()
             onSave()
         }

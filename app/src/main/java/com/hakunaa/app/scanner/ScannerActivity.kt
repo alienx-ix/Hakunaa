@@ -137,52 +137,53 @@ class ScannerActivity : AppCompatActivity() {
     /** Apply Enhance's result (v0.1.77): for each returned
      *  (source, enhanced) pair, find the page whose raw file
      *  is that source and replace it with the enhanced file,
-     *  remembering the raw file for next time. A returned file
-     *  whose source matches NO page (a re-crop inside Enhance
-     *  gives the page a new path) is matched BY POSITION
-     *  instead — the same index in the returned list as in
-     *  the pages list. Returns true only when EVERY returned
-     *  file was placed; false when any file could not be
-     *  placed (missing file, or an index past the pages),
-     *  so the caller can run its fallback instead of
-     *  silently showing the old un-enhanced page. */
+     *  remembering the raw file for next time.
+     *
+     *  A re-cropped page's new file matches NO source path
+     *  (H16): fall back to matching BY POSITION — the
+     *  returned lists run in the same page order Enhance
+     *  received, so index i is page i — but only when the
+     *  counts line up; if Enhance skipped a page, positions
+     *  shift and a positional match would put a page in the
+     *  wrong slot. Placements are computed first and applied
+     *  only when every entry placed: if any entry cannot be
+     *  placed, return false (no partial swaps) so the
+     *  caller's single-path fallback runs. (S-H4: ported
+     *  from BookScannerActivity — Scanner's old version
+     *  mutated pages as it went, had no equal-count check,
+     *  no claimed-index set, and returned true for an empty
+     *  list.) */
     private fun applyEnhancedPages(
         enhanced: ArrayList<String>?,
         sources: ArrayList<String>?
     ): Boolean {
         if (enhanced == null || sources == null) return false
-        var allPlaced = true
+        if (enhanced.isEmpty()) return false
+        if (sources.size < enhanced.size) return false
+        // Compute every placement before mutating anything.
+        val placements = mutableListOf<Triple<Int, File, String>>()
+        val claimed = mutableSetOf<Int>()
         for (i in enhanced.indices) {
-            val src = sources.getOrNull(i)
+            val src = sources.getOrNull(i) ?: return false
             val newFile = File(enhanced[i])
-            if (!newFile.exists()) {
-                allPlaced = false
-                continue
+            if (!newFile.exists()) return false
+            var idx = pages.indexOfFirst { rawPathFor(it) == src }
+            if (idx < 0 && enhanced.size == pages.size && i < pages.size) {
+                // Re-cropped page: no source path matches, so
+                // place it by position (same index).
+                idx = i
             }
-            // 1) Match by raw source path.
-            var idx = if (src != null) {
-                pages.indexOfFirst { rawPathFor(it) == src }
-            } else {
-                -1
-            }
-            // 2) No source match — match by position (a
-            // re-cropped page's new path matches nothing).
-            if (idx < 0) idx = if (i < pages.size) i else -1
-            if (idx < 0) {
-                allPlaced = false
-                continue
-            }
+            if (idx < 0 || idx in claimed) return false
+            claimed.add(idx)
+            placements.add(Triple(idx, newFile, src))
+        }
+        for ((idx, newFile, src) in placements) {
             val old = pages[idx]
             rawPaths.remove(old.absolutePath)
             pages[idx] = newFile
-            // The returned source is the page's raw file when
-            // known (for a position match it is the re-cropped
-            // file, which is its own raw); otherwise keep the
-            // replaced page's raw so a later Enhance still
-            // filters from raw, never from a filtered file.
-            rawPaths[newFile.absolutePath] = src ?: rawPathFor(old)
+            rawPaths[newFile.absolutePath] = src
         }
-        return allPlaced
+        return true
     }
 
     private var docName: String? = null
@@ -236,6 +237,18 @@ class ScannerActivity : AppCompatActivity() {
     // The leave-batch confirmation dialog (v0.1.74) — kept
     // so it is never shown twice at once.
     private var leaveDialog: Dialog? = null
+    // S-M10: true while a Save-as-PDF launch (Enhance or
+    // Export) is in flight — a double-tap on Export used to
+    // open Enhance / Export twice.
+    private var savePdfInFlight = false
+    // Single-mode import (LOW): an import in Single mode
+    // goes straight to Export after Enhance (like a captured
+    // Single photo), skipping the extra Pages step. Set by
+    // importImages, consumed once by the Enhance result.
+    private var importSingleToExport = false
+    // S-M11: the bitmap currently shown in the small pages
+    // thumbnail, so it can be recycled when replaced.
+    private var pagesThumbBmp: Bitmap? = null
     // Auto-capture state: the last detected corners, when the
     // current steady hold started, and when the last capture
     // happened (cooldown so it does not fire twice). The hold
@@ -344,40 +357,48 @@ class ScannerActivity : AppCompatActivity() {
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             if (result.resultCode == RESULT_OK) {
                 val path = result.data?.getStringExtra(CropActivity.EXTRA_CROPPED_PATH)
-                if (path != null) {
-                    val file = File(path)
-                    if (file.exists()) {
-                        pages.add(file)
-                        // A freshly cropped file is raw — it is
-                        // its own raw source (v0.1.77).
-                        rawPaths[file.absolutePath] = file.absolutePath
-                        docName = result.data?.getStringExtra("doc_name") ?: docName
-                        // Capture fly animation (v0.1.74), like a
-                        // professional scanner: a thumbnail of
-                        // the page appears at the centre and
-                        // flies to the pages thumbnail — the
-                        // count ticks up when it lands. Batch: right
-                        // after Crop (the page is in). Single:
-                        // after Filter (Enhance already ran
-                        // inside Crop for Single) — then Export
-                        // opens. The thumbnail is decoded off
-                        // the UI thread so the animation never
-                        // hitches. Single blocks a second
-                        // capture while the thumbnail is flying.
-                        if (mode == Mode.SINGLE) isCapturing = true
-                        Thread {
-                            val thumbBmp = decodeThumb(file)
-                            runOnUiThread {
-                                playCaptureFlyAnimation(thumbBmp) {
-                                    if (mode == Mode.SINGLE) {
-                                        isCapturing = false
-                                        saveAsPdf()
-                                    }
-                                }
-                            }
-                        }.start()
-                    }
+                // S-H3: a null / missing cropped path used to
+                // be silently ignored — the capture vanished
+                // with no explanation.
+                if (path == null) {
+                    Toast.makeText(this, "Couldn't add that page — try again", Toast.LENGTH_SHORT).show()
+                    return@registerForActivityResult
                 }
+                val file = File(path)
+                if (!file.exists()) {
+                    Toast.makeText(this, "Couldn't add that page — try again", Toast.LENGTH_SHORT).show()
+                    return@registerForActivityResult
+                }
+                pages.add(file)
+                // A freshly cropped file is raw — it is
+                // its own raw source (v0.1.77).
+                rawPaths[file.absolutePath] = file.absolutePath
+                docName = result.data?.getStringExtra("doc_name") ?: docName
+                saveScannerDraft()
+                // Capture fly animation (v0.1.74), like a
+                // professional scanner: a thumbnail of
+                // the page appears at the centre and
+                // flies to the pages thumbnail — the
+                // count ticks up when it lands. Batch: right
+                // after Crop (the page is in). Single:
+                // after Filter (Enhance already ran
+                // inside Crop for Single) — then Export
+                // opens. The thumbnail is decoded off
+                // the UI thread so the animation never
+                // hitches. Single blocks a second
+                // capture while the thumbnail is flying.
+                if (mode == Mode.SINGLE) isCapturing = true
+                Thread {
+                    val thumbBmp = decodeThumb(file)
+                    runOnUiThread {
+                        playCaptureFlyAnimation(thumbBmp) {
+                            if (mode == Mode.SINGLE) {
+                                isCapturing = false
+                                saveAsPdf()
+                            }
+                        }
+                    }
+                }.start()
             }
         }
 
@@ -492,6 +513,7 @@ class ScannerActivity : AppCompatActivity() {
                 rawPaths.clear()
                 OverlayStore.clear()
                 docName = null
+                clearScannerDraft()
                 updatePagesLabel()
                 findViewById<TextView>(R.id.tvStatus).text =
                     "PDF saved. Scan another document when ready"
@@ -499,10 +521,12 @@ class ScannerActivity : AppCompatActivity() {
                 // Discard confirmed on the export screen reached
                 // via the Preview (v0.1.69): drop every page so
                 // the camera comes back fresh.
+                deleteBatchFiles()
                 pages.clear()
                 rawPaths.clear()
                 OverlayStore.clear()
                 docName = null
+                clearScannerDraft()
                 updatePagesLabel()
                 findViewById<TextView>(R.id.tvStatus).text =
                     "Discarded — point the camera at a document and tap Capture"
@@ -546,6 +570,86 @@ class ScannerActivity : AppCompatActivity() {
         pages.clear()
         pages.addAll(kept)
         updatePagesLabel()
+        saveScannerDraft()
+    }
+
+    /** Scanner draft (S-M2, mirroring Book's book_draft.txt):
+     *  the page list lives in a small text file in filesDir
+     *  (not cache — the OS may evict cache), rewritten on
+     *  every change to the batch and cleared on save /
+     *  discard / confirmed leave. The pages themselves are
+     *  already files; only their paths are stored, so this
+     *  costs nothing and cannot lose image data — a missing
+     *  file is simply skipped on restore. The bundle in
+     *  onSaveInstanceState covers rotation and a normal
+     *  background kill; the draft covers a swipe-away from
+     *  recents, which the bundle does NOT survive.
+     *
+     *  Format: line 0 = document name, "#mode=" line, then
+     *  one "page|raw" line per page. */
+    private fun scannerDraftFile(): File = File(filesDir, "scanner_draft.txt")
+
+    private fun saveScannerDraft() {
+        try {
+            val sb = StringBuilder()
+            sb.append(docName ?: "").append('\n')
+            sb.append("#mode=").append(mode.name).append('\n')
+            for (page in pages) {
+                sb.append(page.absolutePath).append('|')
+                    .append(rawPathFor(page)).append('\n')
+            }
+            scannerDraftFile().writeText(sb.toString())
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun clearScannerDraft() {
+        try { scannerDraftFile().delete() } catch (_: Throwable) { }
+    }
+
+    private fun loadScannerDraft() {
+        try {
+            val file = scannerDraftFile()
+            if (!file.exists()) return
+            val lines = file.readLines().filter { it.isNotEmpty() }
+            if (lines.isEmpty()) return
+            val restored = mutableListOf<File>()
+            val raws = mutableMapOf<String, String>()
+            var draftMode: Mode? = null
+            for (line in lines.drop(1)) {
+                if (line.startsWith("#mode=")) {
+                    try { draftMode = Mode.valueOf(line.substring(6)) } catch (_: Throwable) { }
+                    continue
+                }
+                val sep = line.lastIndexOf('|')
+                if (sep < 0) continue
+                val page = File(line.substring(0, sep))
+                if (!page.exists()) continue
+                restored.add(page)
+                raws[page.absolutePath] = line.substring(sep + 1)
+            }
+            if (restored.isEmpty()) return
+            docName = lines[0].ifEmpty { docName }
+            draftMode?.let { mode = it }
+            pages.clear()
+            pages.addAll(restored)
+            rawPaths.clear()
+            rawPaths.putAll(raws)
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** Delete every page + raw file of the current batch
+     *  (confirmed discard / leave only — LOW). The files
+     *  are cache files the OS would evict eventually, but a
+     *  discarded batch must not leave them behind.
+     *  Call BEFORE clearing the lists. */
+    private fun deleteBatchFiles() {
+        val files = (pages.map { it.absolutePath } +
+            rawPaths.values).distinct().map { File(it) }
+        for (file in files) {
+            try { file.delete() } catch (_: Throwable) { }
+        }
     }
 
     // Batch Done → Filter (Enhance) directly (v0.1.58): the
@@ -567,25 +671,68 @@ class ScannerActivity : AppCompatActivity() {
     // from the Crop screen), so Single is untouched.
     private val enhanceLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            // S-M10: the Save launch has returned — the
+            // Export button may be tapped again.
+            savePdfInFlight = false
+            // Single-mode import (LOW): consumed once here,
+            // whatever the result — it only applies to the
+            // Enhance run the import itself opened.
+            val singleImport = importSingleToExport
+            importSingleToExport = false
             if (result.resultCode == RESULT_OK) {
                 // Enhance returns a new file per page, matched
                 // to its raw source (v0.1.77) — each page is
                 // replaced in its own slot, never pages[0] by
-                // default. Fall back to the old single path.
-                val applied = applyEnhancedPages(
-                    result.data?.getStringArrayListExtra(EnhanceActivity.EXTRA_ENHANCED_PATHS),
+                // default.
+                val enhanced =
+                    result.data?.getStringArrayListExtra(EnhanceActivity.EXTRA_ENHANCED_PATHS)
+                val sources =
                     result.data?.getStringArrayListExtra(EnhanceActivity.EXTRA_ENHANCED_SOURCE_PATHS)
-                )
-                if (!applied) {
+                // S-H3: an empty list is a failure, not a
+                // success — proceeding would open Pages with
+                // the raw pages and no error.
+                if (enhanced.isNullOrEmpty()) {
+                    Toast.makeText(
+                        this, "Enhance didn't return a page — nothing saved",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    return@registerForActivityResult
+                }
+                val applied = applyEnhancedPages(enhanced, sources)
+                var placed = applied
+                if (!applied && pages.size == 1) {
+                    // Single page: the one enhanced file can
+                    // only belong to the one page, so the
+                    // single-path fallback is safe here (for a
+                    // batch it could be any page, and
+                    // overwriting pages[0] with it was wrong).
                     val enhancedPath =
                         result.data?.getStringExtra(EnhanceActivity.EXTRA_ENHANCED_PATH)
-                    if (enhancedPath != null && pages.isNotEmpty()) {
+                    if (enhancedPath != null) {
                         val file = File(enhancedPath)
-                        if (file.exists()) pages[0] = file
+                        if (file.exists()) {
+                            val old = pages[0]
+                            val oldRaw = rawPathFor(old)
+                            rawPaths.remove(old.absolutePath)
+                            pages[0] = file
+                            rawPaths[file.absolutePath] = oldRaw
+                            placed = true
+                        }
                     }
                 }
+                if (!placed) {
+                    Toast.makeText(
+                        this, "Enhance didn't return all pages — nothing changed",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    return@registerForActivityResult
+                }
                 docName = result.data?.getStringExtra("doc_name") ?: docName
-                openPagesAfterEnhance()
+                saveScannerDraft()
+                // Single-mode import: straight to Export after
+                // Enhance (like a captured Single photo) —
+                // the extra Pages step was inconsistent.
+                if (singleImport) saveAsPdf() else openPagesAfterEnhance()
             }
         }
 
@@ -604,6 +751,8 @@ class ScannerActivity : AppCompatActivity() {
     // user can open export again.
     private val exportLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            // S-M10: the Save launch has returned.
+            savePdfInFlight = false
             val status = findViewById<TextView>(R.id.tvStatus)
             if (result.resultCode == RESULT_OK) {
                 val fileName = result.data?.getStringExtra(PdfExportActivity.EXTRA_FILE_NAME)
@@ -618,6 +767,7 @@ class ScannerActivity : AppCompatActivity() {
                 rawPaths.clear()
                 OverlayStore.clear()
                 docName = null
+                clearScannerDraft()
                 updatePagesLabel()
             } else if (result.resultCode == PdfExportActivity.RESULT_DISCARD) {
                 // User confirmed discard on the export screen
@@ -625,10 +775,12 @@ class ScannerActivity : AppCompatActivity() {
                 // back fresh — no "Export • N pages" left at the
                 // bottom, in Single or Batch.
                 val count = pages.size
+                deleteBatchFiles()
                 pages.clear()
                 rawPaths.clear()
                 OverlayStore.clear()
                 docName = null
+                clearScannerDraft()
                 updatePagesLabel()
                 status.text = "Discarded — point the camera at a document and tap Capture"
                 Toast.makeText(
@@ -760,22 +912,29 @@ class ScannerActivity : AppCompatActivity() {
         spiritLevelOn = prefs().getBoolean(PREF_SPIRIT_LEVEL_ON, true)
         updateSpiritLevel()
         // A rotation (or the system killing the activity) must
-        // not lose the pages already captured.
-        savedInstanceState?.getStringArrayList("page_paths")?.let { paths ->
-            pages.clear()
-            pages.addAll(paths.map { File(it) }.filter { it.exists() })
-            // Restore each page's raw source (v0.1.77), in the
-            // same order as the pages.
-            savedInstanceState.getStringArrayList("raw_paths")?.let { raws ->
-                for (i in pages.indices) {
-                    val raw = raws.getOrNull(i) ?: continue
-                    rawPaths[pages[i].absolutePath] = raw
+        // not lose the pages already captured. The bundle
+        // covers that; a fresh launch (no bundle — e.g. a
+        // swipe-away from recents) restores the draft file
+        // instead (S-M2).
+        if (savedInstanceState != null) {
+            savedInstanceState.getStringArrayList("page_paths")?.let { paths ->
+                pages.clear()
+                pages.addAll(paths.map { File(it) }.filter { it.exists() })
+                // Restore each page's raw source (v0.1.77), in the
+                // same order as the pages.
+                savedInstanceState.getStringArrayList("raw_paths")?.let { raws ->
+                    for (i in pages.indices) {
+                        val raw = raws.getOrNull(i) ?: continue
+                        rawPaths[pages[i].absolutePath] = raw
+                    }
                 }
             }
-        }
-        savedInstanceState?.getString("doc_name")?.let { docName = it }
-        savedInstanceState?.getString("mode")?.let {
-            try { mode = Mode.valueOf(it) } catch (_: Throwable) { }
+            savedInstanceState.getString("doc_name")?.let { docName = it }
+            savedInstanceState.getString("mode")?.let {
+                try { mode = Mode.valueOf(it) } catch (_: Throwable) { }
+            }
+        } else {
+            loadScannerDraft()
         }
         // Always sync the mode tabs with the actual mode
         // (v0.1.68): the field defaults to BATCH, but setMode
@@ -796,6 +955,10 @@ class ScannerActivity : AppCompatActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        // LOW: cancel the auto-capture ring on save, so a
+        // restored instance starts clean instead of resuming
+        // a countdown that belonged to the old instance.
+        cancelCaptureRing()
         outState.putStringArrayList(
             "page_paths", ArrayList(pages.map { it.absolutePath })
         )
@@ -822,6 +985,13 @@ class ScannerActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        // S-M7: cancel the auto-capture ring here — its
+        // onAnimationEnd would otherwise fire capturePhoto()
+        // on a paused activity (camera unbound → stray
+        // "Capture failed" behind the foreground screen),
+        // and the animator's listener would hold the old
+        // activity until the 2–5 s delay ends.
+        cancelCaptureRing()
         // Release the camera the moment this screen leaves, so
         // the next screen (or the next resume) starts clean —
         // and so no analysis keeps burning CPU in the
@@ -898,6 +1068,12 @@ class ScannerActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        // S-M7: cancel the ring here too (same reason as
+        // onPause), and the capture-button scale animator
+        // (LOW, 120 ms — it holds the button's view).
+        cancelCaptureRing()
+        captureScaleAnimator?.cancel()
+        captureScaleAnimator = null
         // Never leave the torch on after the scanner is gone
         // (Stay On mode). Guarded: the camera may already be
         // unbound, and a phone without a torch must not crash.
@@ -910,6 +1086,10 @@ class ScannerActivity : AppCompatActivity() {
 
     private fun setMode(newMode: Mode) {
         mode = newMode
+        // S-M2: a mode switch with pages present is a draft
+        // change too — persist it (onCreate's setMode runs
+        // before any page exists, so the empty case skips).
+        if (pages.isNotEmpty()) saveScannerDraft()
         val single = findViewById<TextView>(R.id.tvModeSingle)
         val batch = findViewById<TextView>(R.id.tvModeBatch)
         // The selected mode is a teal pill with white text; the
@@ -1620,11 +1800,20 @@ class ScannerActivity : AppCompatActivity() {
     }
 
     private fun cancelCaptureRing() {
+        // S-M7: mark it cancelled SYNCHRONOUSLY first — the
+        // animator's onAnimationEnd checks this flag, and a
+        // posted cancel alone could lose the race with an
+        // end that fires before the post runs (e.g. from
+        // onPause, on the same main thread).
+        ringCancelled = true
         runOnUiThread {
-            ringCancelled = true
             captureAnimator?.cancel()
             captureAnimator = null
-            captureRing().setProgress(-1f)
+            // The post can run after onDestroy — never touch
+            // the (gone) view then.
+            if (!isDestroyed) {
+                try { captureRing().setProgress(-1f) } catch (_: Throwable) { }
+            }
         }
     }
 
@@ -1982,6 +2171,14 @@ class ScannerActivity : AppCompatActivity() {
     private fun openCrop(photoFile: File) {
         val intent = Intent(this, CropActivity::class.java)
         intent.putExtra(CropActivity.EXTRA_PHOTO_PATH, photoFile.absolutePath)
+        // S-M4: the document name travels to Enhance via Crop,
+        // so a name from an earlier run survives a re-crop.
+        docName?.let { intent.putExtra(CropActivity.EXTRA_DOC_NAME, it) }
+        // LOW (Crop Retake): this is a fresh capture that is
+        // not a page yet — Crop may delete it on Retake. (A
+        // page file opened from Enhance must NOT be deleted
+        // there, so Enhance does not set this.)
+        intent.putExtra(CropActivity.EXTRA_DELETE_ON_RETAKE, true)
         // Batch: after the crop, back to the camera for the
         // next capture — no filter screen per page. The filters
         // are picked at the end, for the whole batch.
@@ -2011,6 +2208,10 @@ class ScannerActivity : AppCompatActivity() {
     private fun importImages(uris: List<Uri>) {
         val status = findViewById<TextView>(R.id.tvStatus)
         val total = uris.size
+        // Single-mode import (LOW): after Enhance, go
+        // straight to Export (like a captured Single photo),
+        // skipping the extra Pages step.
+        val singleImport = mode == Mode.SINGLE
         Thread {
             var failed = 0
             var added = 0
@@ -2022,9 +2223,14 @@ class ScannerActivity : AppCompatActivity() {
                     status.text = "Adding photo $n of $total…"
                 }
                 try {
+                    // copyUriToCache returns null when the
+                    // stream is null or 0 bytes are copied —
+                    // a null result must never become a
+                    // phantom page (it used to be dereferenced
+                    // unchecked below).
                     val input = FileUtils.copyUriToCache(
                         this, uri, "scan_import_${stamp}_$index"
-                    )
+                    ) ?: throw IllegalStateException("copy failed")
                     if (!input.exists() || input.length() <= 0) {
                         throw IllegalStateException("copy failed")
                     }
@@ -2033,6 +2239,14 @@ class ScannerActivity : AppCompatActivity() {
                         pages.add(input)
                         rawPaths[input.absolutePath] = input.absolutePath
                         added++
+                        // S-M13: write each import through the
+                        // draft at once — if this activity is
+                        // recreated (non-rotation: the screen
+                        // is portrait-locked) while the import
+                        // thread is still running, the new
+                        // instance restores the imported pages
+                        // from the draft instead of losing them.
+                        saveScannerDraft()
                     }
                 } catch (_: Throwable) {
                     failed++
@@ -2048,6 +2262,7 @@ class ScannerActivity : AppCompatActivity() {
                 updatePagesLabel()
                 updateRightSide()
                 refreshPagesThumb()
+                saveScannerDraft()
                 if (failed > 0) {
                     Toast.makeText(
                         this,
@@ -2055,7 +2270,17 @@ class ScannerActivity : AppCompatActivity() {
                         Toast.LENGTH_SHORT
                     ).show()
                 }
-                openBatchEnhance()
+                // S-M10: if the user already tapped Export
+                // while the import was running, Enhance is
+                // already open — do not launch it a second time
+                // (the imported pages stay in the batch for the
+                // next Done tap). The Single-import flag is only
+                // set when the launch actually happens, so it
+                // can never go stale.
+                if (!savePdfInFlight) {
+                    if (singleImport) importSingleToExport = true
+                    openBatchEnhance()
+                }
             }
         }.start()
     }
@@ -2082,6 +2307,16 @@ class ScannerActivity : AppCompatActivity() {
         if (mode == Mode.BATCH && pages.isNotEmpty()) {
             showLeaveBatchDialog()
         } else {
+            // LOW: a left batch must not leave orphaned cache
+            // files or a stale draft behind. (Skipped while a
+            // Single capture is mid-flight — its page is about
+            // to open Export, and deleting it would break the
+            // save.)
+            if (pages.isNotEmpty() && !isCapturing) {
+                deleteBatchFiles()
+                OverlayStore.clear()
+            }
+            clearScannerDraft()
             finish()
         }
     }
@@ -2105,6 +2340,12 @@ class ScannerActivity : AppCompatActivity() {
         dialog.findViewById<View>(R.id.btnDiscardCancel).setOnClickListener { dialog.dismiss() }
         dialog.findViewById<View>(R.id.btnDiscardConfirm).setOnClickListener {
             dialog.dismiss()
+            // LOW: confirmed discard — delete the batch's
+            // files and drop the draft + overlays, so nothing
+            // orphaned is left behind.
+            deleteBatchFiles()
+            OverlayStore.clear()
+            clearScannerDraft()
             finish()
         }
         dialog.setCancelable(true)
@@ -2119,10 +2360,15 @@ class ScannerActivity : AppCompatActivity() {
      *  + Adjust on the filter), false = Export (no
      *  back-arrow, Adjust in the bar). */
     private fun onSavePdfClicked(fromThumbnail: Boolean = false) {
+        // S-M10: a double-tap used to launch Enhance / Export
+        // twice. The flag clears when the launched screen
+        // returns (enhanceLauncher / exportLauncher).
+        if (savePdfInFlight) return
         if (pages.isEmpty()) {
             Toast.makeText(this, "Scan at least one page first", Toast.LENGTH_SHORT).show()
             return
         }
+        savePdfInFlight = true
         // Batch: Done goes to the Filter (Enhance) section
         // directly — not to the Pages / save screen. Single:
         // straight to export (it already went through Enhance
@@ -2139,8 +2385,16 @@ class ScannerActivity : AppCompatActivity() {
             Toast.makeText(this, "Scan at least one page first", Toast.LENGTH_SHORT).show()
             return
         }
+        // S-M10: mark the launch in flight (onSavePdfClicked
+        // already did this for a tap; an import calls here
+        // directly, so set it too). Cleared by the Enhance
+        // result.
+        savePdfInFlight = true
         val intent = Intent(this, EnhanceActivity::class.java)
         intent.putExtra(EnhanceActivity.EXTRA_FROM_THUMBNAIL, fromThumbnail)
+        // S-M4: the document name travels to Enhance, so a
+        // name from an earlier run is kept, not re-invented.
+        docName?.let { intent.putExtra(EnhanceActivity.EXTRA_DOC_NAME, it) }
         // Enhance works from the RAW files (v0.1.77) — a page
         // already enhanced by a thumbnail review must be
         // filtered from its raw source, never from the
@@ -2187,13 +2441,33 @@ class ScannerActivity : AppCompatActivity() {
     private fun refreshPagesThumb() {
         if (mode != Mode.BATCH || pages.isEmpty()) return
         val lastFile = pages.last()
+        // S-M11: tag the post with the file it was decoded
+        // for — two overlapping refreshes must not land out
+        // of order and show a stale thumb.
+        val targetPath = lastFile.absolutePath
         Thread {
             val bmp = decodeThumb(lastFile)
             runOnUiThread {
-                if (mode == Mode.BATCH && pages.isNotEmpty()) {
-                    val iv = findViewById<ImageView>(R.id.ivPagesThumb)
-                    if (bmp != null) iv.setImageBitmap(bmp)
+                if (isFinishing || isDestroyed) {
+                    bmp?.recycle()
+                    return@runOnUiThread
                 }
+                if (mode != Mode.BATCH || pages.isEmpty() ||
+                    pages.last().absolutePath != targetPath
+                ) {
+                    // Stale: a newer page (or a mode switch)
+                    // arrived while this decode was running.
+                    bmp?.recycle()
+                    return@runOnUiThread
+                }
+                val iv = findViewById<ImageView>(R.id.ivPagesThumb)
+                // Recycle the bitmap being replaced instead of
+                // leaking one thumb per refresh.
+                pagesThumbBmp?.let { old ->
+                    if (old != bmp && !old.isRecycled) old.recycle()
+                }
+                pagesThumbBmp = bmp
+                if (bmp != null) iv.setImageBitmap(bmp)
             }
         }.start()
     }

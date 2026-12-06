@@ -40,6 +40,10 @@ object MediaStoreSaver {
      *  type differs (e.g. a WebM video saved through the VIDEO kind). */
     fun save(context: Context, file: File, kind: Kind, displayName: String, mimeOverride: String? = null): Uri? {
         return try {
+            // 2026-12-06: a missing or 0-byte source is a failure,
+            // not a save — the old code stored a genuine 0-byte file
+            // as a success (a "Saved" toast for an empty file).
+            if (!file.exists() || file.length() == 0L) return null
             // v0.1.260 (audit H21): the file's REAL mime type wins — the
             // Kind's default was stored even when the file was a different
             // type (a WebM video saved as video/mp4, a WebP photo saved as
@@ -102,8 +106,20 @@ object MediaStoreSaver {
                 runCatching { resolver.delete(uri, null, null) }
                 return null
             }
-            ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
-                .also { resolver.update(uri, it, null, null) }
+            // 2026-12-06: the IS_PENDING clear used to be unchecked —
+            // a failed update left the file pending/invisible while
+            // callers toasted "Saved". A failed clear deletes the
+            // entry and fails instead.
+            val cleared = try {
+                ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                    .let { resolver.update(uri, it, null, null) }
+            } catch (_: Throwable) {
+                0
+            }
+            if (cleared <= 0) {
+                runCatching { resolver.delete(uri, null, null) }
+                return null
+            }
         } catch (_: Throwable) {
             runCatching { resolver.delete(uri, null, null) }
             return null

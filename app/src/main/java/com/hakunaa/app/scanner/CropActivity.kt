@@ -42,12 +42,31 @@ class CropActivity : AppCompatActivity() {
         // The filters are picked at the end, for the whole
         // batch at once (the professional batch workflow).
         const val EXTRA_SKIP_ENHANCE = "skip_enhance"
+        // S-M4: the document name, carried through to
+        // Enhance so a name from an earlier run is kept.
+        const val EXTRA_DOC_NAME = "doc_name"
+        // LOW (Retake): true when the photo is a fresh
+        // capture that is not a page yet (Scanner) — Crop
+        // may delete it on Retake. False (default) when the
+        // photo IS a live page (Enhance re-crop) — the caller
+        // still owns it and Crop must not delete it.
+        const val EXTRA_DELETE_ON_RETAKE = "delete_on_retake"
     }
 
     private var bitmap: Bitmap? = null
     private var photoFile: File? = null
     private var pagePaths: List<String> = emptyList()
     private var skipEnhance = false
+    private var docName: String? = null
+    private var deleteOnRetake = false
+    /** S-M6: true once the user drags a corner / edge or
+     *  pans the frame — the corners are theirs then, and a
+     *  rotate must transform them instead of re-detecting. */
+    private var manualCorners = false
+    /** S-M10: true while a Next straighten is running or its
+     *  Enhance screen is open — a double-tap used to run two
+     *  straighten threads and two Enhance launches. */
+    private var nextInFlight = false
     /** Total rotation applied to the decoded photo (M-S3/M-S8):
      *  rotate() only transforms the in-memory bitmap, so the
      *  file still holds the unrotated photo — this is re-applied
@@ -77,8 +96,12 @@ class CropActivity : AppCompatActivity() {
                 }
                 setResult(RESULT_OK, data)
                 finish()
+            } else {
+                // If the user went back from Enhance, stay on the crop screen.
+                // S-M10: allow Next again (the straighten's
+                // Enhance screen is gone).
+                nextInFlight = false
             }
-            // If the user went back from Enhance, stay on the crop screen.
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -104,6 +127,12 @@ class CropActivity : AppCompatActivity() {
         val restoredRotation = savedInstanceState?.getFloat("rotation_degrees", 0f) ?: 0f
         photoFile = File(path)
         skipEnhance = intent.getBooleanExtra(EXTRA_SKIP_ENHANCE, false)
+        docName = intent.getStringExtra(EXTRA_DOC_NAME)
+            ?: savedInstanceState?.getString("doc_name")
+        deleteOnRetake = intent.getBooleanExtra(EXTRA_DELETE_ON_RETAKE, false)
+        manualCorners = savedInstanceState?.getBoolean("manual_corners", false) ?: false
+        // S-M6: a drag marks the corners as the user's — see rotate().
+        findViewById<CropView>(R.id.cropView).onUserAdjustedCorners = { manualCorners = true }
         // Pass-through: the batch so far (for "Apply to all
         // pages") — it goes on to Enhance.
         pagePaths = intent.getStringArrayListExtra(EnhanceActivity.EXTRA_PAGE_PATHS)
@@ -216,6 +245,14 @@ class CropActivity : AppCompatActivity() {
      *  the pages — the user is back at the camera and can
      *  capture again. */
     private fun retake() {
+        // LOW: a fresh capture from Scanner (deleteOnRetake)
+        // is owned by nobody once retaken — delete it instead
+        // of leaving an orphaned cache file. A page file
+        // opened from Enhance (deleteOnRetake false) is still
+        // the caller's live page and must NOT be deleted here.
+        if (deleteOnRetake) {
+            try { photoFile?.delete() } catch (_: Throwable) { }
+        }
         setResult(RESULT_CANCELED)
         finish()
     }
@@ -227,14 +264,31 @@ class CropActivity : AppCompatActivity() {
      *  instead of crashing. */
     private fun rotate(degrees: Float) {
         val bmp = bitmap ?: return
+        val cropView = findViewById<CropView>(R.id.cropView)
+        // S-M6: the corners the user has (before the view
+        // resets them to the full frame on setBitmap below).
+        val oldCorners = cropView.getCorners()
+        val oldW = bmp.width
+        val oldH = bmp.height
         try {
             val matrix = Matrix()
             matrix.postRotate(degrees)
             val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
             rotationDegrees = ((rotationDegrees + degrees) % 360f + 360f) % 360f
             bitmap = rotated
-            findViewById<CropView>(R.id.cropView).setBitmap(rotated, recyclePrevious = true)
-            autoDetect()
+            cropView.setBitmap(rotated, recyclePrevious = true)
+            // S-M6: keep the USER's corners — rotate them with
+            // the photo instead of re-running auto-detect,
+            // which overwrote whatever the user dragged on
+            // every rotate tap. Only auto-detect when the user
+            // never adjusted the frame.
+            if (manualCorners) {
+                cropView.setCorners(rotateCorners(oldCorners, degrees, oldW, oldH))
+                findViewById<TextView>(R.id.tvStatus).text =
+                    "Drag the corners to adjust"
+            } else {
+                autoDetect()
+            }
         } catch (_: OutOfMemoryError) {
             Toast.makeText(this, "Not enough memory to rotate", Toast.LENGTH_SHORT).show()
         } catch (_: Throwable) {
@@ -242,22 +296,68 @@ class CropActivity : AppCompatActivity() {
         }
     }
 
+    /** S-M6: rotate [corners] (bitmap coords, TL/TR/BR/BL)
+     *  with the photo by [degrees] (+90 clockwise, -90
+     *  counter-clockwise). The photo's size swaps (W x H ->
+     *  H x W), so the mapping is: CW (x, y) -> (H - y, x);
+     *  CCW (x, y) -> (y, W - x). */
+    private fun rotateCorners(
+        corners: FloatArray, degrees: Float, oldW: Int, oldH: Int
+    ): FloatArray {
+        val out = FloatArray(8)
+        for (i in 0 until 4) {
+            val x = corners[i * 2]
+            val y = corners[i * 2 + 1]
+            if (degrees > 0) {
+                out[i * 2] = oldH - y
+                out[i * 2 + 1] = x
+            } else {
+                out[i * 2] = y
+                out[i * 2 + 1] = oldW - x
+            }
+        }
+        return out
+    }
+
     private fun next() {
+        // S-M10: a double-tap used to run two straighten
+        // threads and two Enhance launches. Cleared when the
+        // straighten fails, or when the Enhance screen
+        // returns (enhanceLauncher).
+        if (nextInFlight) return
         val bmp = bitmap ?: return
         val corners = findViewById<CropView>(R.id.cropView).getCorners()
         val status = findViewById<TextView>(R.id.tvStatus)
         status.text = "Straightening…"
+        nextInFlight = true
         Thread {
             try {
                 val straightened = DocumentDetector.warpToRectangle(bmp, corners) ?: bmp
                 val out = File(cacheDir, "scan_cropped_${System.currentTimeMillis()}.jpg")
-                out.outputStream().use { stream ->
-                    // Near-lossless intermediate (95) — the final PDF
-                    // tiers re-encode from this, so it must not be
-                    // the quality bottleneck.
-                    straightened.compress(Bitmap.CompressFormat.JPEG, 95, stream)
+                // S-M14: check the compress result — a failed
+                // write used to hand an empty / partial file to
+                // Enhance (or back to the camera), which then
+                // failed downstream with no indication why.
+                var wrote = false
+                try {
+                    out.outputStream().use { stream ->
+                        // Near-lossless intermediate (95) — the final PDF
+                        // tiers re-encode from this, so it must not be
+                        // the quality bottleneck.
+                        wrote = straightened.compress(Bitmap.CompressFormat.JPEG, 95, stream)
+                    }
+                } catch (_: Throwable) {
+                    wrote = false
                 }
                 if (straightened != bmp) straightened.recycle()
+                if (!wrote || !out.exists() || out.length() <= 0) {
+                    try { out.delete() } catch (_: Throwable) { }
+                    runOnUiThread {
+                        nextInFlight = false
+                        status.text = "Couldn't straighten — try again"
+                    }
+                    return@Thread
+                }
                 runOnUiThread {
                     if (skipEnhance) {
                         // Batch: the crop is done — back to the
@@ -276,10 +376,17 @@ class CropActivity : AppCompatActivity() {
                         EnhanceActivity.EXTRA_PAGE_PATHS,
                         ArrayList(pagePaths)
                     )
+                    // S-M4: the document name travels to
+                    // Enhance, so a name from an earlier run is
+                    // kept.
+                    docName?.let { intent.putExtra(EnhanceActivity.EXTRA_DOC_NAME, it) }
                     enhanceLauncher.launch(intent)
                 }
             } catch (_: Throwable) {
-                runOnUiThread { status.text = "Couldn't straighten — try again" }
+                runOnUiThread {
+                    nextInFlight = false
+                    status.text = "Couldn't straighten — try again"
+                }
             }
         }.start()
     }
@@ -290,6 +397,8 @@ class CropActivity : AppCompatActivity() {
         super.onSaveInstanceState(outState)
         photoFile?.absolutePath?.let { outState.putString("photo_path", it) }
         outState.putFloat("rotation_degrees", rotationDegrees)
+        outState.putBoolean("manual_corners", manualCorners)
+        docName?.let { outState.putString("doc_name", it) }
         findViewById<CropView>(R.id.cropView)?.let {
             outState.putFloatArray("corners", it.getCorners())
         }

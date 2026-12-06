@@ -67,6 +67,9 @@ class MultiCompressService : Service() {
             }
         }
 
+        /** True while the service is alive (started, not yet destroyed). */
+        fun isRunning(): Boolean = instance != null
+
         fun start(context: Context) {
             val intent = Intent(context, MultiCompressService::class.java)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -89,12 +92,25 @@ class MultiCompressService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        // L-V3 (2026-12-06 audit): instance used to be set in
+        // onStartCommand, so the first updateProgress tick (posted
+        // before onStartCommand ran) was dropped. Set it here, like
+        // SingleCompressService does.
+        instance = this
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            // v0.1.228: drop the old IMPORTANCE_LOW channel so the
-            // new DEFAULT channel is actually created (an existing
-            // channel's importance can never be changed in place).
-            try { nm.deleteNotificationChannel(CHANNEL_ID) } catch (_: Throwable) { }
+            // Channel migration (v0.1.228): drop the old
+            // IMPORTANCE_LOW channel so the new DEFAULT channel is
+            // actually created (an existing channel's importance can
+            // never be changed in place). 2026-12-06 audit: this
+            // ran on EVERY start, wiping the user's channel
+            // customisations each time — now it runs ONCE (prefs
+            // flag), never again.
+            val prefs = getSharedPreferences("hakunaa_multi", Context.MODE_PRIVATE)
+            if (!prefs.getBoolean("multi_channel_migrated", false)) {
+                try { nm.deleteNotificationChannel(CHANNEL_ID) } catch (_: Throwable) { }
+                try { prefs.edit().putBoolean("multi_channel_migrated", true).apply() } catch (_: Throwable) { }
+            }
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "Multi Compress",

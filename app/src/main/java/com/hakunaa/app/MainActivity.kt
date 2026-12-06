@@ -52,9 +52,15 @@ class MainActivity : AppCompatActivity() {
         // stays smooth. (App closed? No code runs while fully closed,
         // so the delete happens on the next launch — the user never
         // sees expired files and the storage is reclaimed then.)
-        try {
-            CacheManager.cleanExpired(this)
-        } catch (_: Throwable) {
-        }
+        // 2026-12-06 (W-M6): cleanExpired walks the whole cache dir
+        // with a canonicalPath lookup per file — disk I/O that used
+        // to run on the main thread at every cold start. Off-thread
+        // now (FilesActivity.refreshCacheTab already does the same).
+        Thread {
+            try {
+                CacheManager.cleanExpired(this)
+            } catch (_: Throwable) {
+            }
+        }.start()
     }
 }

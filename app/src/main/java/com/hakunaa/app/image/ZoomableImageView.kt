@@ -3,7 +3,6 @@ package com.hakunaa.app.image
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -14,7 +13,6 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.animation.DecelerateInterpolator
 import androidx.appcompat.widget.AppCompatImageView
-import androidx.exifinterface.media.ExifInterface
 import java.io.File
 import kotlin.math.abs
 
@@ -111,34 +109,14 @@ class ZoomableImageView @JvmOverloads constructor(
     }
 
     private fun decodeDownsampled(file: File): Bitmap? {
+        // 2026-12-06 (audit I-H11): the shared EXIF-aware decode
+        // — the hand-rolled version here only rotated 90/180/270
+        // and ignored the mirrored orientations 2, 4, 5, 7, so
+        // mirrored photos showed flipped in Preview / Compare.
         return try {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(file.absolutePath, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-            var sample = 1
-            val longest = maxOf(bounds.outWidth, bounds.outHeight)
-            while (longest / sample > MAX_PREVIEW_DIM) sample *= 2
-            val options = BitmapFactory.Options().apply { inSampleSize = sample }
-            var bmp = BitmapFactory.decodeFile(file.absolutePath, options) ?: return null
-            val degrees = try {
-                when (ExifInterface(file.absolutePath).getAttributeInt(
-                    ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL
-                )) {
-                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-                    else -> 0f
-                }
-            } catch (_: Throwable) {
-                0f
-            }
-            if (degrees != 0f) {
-                val m = Matrix().apply { postRotate(degrees) }
-                val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
-                bmp.recycle()
-                bmp = rotated
-            }
-            bmp
+            com.hakunaa.app.core.FileUtils.decodeBitmapWithExif(
+                file.absolutePath, MAX_PREVIEW_DIM
+            )
         } catch (_: Throwable) {
             null
         }

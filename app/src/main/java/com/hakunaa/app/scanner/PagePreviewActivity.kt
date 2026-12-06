@@ -50,6 +50,9 @@ class PagePreviewActivity : AppCompatActivity() {
     private var oldDist = 1f
     private var minScale = 1f
     private var bitmap: Bitmap? = null
+    /** LOW: the zoom / pan matrix saved across a recreation,
+     *  restored once the bitmap is laid out again. */
+    private var restoredMatrix: FloatArray? = null
 
     private lateinit var scaleDetector: ScaleGestureDetector
     private lateinit var gestureDetector: GestureDetector
@@ -66,6 +69,9 @@ class PagePreviewActivity : AppCompatActivity() {
             ?: intent.getStringExtra(EXTRA_PAGE_PATH)
         val label = savedInstanceState?.getString(EXTRA_PAGE_LABEL)
             ?: intent.getStringExtra(EXTRA_PAGE_LABEL) ?: "Page"
+        // LOW: the zoom / pan from before the recreation
+        // (applied once the bitmap is laid out — see below).
+        restoredMatrix = savedInstanceState?.getFloatArray("matrix")
         if (path.isNullOrEmpty()) {
             Toast.makeText(this, "Page not found", Toast.LENGTH_SHORT).show()
             finish()
@@ -135,7 +141,20 @@ class PagePreviewActivity : AppCompatActivity() {
                     }
                     bitmap = bmp
                     imageView.setImageBitmap(bmp)
-                    imageView.post { fitToScreen() }
+                    imageView.post {
+                        fitToScreen()
+                        // LOW: put the pre-recreation zoom / pan
+                        // back. clampAndApply re-clamps it to
+                        // this (possibly re-oriented) view, so a
+                        // zoom that no longer fits is pulled back
+                        // to fit instead of stranding the page
+                        // off-screen.
+                        restoredMatrix?.let { values ->
+                            matrix.setValues(values)
+                            clampAndApply()
+                            restoredMatrix = null
+                        }
+                    }
                 }
             } catch (_: Throwable) {
                 runOnUiThread {
@@ -153,6 +172,11 @@ class PagePreviewActivity : AppCompatActivity() {
         super.onSaveInstanceState(outState)
         outState.putString(EXTRA_PAGE_PATH, intent.getStringExtra(EXTRA_PAGE_PATH))
         outState.putString(EXTRA_PAGE_LABEL, intent.getStringExtra(EXTRA_PAGE_LABEL))
+        // LOW: the zoom / pan matrix (9 floats) — without it
+        // a rotation reset the view to fit, losing the zoom.
+        val values = FloatArray(9)
+        matrix.getValues(values)
+        outState.putFloatArray("matrix", values)
     }
 
     override fun onDestroy() {

@@ -128,6 +128,10 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
     private var resultExt: String = ""
     private var savedUri: Uri? = null
     private var savedMime: String = ""
+    /** The extra note shown with the result target line (e.g. the
+     *  Smart settings used) — kept so a restored result (W-M4)
+     *  shows the same line it had before recreation. */
+    private var resultNote: String = ""
 
     // Full-screen in-app video player.
     private var fullScreenRoot: FrameLayout? = null
@@ -234,6 +238,118 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
                 handleBack()
             }
         })
+        // 2026-12-06 (W-M4, H1 cheap slice): restore a run that was
+        // interrupted by a non-rotation recreation (font-scale /
+        // locale change, multi-window resize). Rotation itself is
+        // safe (portrait-locked), but those recreations used to drop
+        // the user back to a fresh Pick screen mid-optimize or
+        // mid-save. The picked / result files are re-adopted below;
+        // a run that was still optimizing cannot resume (its thread
+        // died with the old instance) and is reported as interrupted.
+        savedInstanceState?.let { restoreState(it) }
+    }
+
+    /** 2026-12-06 (W-M4): persist the run across recreation — picked
+     *  file + kind + name + validated extension, result file + kind
+     *  + sizes + saved state, and the saving flag. The encode /
+     *  save threads themselves cannot be persisted; their outcome
+     *  is re-derived from the files on restore (see restoreState). */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pickedFile?.let { outState.putString("picked_path", it.absolutePath) }
+        pickedKind?.let { outState.putString("picked_kind", it.name) }
+        outState.putString("picked_name", pickedName)
+        outState.putString("picked_ext", pickedExt)
+        outState.putBoolean("picked_is_gif", pickedIsGif)
+        outState.putBoolean("optimizing", optimizing)
+        outState.putBoolean("reading_pick", readingPick)
+        outState.putBoolean("saving", saving)
+        outState.putBoolean("showing_detail", showingDetail)
+        resultFile?.let { outState.putString("result_path", it.absolutePath) }
+        resultKind?.let { outState.putString("result_kind", it.name) }
+        outState.putLong("result_before", resultBefore)
+        outState.putString("result_ext", resultExt)
+        outState.putString("result_note", resultNote)
+        savedUri?.let { outState.putString("saved_uri", it.toString()) }
+        outState.putString("saved_mime", savedMime)
+    }
+
+    /** Re-adopt a saved run after recreation (W-M4). Files that are
+     *  gone (expired / deleted while the screen was dead) are
+     *  dropped and the user lands on the Pick screen, as before.
+     *  A result is re-shown with its saved state; a pick without a
+     *  result re-shows the detail screen with Optimize enabled. */
+    private fun restoreState(state: Bundle) {
+        val wasOptimizing = state.getBoolean("optimizing", false)
+        val wasSaving = state.getBoolean("saving", false)
+        val pickedPath = state.getString("picked_path")
+        val pickedKindRestored = state.getString("picked_kind")?.let {
+            try { Kind.valueOf(it) } catch (_: Throwable) { null }
+        }
+        val picked = pickedPath?.let { File(it) }
+        if (picked == null || pickedKindRestored == null ||
+            !picked.exists() || picked.length() == 0L
+        ) {
+            // Nothing restorable (or the pick copy was still in
+            // flight when the screen died) — fresh Pick screen.
+            showPickScreen()
+            return
+        }
+        pickedFile = picked
+        pickedKind = pickedKindRestored
+        pickedName = state.getString("picked_name") ?: picked.name
+        pickedExt = state.getString("picked_ext") ?: "mp4"
+        pickedIsGif = state.getBoolean("picked_is_gif", false)
+        // The new instance owns the pick now — protect it from
+        // cleanExpired again (the old instance's onDestroy skips
+        // its unmark on a config change, see onDestroy).
+        try { CacheManager.markInUse(picked) } catch (_: Throwable) { }
+        showDetails(picked, pickedKindRestored, pickedName)
+        findViewById<Button>(R.id.btnOptimize).isEnabled = true
+        findViewById<View>(R.id.btnBack).isEnabled = true
+        showDetailScreen()
+        val resultPath = state.getString("result_path")
+        val resultKindRestored = state.getString("result_kind")?.let {
+            try { Kind.valueOf(it) } catch (_: Throwable) { null }
+        }
+        val result = resultPath?.let { File(it) }
+        if (result != null && resultKindRestored != null &&
+            result.exists() && result.length() > 0L
+        ) {
+            val before = state.getLong("result_before", result.length())
+            val ext = state.getString("result_ext") ?: ""
+            val note = state.getString("result_note") ?: ""
+            showResult(result, resultKindRestored, before, note, ext)
+            // Re-apply the saved state showResult() resets.
+            state.getString("saved_uri")?.let { uriStr ->
+                try { savedUri = Uri.parse(uriStr) } catch (_: Throwable) { }
+                savedMime = state.getString("saved_mime") ?: ""
+                if (savedUri != null) {
+                    val folder = when (resultKindRestored) {
+                        Kind.VIDEO -> "Movies/Hakunaa"
+                        Kind.IMAGE -> "Pictures/Hakunaa"
+                        Kind.PDF -> "Documents/Hakunaa"
+                    }
+                    findViewById<TextView>(R.id.tvSaved).apply {
+                        text = "Saved to $folder"
+                        visibility = View.VISIBLE
+                    }
+                    findViewById<Button>(R.id.btnSave).apply {
+                        text = "Saved ✓"
+                        isEnabled = false
+                    }
+                    setStatus("Saved — ready for WhatsApp.")
+                }
+            }
+        } else if (wasOptimizing) {
+            setStatus("Optimization was interrupted — tap Optimize to try again.")
+        } else if (wasSaving) {
+            // The save thread died with the old screen; its outcome
+            // is unknown (the saved URI was not persisted). The
+            // result file is still here, so Save stays available —
+            // tap it again if the file is not in Files yet.
+            setStatus("Preview it, then Save or Share to WhatsApp.")
+        }
     }
 
     /**
@@ -401,7 +517,24 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         // v0.1.270 (C5): drop the in-use registration — the
         // activity is going away, so the picked file is no longer
         // a live job's input and normal cache expiry applies again.
-        pickedFile?.let { try { CacheManager.unmarkInUse(it) } catch (_: Throwable) { } }
+        // 2026-12-06 (W-M4/W-M7): on a configuration change the
+        // OLD instance is destroyed AFTER the new one is created
+        // and has already re-marked the files — unmarking here
+        // would strip the new instance's protection. Skip the
+        // unmark when the destroy is for a config change (the new
+        // instance re-marks in onCreate / showResult); unmark on
+        // a real finish, as before. The result file (W-M7) is
+        // unmarked here too, unless it is the picked file itself
+        // (an as-is result) — the pick's own unmark covers it.
+        if (!isChangingConfigurations) {
+            pickedFile?.let { try { CacheManager.unmarkInUse(it) } catch (_: Throwable) { } }
+            resultFile?.let {
+                if (it != pickedFile) {
+                    try { CacheManager.unmarkInUse(it) } catch (_: Throwable) { }
+                }
+            }
+            resizeIntermediate?.let { try { CacheManager.unmarkInUse(it) } catch (_: Throwable) { } }
+        }
         // v0.1.271 (L-F2): a resize intermediate is never a
         // result — drop it with the screen instead of leaving
         // it for cache expiry.
@@ -497,10 +630,14 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
             }
             runOnUiThread {
                 readingPick = false
-                if (!isAlive()) return@runOnUiThread
-                // The user backed out while the copy ran — drop
-                // the copy; nothing adopted it.
-                if (!showingDetail) {
+                // 2026-12-06: the old code checked isAlive() FIRST
+                // and returned before the !showingDetail branch that
+                // deletes the orphan copy — a wa_pick_ file was left
+                // until cache expiry whenever the screen died during
+                // the copy. Delete the orphan before either return:
+                // a dead screen adopts nothing, and neither does a
+                // screen the user already backed out of.
+                if (!isAlive() || !showingDetail) {
                     file?.let { try { it.delete() } catch (_: Throwable) { } }
                     return@runOnUiThread
                 }
@@ -512,6 +649,9 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
                     // 0-byte pick would otherwise be "optimized"
                     // and "saved". Abort here, before any state
                     // is set, if the copy does not exist or is empty.
+                    // 2026-12-06: FileUtils.copyUriToCache now returns
+                    // null on a null stream / 0 bytes copied — that
+                    // null is caught by this same check (file == null).
                     file?.let { try { it.delete() } catch (_: Throwable) { } }
                     hideProgress()
                     toast("Couldn't read that file")
@@ -541,8 +681,17 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
                 // instead of silently dropping the animation.
                 pickedIsGif = (kind == Kind.IMAGE && ext == "gif")
                 if (pickedIsGif) toast("Animated GIF — only the first frame is kept")
+                // 2026-12-06 (W-M7): the previous result is replaced
+                // by this pick — drop its in-use protection (unless
+                // it is the previous pick itself, an as-is result,
+                // which the pick unmark above already covers).
+                val oldResult = resultFile
+                if (oldResult != null && oldResult != oldPicked && oldResult != file) {
+                    try { CacheManager.unmarkInUse(oldResult) } catch (_: Throwable) { }
+                }
                 resultFile = null
                 resultKind = null
+                resultNote = ""
                 savedUri = null
                 savedMime = ""
                 saving = false
@@ -730,20 +879,36 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         // can be made smaller. Only a video that cannot shrink at all
         // is left as-is.
         val out = File(cacheDir, "hakunaa_wa_video_${System.currentTimeMillis()}.mp4")
-        VideoCompressor.compressForWhatsApp(
-            file.absolutePath, out.absolutePath, inputSize, VIDEO_TARGET_BYTES,
-            onProgress = { p -> runOnUiThread { updateProgress(p) } },
-            onDone = { ok, note ->
-                runOnUiThread {
-                    if (!isAlive()) return@runOnUiThread
-                    if (!ok) {
-                        optimizeFailed("Couldn't optimize: $note")
-                    } else {
-                        showResult(out, Kind.VIDEO, inputSize, note, "mp4")
+        // 2026-12-06: defence-in-depth try/catch (H14-style guard) —
+        // the call runs on the UI thread with no guard; a synchronous
+        // throw used to crash instead of reaching optimizeFailed.
+        // executeCommand() wraps its probe in try/catch and drives
+        // FFmpegKit async, so a throw is unlikely — this is only the
+        // guard for the unlikely case.
+        try {
+            VideoCompressor.compressForWhatsApp(
+                file.absolutePath, out.absolutePath, inputSize, VIDEO_TARGET_BYTES,
+                onProgress = { p -> runOnUiThread { updateProgress(p) } },
+                onDone = { ok, note ->
+                    runOnUiThread {
+                        // 2026-12-06: a dead screen adopts no output —
+                        // delete the orphan instead of leaving it until
+                        // cache expiry (same fix as the pick copy).
+                        if (!isAlive()) {
+                            try { out.delete() } catch (_: Throwable) { }
+                            return@runOnUiThread
+                        }
+                        if (!ok) {
+                            optimizeFailed("Couldn't optimize: $note")
+                        } else {
+                            showResult(out, Kind.VIDEO, inputSize, note, "mp4")
+                        }
                     }
                 }
-            }
-        )
+            )
+        } catch (t: Throwable) {
+            optimizeFailed("Couldn't optimize: ${t.message ?: "unknown error"}")
+        }
     }
 
     private fun optimizeImage(file: File) {
@@ -768,6 +933,11 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
                     if (ImageCompressor.resize(file, resized, IMAGE_MAX_DIMENSION)) {
                         working = resized
                         resizeIntermediate = resized
+                        // 2026-12-06 (W-M7): the intermediate is a live
+                        // job file while the run uses it — protect it
+                        // from cleanExpired like the pick (unmarked +
+                        // deleted by dropResizeIntermediate).
+                        if (resized.exists()) CacheManager.markInUse(resized)
                     }
                 }
                 // Step 2: best quality first — try JPEG/WebP 85/70/60 and
@@ -777,7 +947,12 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
                 if (best != null && best.first.length() <= IMAGE_TARGET_BYTES) {
                     val (bestFile, format, note) = best
                     runOnUiThread {
-                        if (!isAlive()) return@runOnUiThread
+                        // 2026-12-06: dead screen — delete the orphan
+                        // output instead of leaving it until expiry.
+                        if (!isAlive()) {
+                            try { bestFile.delete() } catch (_: Throwable) { }
+                            return@runOnUiThread
+                        }
                         showResult(bestFile, Kind.IMAGE, inputSize, note, format.extension)
                     }
                     return@Thread
@@ -787,7 +962,15 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
                 val out = File(cacheDir, "hakunaa_wa_img_${System.currentTimeMillis()}.jpg")
                 val targetResult = ImageCompressor.compressToTargetSize(working, out, IMAGE_TARGET_BYTES)
                 runOnUiThread {
-                    if (!isAlive()) return@runOnUiThread
+                    // 2026-12-06: dead screen — delete every orphan
+                    // candidate (target output + best) instead of
+                    // leaving them until cache expiry.
+                    if (!isAlive()) {
+                        try { targetResult?.delete() } catch (_: Throwable) { }
+                        try { out.delete() } catch (_: Throwable) { }
+                        try { best?.first?.delete() } catch (_: Throwable) { }
+                        return@runOnUiThread
+                    }
                     val targetOk = targetResult != null && targetResult.exists() && targetResult.length() < inputSize
                     when {
                         targetOk -> {
@@ -823,16 +1006,40 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
             try {
                 val inputSize = file.length()
                 val out = File(cacheDir, "hakunaa_wa_pdf_${System.currentTimeMillis()}.pdf")
-                PdfTools.compressSmartBest(file, out)
+                // 2026-12-06 (P-M3): the old code ignored the return
+                // value — a FAILED MOVE (a smaller result existed but
+                // could not be moved to [out]) fell into the else
+                // branch and was reported as "Already as small as it
+                // gets". compressSmartBest signals "already" as
+                // (0, "already") when nothing could shrink the file;
+                // any other result with no output at [out] is a
+                // failed move, not an already-small file — including
+                // the PDF worker's new failure signal: compressSmartBest
+                // returns null when the best result could not be moved
+                // to [out], which the Elvis below turns into a
+                // (0, "move-failed") pair so the else branch reports
+                // it as a real failure, not "already small".
+                val (replaced, smartNote) = PdfTools.compressSmartBest(file, out) ?: (0 to "move-failed")
                 runOnUiThread {
-                    if (!isAlive()) return@runOnUiThread
+                    // 2026-12-06: dead screen — delete the orphan
+                    // output instead of leaving it until expiry.
+                    if (!isAlive()) {
+                        try { out.delete() } catch (_: Throwable) { }
+                        return@runOnUiThread
+                    }
                     if (out.exists() && out.length() < inputSize) {
                         val extra = if (out.length() > PDF_TARGET_BYTES) " Still over 16 MB — WhatsApp will send it as a document." else ""
                         showResult(out, Kind.PDF, inputSize, extra, "pdf")
-                    } else {
+                    } else if (replaced == 0 && smartNote == "already") {
                         // Already the smallest it can be — save the original as-is.
                         try { out.delete() } catch (_: Throwable) { }
                         finishWithOriginal(file, Kind.PDF, "Already as small as it gets — ready as-is.")
+                    } else {
+                        // A smaller result existed but could not be
+                        // saved to the output path — a real failure,
+                        // not an already-small file.
+                        try { out.delete() } catch (_: Throwable) { }
+                        optimizeFailed("Couldn't save the optimized PDF")
                     }
                 }
             } catch (t: Throwable) {
@@ -852,6 +1059,8 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         val f = resizeIntermediate
         resizeIntermediate = null
         if (f != null && f != resultFile && f != pickedFile) {
+            // 2026-12-06 (W-M7): drop its in-use protection too.
+            try { CacheManager.unmarkInUse(f) } catch (_: Throwable) { }
             try { f.delete() } catch (_: Throwable) { }
         }
     }
@@ -873,7 +1082,13 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         }
         // The as-is result keeps the SOURCE extension (M-F2): a
         // .mov video is shared/saved as .mov, a .png as .png.
-        val ext = pickedName.substringAfterLast('.', "").ifBlank {
+        // 2026-12-06 (W-M3): use pickedExt — the VALIDATED
+        // extension from sourceExtension() — not the raw filename
+        // extension. A file named "photo.png.backup" (or with no /
+        // unknown extension) used to be saved/shared as ".backup"
+        // with a fallback MIME; pickedExt is always a real
+        // extension for the kind.
+        val ext = pickedExt.ifBlank {
             when (kind) {
                 Kind.VIDEO -> "mp4"
                 Kind.IMAGE -> "jpg"
@@ -894,10 +1109,22 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         optimizing = false
         hideProgress()
         dropResizeIntermediate()
+        // 2026-12-06 (W-M7): the previous result (if any) is
+        // replaced — drop its protection, unless it is the picked
+        // file itself (an as-is result). Then protect THIS result:
+        // it was never marked, so cleanExpired could delete an
+        // unsaved result whose encode ran past the 5-min default
+        // (e.g. after a process kill + relaunch's start clean).
+        val prevResult = resultFile
+        if (prevResult != null && prevResult != out && prevResult != pickedFile) {
+            try { CacheManager.unmarkInUse(prevResult) } catch (_: Throwable) { }
+        }
         resultFile = out
+        if (out.exists()) CacheManager.markInUse(out)
         resultKind = kind
         resultBefore = before
         resultExt = ext
+        resultNote = note
         savedUri = null
         savedMime = ""
         saving = false
@@ -1065,6 +1292,14 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
                 }
                 savedUri = uri
                 savedMime = mime
+                // 2026-12-06 (W-M7): the result is saved in shared
+                // storage now — the cache copy no longer needs
+                // protection from cleanExpired. (Not when the result
+                // IS the picked file: the pick stays protected while
+                // this screen holds it.)
+                if (out != pickedFile) {
+                    try { CacheManager.unmarkInUse(out) } catch (_: Throwable) { }
+                }
                 findViewById<TextView>(R.id.tvSaved).apply {
                     text = "Saved to $folder"
                     visibility = View.VISIBLE
@@ -1088,7 +1323,9 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
      *  result and never saves. */
     private fun viewResult() {
         val out = resultFile ?: return
-        if (!out.exists()) {
+        // 2026-12-06: a 0-byte result used to open the player and
+        // only then error — check the length up front too.
+        if (!out.exists() || out.length() == 0L) {
             toast("Couldn't open this file")
             return
         }
@@ -1197,8 +1434,19 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
      *  for anything that was not mp4/webp/png/pdf, so an as-is
      *  .mov was shared as image/jpeg. MediaStoreSaver.save
      *  already derives the stored MIME from the extension; this
-     *  keeps the SHARE mime true too. */
+     *  keeps the SHARE mime true too.
+     *  2026-12-06 (W-M3): explicit map for extensions MimeTypeMap
+     *  may not know (Android-version dependent) — without it .flv
+     *  fell back to video/mp4 and .heic/.avif to image/jpeg. */
     private fun mimeForExt(ext: String, kind: Kind): String {
+        val explicit = when (ext.lowercase()) {
+            "flv" -> "video/x-flv"
+            "heic" -> "image/heic"
+            "avif" -> "image/avif"
+            "opus" -> "audio/opus"
+            else -> null
+        }
+        if (explicit != null) return explicit
         val fromMap = try {
             MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext.lowercase())
         } catch (_: Throwable) {
@@ -1349,12 +1597,22 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
             }
         }
         player.onPrepared = {
-            player.start()
-            playerHandler.post(tick)
+            // 2026-12-06: guard the dead screen — starting the
+            // player and posting the tick on a destroyed activity
+            // used to touch dead views (all other completion
+            // callbacks already guard with isAlive()).
+            if (isAlive()) {
+                player.start()
+                playerHandler.post(tick)
+            }
         }
         player.onError = {
-            toast("Couldn't play this video")
-            closeFullScreenPlayer()
+            // 2026-12-06: same guard — a Toast on a destroyed
+            // activity was the residual risk here.
+            if (isAlive()) {
+                toast("Couldn't play this video")
+                closeFullScreenPlayer()
+            }
         }
         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(s: SeekBar?, progress: Int, fromUser: Boolean) {

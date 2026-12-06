@@ -105,7 +105,13 @@ object CacheManager {
         if (!file.isFile) return false
         val name = file.name
         if (name.startsWith("wa_pick_") || name.startsWith("wa_img_resize_")) return false
-        return name.startsWith("hakunaa_") || name.startsWith("wa_")
+        // 2026-12-06 (W-H2): Scanner export PDFs (export_original_ /
+        // export_compressed_ / export_extreme_*) are tool outputs too —
+        // without this prefix they never listed in the Cache tab and
+        // could never be restored, while cleanExpired still deleted
+        // them on expiry (and refreshStorage under-reported cache).
+        return name.startsWith("hakunaa_") || name.startsWith("wa_") ||
+            name.startsWith("export_")
     }
 
     /** Human tool name from a cache filename, e.g. hakunaa_multi_… → "Multi".
@@ -136,6 +142,8 @@ object CacheManager {
             "ts", "flv", "wmv", "mpg"
         )
         return when (tool) {
+            // 2026-12-06 (W-H2): Scanner export PDFs (export_*.pdf).
+            "export" -> "Scanner Export"
             "multi" -> "Multi Compress"
             "smart" -> if (ext == "pdf") "PDF Smart Compress" else "Smart Compress"
             "quick" -> "Quick Compress"
@@ -202,8 +210,13 @@ object CacheManager {
             name.startsWith("wa_img_resize_") -> "Resized image"
             else -> {
                 var rest = name
-                while (rest.startsWith("hakunaa_") || rest.startsWith("wa_")) {
+                // 2026-12-06 (W-H2): strip the export_ prefix too, so
+                // "export_original_….pdf" reads "Scanner Export •
+                // original.pdf" instead of repeating the tool name.
+                while (rest.startsWith("hakunaa_") || rest.startsWith("wa_") ||
+                    rest.startsWith("export_")) {
                     rest = rest.removePrefix("hakunaa_").removePrefix("wa_")
+                        .removePrefix("export_")
                 }
                 rest = rest.substringBeforeLast(".")
                 // Drop the trailing timestamp / numeric suffix, keep the readable part.
@@ -347,7 +360,13 @@ object CacheManager {
      *  cleaned original name is now reused (see
      *  [cleanCacheBaseName]); the generic Hakunaa_<timestamp>
      *  name is only the fallback when nothing readable is left
-     *  (e.g. a bare timestamp file). */
+     *  (e.g. a bare timestamp file).
+     *  2026-12-06 (W-M1): the IMAGE set gains bmp/gif/heic/
+     *  tif/tiff and the AUDIO set gains aac/opus/oga — before,
+     *  those restored into Movies/Hakunaa as VIDEO with a video
+     *  fallback MIME. Known video extensions are now an explicit
+     *  set; anything else unknown goes to DOCUMENT (the generic
+     *  Files collection) instead of wrongly claiming VIDEO. */
     fun restoreTarget(file: File): Pair<MediaStoreSaver.Kind, String> {
         val ext = file.name.substringAfterLast(".", "").lowercase()
         val stamp = java.text.SimpleDateFormat(
@@ -355,24 +374,37 @@ object CacheManager {
         ).format(java.util.Date())
         val base = cleanCacheBaseName(file.name).ifBlank { null }
         return when (ext) {
-            "mp3", "m4a", "wav", "ogg", "flac" ->
+            "mp3", "m4a", "wav", "ogg", "flac", "aac", "opus", "oga" ->
                 MediaStoreSaver.Kind.AUDIO to "${base ?: "Hakunaa_audio_$stamp"}.$ext"
-            "jpg", "jpeg", "png", "webp", "avif" ->
+            "jpg", "jpeg", "png", "webp", "avif", "bmp", "gif", "heic", "tif", "tiff" ->
                 MediaStoreSaver.Kind.IMAGE to "${base ?: "Hakunaa_image_$stamp"}.$ext"
             "pdf" ->
                 MediaStoreSaver.Kind.DOCUMENT to "${base ?: "Hakunaa_$stamp"}.$ext"
+            "mp4", "mkv", "mov", "webm", "avi", "3gp", "m4v", "ts", "mts", "flv", "wmv",
+            "mpg", "m2ts" ->
+                MediaStoreSaver.Kind.VIDEO to "${base ?: "Hakunaa_video_$stamp"}.$ext"
             else ->
-                MediaStoreSaver.Kind.VIDEO to "${base ?: "Hakunaa_video_$stamp"}.${if (ext.isBlank()) "mp4" else ext}"
+                MediaStoreSaver.Kind.DOCUMENT to
+                    "${base ?: "Hakunaa_$stamp"}${if (ext.isBlank()) "" else ".$ext"}"
         }
     }
 
-    /** MIME type for opening a file with an external viewer. */
+    /** MIME type for opening a file with an external viewer.
+     *  2026-12-06 (W-M1): gif/heic/tif/tiff and aac/opus/oga
+     *  were missing entirely (returned the "* / *" wildcard — no thumbnail, grey
+     *  F icon, generic chooser). heic and opus get their exact
+     *  MIME (MimeTypeMap may return null for them); the rest join
+     *  their class wildcard, as before. */
     fun mimeFor(file: File): String {
         return when (file.name.substringAfterLast(".", "").lowercase()) {
-            "mp4", "mkv", "mov", "webm", "avi", "3gp", "m4v", "ts", "flv", "wmv", "mpg" -> "video/*"
-            "mp3", "m4a", "wav", "ogg", "flac" -> "audio/*"
-            "jpg", "jpeg", "png", "webp", "avif", "bmp" -> "image/*"
+            "heic" -> "image/heic"
+            "opus" -> "audio/opus"
+            "mp4", "mkv", "mov", "webm", "avi", "3gp", "m4v", "ts", "mts", "flv", "wmv",
+            "mpg", "m2ts" -> "video/*"
+            "mp3", "m4a", "wav", "ogg", "flac", "aac", "oga" -> "audio/*"
+            "jpg", "jpeg", "png", "webp", "avif", "bmp", "gif", "tif", "tiff" -> "image/*"
             "pdf" -> "application/pdf"
+            "txt" -> "text/plain"
             else -> "*/*"
         }
     }

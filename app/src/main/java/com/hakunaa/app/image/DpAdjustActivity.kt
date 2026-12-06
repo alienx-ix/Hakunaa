@@ -16,9 +16,9 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import androidx.exifinterface.media.ExifInterface
 import com.google.android.material.button.MaterialButton
 import com.hakunaa.app.R
+import com.hakunaa.app.core.CacheManager
 import com.hakunaa.app.core.FileUtils
 import com.hakunaa.app.core.MediaStoreSaver
 import com.hakunaa.app.core.StatusBar
@@ -50,6 +50,9 @@ class DpAdjustActivity : AppCompatActivity() {
     private var dpBackground = ImageCompressor.DpBackground.BLUR
     private var dpBgColor = 0xFFFFFFFF.toInt()
     private var saving = false
+    /** Saved state waiting to be applied once the bitmap loads
+     *  (2026-12-06, audit I-M4 — the load is async). */
+    private var pendingRestore: Bundle? = null
 
     private lateinit var adjustView: DpAdjustView
     private lateinit var tvStatus: TextView
@@ -76,6 +79,7 @@ class DpAdjustActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val density = resources.displayMetrics.density
+        pendingRestore = savedInstanceState
         circle = intent.getBooleanExtra(EXTRA_CIRCLE, false)
         dpBackground = try {
             ImageCompressor.DpBackground.valueOf(
@@ -170,7 +174,13 @@ class DpAdjustActivity : AppCompatActivity() {
             )
             setPadding(0, 0, 0, (16 * density).toInt() + navBarH)
         }
-        // Outer-area chips: Blur / Color (+ Transparent for Circle).
+        // Outer-area chips: Blur / Color / Transparent.
+        // 2026-12-06 (audit I-H5): Transparent is offered for
+        // Square too now — the Square save goes through dpSquare
+        // (fit + outer area, PNG when transparent), so all three
+        // choices are real for both shapes. The old "Circle only"
+        // limit left Square + Transparent arriving here with no
+        // chip selected and saving as a plain JPG crop.
         val chipsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -179,9 +189,7 @@ class DpAdjustActivity : AppCompatActivity() {
         dpBgChips.clear()
         val chipDefs = mutableListOf(
             ImageCompressor.DpBackground.BLUR to "Blur",
-            ImageCompressor.DpBackground.COLOR to "Color"
-        )
-        if (circle) chipDefs.add(
+            ImageCompressor.DpBackground.COLOR to "Color",
             ImageCompressor.DpBackground.TRANSPARENT to "Transparent"
         )
         for ((bg, label) in chipDefs) {
@@ -254,8 +262,11 @@ class DpAdjustActivity : AppCompatActivity() {
         bottomPanel.addView(colorRow)
 
         val hint = TextView(this).apply {
+            // 2026-12-06 (audit I-H5): Square saves the WHOLE
+            // photo fitted inside the square (dpSquare), not the
+            // frame — say so, instead of promising a crop.
             text = if (circle) "Drag the circle to move • Drag the edge to resize"
-            else "Drag the frame to move • Drag a corner to resize"
+            else "Whole photo fitted inside the square — pick the outer area"
             textSize = 13f
             setTextColor(getColor(R.color.hakunaa_text_secondary))
             gravity = Gravity.CENTER
@@ -337,8 +348,48 @@ class DpAdjustActivity : AppCompatActivity() {
         }
         Thread {
             try {
-                val file = FileUtils.copyUriToCache(this, Uri.parse(uriString), "input_image")
+                // 2026-12-06 (audit I-H7): copyUriToCache now
+                // returns null when the source cannot be read —
+                // never adopt a stale "input_image" from a previous
+                // pick. (I-H10) TIFF cannot be decoded here at all
+                // and HEIC needs the FFmpeg decode below.
+                var file = FileUtils.copyUriToCache(this, Uri.parse(uriString), "input_image")
+                if (file == null || !file.exists() || file.length() == 0L) {
+                    runOnUiThread {
+                        Toast.makeText(this, "Could not read this image", Toast.LENGTH_SHORT).show()
+                        finish()
+                    }
+                    return@Thread
+                }
+                if (ImageCompressor.formatOf(file) == ImageCompressor.Format.TIFF) {
+                    runOnUiThread {
+                        Toast.makeText(this, "This format can't be opened here", Toast.LENGTH_SHORT).show()
+                        finish()
+                    }
+                    return@Thread
+                }
+                if (ImageCompressor.formatOf(file) == ImageCompressor.Format.HEIC) {
+                    val png = File(cacheDir, "hakunaa_heic_${System.currentTimeMillis()}.png")
+                    if (ImageCompressor.decodeHeicToPng(file, png)) {
+                        try { file.delete() } catch (_: Throwable) { }
+                        file = png
+                    } else {
+                        runOnUiThread {
+                            Toast.makeText(this, "This format can't be opened here", Toast.LENGTH_SHORT).show()
+                            finish()
+                        }
+                        return@Thread
+                    }
+                }
                 val bmp = decodeDownsampled(file)
+                // Best effort: keep the source URI readable if the
+                // activity is recreated (e.g. process death).
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        Uri.parse(uriString),
+                        android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                } catch (_: Throwable) { }
                 runOnUiThread {
                     if (bmp == null) {
                         Toast.makeText(this, "Couldn't open the image", Toast.LENGTH_SHORT).show()
@@ -346,8 +397,15 @@ class DpAdjustActivity : AppCompatActivity() {
                         return@runOnUiThread
                     }
                     inputFile = file
+                    // v0.1.270 (C5): register the adopted input
+                    // in-use so cleanExpired cannot delete it
+                    // mid-session; dropped again in onDestroy.
+                    try { CacheManager.markInUse(file) } catch (_: Throwable) { }
                     bitmap = bmp
                     adjustView.setImage(bmp, circle, dpBackground, dpBgColor)
+                    // 2026-12-06 (audit I-M4): restore the frame
+                    // and outer-area choice lost on process death.
+                    restoreAdjustState()
                 }
             } catch (_: Throwable) {
                 runOnUiThread {
@@ -358,15 +416,45 @@ class DpAdjustActivity : AppCompatActivity() {
         }.start()
     }
 
+    /** 2026-12-06 (audit I-M4): restore the frame and the
+     *  outer-area choice saved in onSaveInstanceState. A no-op
+     *  on a fresh launch. (The shape itself comes from the
+     *  intent extra, which survives recreation.) */
+    private fun restoreAdjustState() {
+        val saved = pendingRestore ?: return
+        pendingRestore = null
+        val bg = saved.getString("dp_bg")
+        if (bg != null) {
+            try { dpBackground = ImageCompressor.DpBackground.valueOf(bg) } catch (_: Throwable) { }
+            dpBgColor = saved.getInt("dp_color", dpBgColor)
+            updateDpChips()
+            adjustView.setBackgroundChoice(dpBackground, dpBgColor)
+        }
+        val frame = saved.getFloatArray("frame")
+        if (frame != null) adjustView.setFrameFractions(frame)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        // 2026-12-06 (audit I-M4): the frame and the outer-area
+        // choice are small state — save them so process death
+        // does not lose the user's framing.
+        outState.putFloatArray("frame", adjustView.getFrameFractions())
+        outState.putString("dp_bg", dpBackground.name)
+        outState.putInt("dp_color", dpBgColor)
+    }
+
     /** Paint the Outer-area chips + colour swatches for the current
      *  selection. The colour row only shows when Color is picked. */
     private fun updateDpChips() {
         val density = resources.displayMetrics.density
+        // 2026-12-06 (audit I-H5): Transparent is a real choice
+        // for Square too now — all three chips always exist.
         val defs = mutableListOf(
             ImageCompressor.DpBackground.BLUR,
-            ImageCompressor.DpBackground.COLOR
+            ImageCompressor.DpBackground.COLOR,
+            ImageCompressor.DpBackground.TRANSPARENT
         )
-        if (circle) defs.add(ImageCompressor.DpBackground.TRANSPARENT)
         for ((i, chip) in dpBgChips.withIndex()) {
             val selected = defs[i] == dpBackground
             chip.background = GradientDrawable().apply {
@@ -406,37 +494,11 @@ class DpAdjustActivity : AppCompatActivity() {
     }
 
     private fun decodeDownsampled(file: File): Bitmap? {
-        return try {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(file.absolutePath, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-            var sample = 1
-            val longest = maxOf(bounds.outWidth, bounds.outHeight)
-            while (longest / sample > 1600) sample *= 2
-            val options = BitmapFactory.Options().apply { inSampleSize = sample }
-            var bmp = BitmapFactory.decodeFile(file.absolutePath, options) ?: return null
-            val degrees = try {
-                when (ExifInterface(file.absolutePath).getAttributeInt(
-                    ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL
-                )) {
-                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-                    else -> 0f
-                }
-            } catch (_: Throwable) {
-                0f
-            }
-            if (degrees != 0f) {
-                val m = android.graphics.Matrix().apply { postRotate(degrees) }
-                val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
-                bmp.recycle()
-                bmp = rotated
-            }
-            bmp
-        } catch (_: Throwable) {
-            null
-        }
+        // 2026-12-06 (audit I-H11): the shared EXIF-aware decode
+        // (≤1600px) — the hand-rolled version here only rotated
+        // 90/180/270 and ignored the mirrored orientations 2, 4,
+        // 5, 7, so mirrored photos showed flipped.
+        return FileUtils.decodeBitmapWithExif(file.absolutePath, 1600)
     }
 
     /** Scale a rect from the downsampled preview bitmap's pixels to
@@ -453,9 +515,16 @@ class DpAdjustActivity : AppCompatActivity() {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(input.absolutePath, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return rect
-            val degrees = FileUtils.exifRotationDegrees(input.absolutePath)
-            val fullW = if (degrees == 90f || degrees == 270f) bounds.outHeight else bounds.outWidth
-            val fullH = if (degrees == 90f || degrees == 270f) bounds.outWidth else bounds.outHeight
+            // 2026-12-06 (audit I-H11): the preview bitmap is
+            // EXIF-corrected, so the full-res dimensions are
+            // EXIF-corrected too — swapped on 90°/270° rotations
+            // AND on the transposes (5, 7). The old code only
+            // swapped on 90°/270° (exifRotationDegrees returns 0
+            // for the mirrors), so a mirrored photo scaled its
+            // frame to the wrong full-res size.
+            val (fullW, fullH) = FileUtils.exifCorrectedDims(
+                input.absolutePath, bounds.outWidth, bounds.outHeight
+            )
             val scaleX = fullW.toFloat() / down.width
             val scaleY = fullH.toFloat() / down.height
             android.graphics.Rect(
@@ -473,6 +542,12 @@ class DpAdjustActivity : AppCompatActivity() {
      *  full-res, then show a PREVIEW of the cropped result — the
      *  user sees the actual DP before it is saved. Saving happens
      *  from the preview ([saveRendered]). */
+    /** C-4 (2026-12-06): the DP render runs on a raw Thread with
+     *  no cancellation — a preview dialog posted after the user
+     *  left used to crash with WindowManager$BadTokenException.
+     *  Same isAlive() pattern as WhatsAppOptimizeActivity. */
+    private fun isAlive(): Boolean = !isDestroyed && !isFinishing
+
     private fun save() {
         if (saving) return
         val input = inputFile ?: return
@@ -481,17 +556,33 @@ class DpAdjustActivity : AppCompatActivity() {
         tvStatus.visibility = View.VISIBLE
         Thread {
             try {
+                // 2026-12-06 (audit I-H5): the extension follows
+                // the outer area for BOTH shapes — PNG when
+                // Transparent (JPEG cannot hold transparency), JPG
+                // otherwise. The old code only did this for
+                // Circle; Square + Transparent saved as .jpg.
                 val ext =
-                    if (circle && dpBackground == ImageCompressor.DpBackground.TRANSPARENT) "png" else "jpg"
+                    if (dpBackground == ImageCompressor.DpBackground.TRANSPARENT) "png" else "jpg"
                 val outFile = File(cacheDir, "hakunaa_dp_${System.currentTimeMillis()}.$ext")
                 // Crop tool (v0.1.133, Batch 17): the frame the
                 // user picked, in bitmap pixels — Circle masks it
-                // with the outer area, Square saves the crop.
+                // with the outer area.
+                // 2026-12-06 (audit I-H5): Square NO LONGER saves
+                // the frame as a plain centre-square-crop JPG —
+                // that ignored the outer-area choice entirely and
+                // cropped away the sides the menu preview showed
+                // fitted with blurred / coloured / transparent
+                // bands. Square now saves through dpSquare (the
+                // WHOLE photo fitted inside the square canvas with
+                // the chosen outer area, PNG when transparent) —
+                // exactly what the menu preview promises. The
+                // frame the user drags on this screen is not used
+                // for Square; the hint above says so.
                 // v0.1.260 (audit H8): the rect is in the DOWNSAMPLED
-                // bitmap's pixels (≤1600px), but dpCircleRect /
-                // dpSquareRect decode the FULL-RES file — passing the
-                // rect raw saved the wrong region (a centred frame on
-                // a 4000×3000 photo saved a top-left quarter-sized
+                // bitmap's pixels (≤1600px), but dpCircleRect
+                // decodes the FULL-RES file — passing the rect raw
+                // saved the wrong region (a centred frame on a
+                // 4000×3000 photo saved a top-left quarter-sized
                 // region). Scale it to full-res pixels first.
                 val rect = scaleRectToFullRes(adjustView.getCropRectPx(), input)
                 val ok = if (circle) {
@@ -500,8 +591,8 @@ class DpAdjustActivity : AppCompatActivity() {
                         dpBackground, dpBgColor
                     )
                 } else {
-                    ImageCompressor.dpSquareRect(
-                        input, outFile, rect.left, rect.top, rect.width()
+                    ImageCompressor.dpSquare(
+                        input, outFile, dpBackground, dpBgColor
                     )
                 }
                 runOnUiThread {
@@ -533,6 +624,9 @@ class DpAdjustActivity : AppCompatActivity() {
      *  deleted), Save writes it to Pictures and shows the
      *  professional Saved popup. */
     private fun showCropPreview(outFile: File) {
+        // C-4 (2026-12-06): called from a worker thread's
+        // runOnUiThread — the user may have left by then.
+        if (!isAlive()) return
         val density = resources.displayMetrics.density
         val dialog = Dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
@@ -690,6 +784,13 @@ class DpAdjustActivity : AppCompatActivity() {
         previewFile?.let { f ->
             try { f.delete() } catch (_: Throwable) {}
             previewFile = null
+        }
+        // v0.1.270 (C5): drop the in-use registration on a real
+        // finish — but NOT on a configuration change, where the
+        // new instance is created first and has already re-marked
+        // the file (same pattern as WhatsAppOptimizeActivity).
+        if (!isChangingConfigurations) {
+            inputFile?.let { try { CacheManager.unmarkInUse(it) } catch (_: Throwable) { } }
         }
         bitmap?.recycle()
         bitmap = null

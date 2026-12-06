@@ -200,6 +200,43 @@ class PdfToolsActivity : AppCompatActivity() {
     // splitResultFiles) — "Save Selected" saves only these.
     private var splitResultSelected = mutableSetOf<Int>()
 
+    // (P-H3, 2026-12-06): background PDF jobs are cancellable by
+    // generation — leaving a tool bumps the generation, and every
+    // job checks its captured generation before posting any
+    // result, so an abandoned job can never resurrect a result
+    // screen over the menu the user returned to. Dismiss paths +
+    // onDestroy bump it; each job captures its generation on the
+    // UI thread BEFORE its thread starts.
+    private var pdfJobSeq = 0
+    private fun startPdfJob(): Int { pdfJobSeq += 1; return pdfJobSeq }
+    private fun cancelPdfJobs() { pdfJobSeq += 1 }
+    private fun jobAlive(job: Int): Boolean = job == pdfJobSeq
+    // (P-M15): double-tap guards for saves that had none.
+    private var savingMerge = false
+    private var savingSplit = false
+    private var savingSmart = false
+    // (P-M6a): inputs of the tool screen currently open, so the
+    // dismiss path can unmark them in-use — picked files used to
+    // stay marked until the activity died, blocking cache expiry
+    // for the activity's whole lifetime.
+    private val activeToolInputs = mutableListOf<File>()
+    private fun trackToolInput(file: File) {
+        if (!activeToolInputs.contains(file)) activeToolInputs.add(file)
+    }
+    private fun releaseToolInputs() {
+        for (f in activeToolInputs) {
+            try { CacheManager.unmarkInUse(f) } catch (_: Throwable) { }
+            pickedInputs.remove(f)
+        }
+        activeToolInputs.clear()
+    }
+    // (P-M1): the tool screen currently open + its picked input,
+    // so a rotation can reopen the same tool on the same file.
+    // Placed signatures, selections, reorder state and job
+    // progress are NOT restored — only the tool + input.
+    private var currentToolKey: String? = null
+    private var currentToolInput: File? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_pdf_tools)
@@ -211,6 +248,21 @@ class PdfToolsActivity : AppCompatActivity() {
             .setNavigationOnClickListener { finish() }
 
         buildMenu()
+
+        // (P-M1): rotation restore — reopen the tool screen that
+        // was open, on the same picked file, if it still exists.
+        if (savedInstanceState != null) {
+            val restoreKey = savedInstanceState.getString("pdf_tool")
+            val restorePath = savedInstanceState.getString("pdf_input")
+            if (restoreKey != null && restorePath != null) {
+                val restoreFile = File(restorePath)
+                if (restoreFile.exists() && restoreFile.length() > 0L) {
+                    try { CacheManager.markInUse(restoreFile) } catch (_: Throwable) { }
+                    if (!pickedInputs.contains(restoreFile)) pickedInputs.add(restoreFile)
+                    reopenTool(restoreKey, restoreFile)
+                }
+            }
+        }
 
         // System Back inside a PDF tool asks "Leave?" first
         // (v0.1.155, Fix #41 — Image Tools style), instead of
@@ -347,6 +399,14 @@ class PdfToolsActivity : AppCompatActivity() {
         // v0.1.198 Fix 3a: Protect/Unlock sets FLAG_SECURE — clear
         // it on EVERY exit (this is the single shared exit path).
         window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        // (P-H3): leaving this screen cancels any job still
+        // running for it, so it can never post a result screen
+        // afterwards. (P-M6a): the screen's picked inputs stop
+        // being in-use. (P-M1): no tool is open any more.
+        cancelPdfJobs()
+        releaseToolInputs()
+        currentToolKey = null
+        currentToolInput = null
         val overlay = genericOverlay ?: return
         try {
             findViewById<ViewGroup>(android.R.id.content).removeView(overlay)
@@ -661,6 +721,11 @@ class PdfToolsActivity : AppCompatActivity() {
     private val pickedInputs = mutableListOf<File>()
 
     override fun onDestroy() {
+        // (P-H3): no job may post to a destroyed activity.
+        cancelPdfJobs()
+        // (P-M1): a rotation destroys the activity without any
+        // dismiss — unsaved results still go to Cache.
+        moveAllUnsavedResultsToCache()
         // v0.1.270 (C5): drop the in-use registrations — the
         // activity is going away, so the picked PDFs are no longer
         // live job inputs and normal cache expiry applies again.
@@ -671,11 +736,105 @@ class PdfToolsActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        // (P-M1): only the tool + its picked input survive a
+        // rotation; everything inside the screen is rebuilt.
+        val key = currentToolKey
+        val input = currentToolInput
+        if (key != null && input != null && input.exists()) {
+            outState.putString("pdf_tool", key)
+            outState.putString("pdf_input", input.absolutePath)
+        }
+    }
+
+    /** (P-M1) Reopen a tool screen on an already-picked file —
+     *  the same pageInfo -> show*Screen flow the pick callbacks
+     *  run, minus the picker. A file that will not open toasts
+     *  instead of opening a broken screen. */
+    private fun reopenTool(key: String, input: File) {
+        when (key) {
+            "lossless" -> showLosslessScreen(input)
+            "smart" -> showSmartResults(input)
+            "protect" -> Thread {
+                // C-1: locked-first, exactly like protectUnlockPdf.
+                val locked = PdfTools.isLocked(input)
+                val info = if (locked) null else PdfTools.pageInfo(input, 0)
+                safeUi {
+                    if (locked) showProtectUnlockScreen(input, 0, locked = true)
+                    else if (info == null) toast("Could not open this PDF")
+                    else showProtectUnlockScreen(input, info.first)
+                }
+            }.start()
+            "repair" -> Thread {
+                val info = PdfTools.pageInfo(input, 0)
+                safeUi { showRepairScreen(input, info?.first ?: 0) }
+            }.start()
+            else -> Thread {
+                val info = PdfTools.pageInfo(input, 0)
+                safeUi {
+                    if (info == null) {
+                        toast("Could not open this PDF")
+                    } else when (key) {
+                        "split" -> showSplitOptions(input, info.first)
+                        "rotate" -> showRotateScreen(input, info.first)
+                        "watermark" -> showWatermarkScreen(input, info.first)
+                        "pagenumbers" -> showPageNumbersScreen(input, info.first, info.second, info.third)
+                        "extract" -> showExtractImagesScreen(input, info.first)
+                        "jpg" -> showPdfToJpgScreen(input, info.first)
+                        "organize" -> showOrganizeScreen(input, info.first)
+                        "delete" -> showDeletePagesScreen(input, info.first)
+                        "resize" -> showResizeScreen(input, info.first)
+                        "sign" -> showSignScreen(input, info.first, info.second, info.third)
+                    }
+                }
+            }.start()
+        }
+    }
+
+    /** (P-M1): on activity destroy (rotation included), unsaved
+     *  result files must still reach the Cache tab — the dismiss
+     *  paths do this when the user leaves via Back/X, but a
+     *  rotation destroys the activity without any dismiss. */
+    private fun moveAllUnsavedResultsToCache() {
+        genericResultFile?.let { f ->
+            if (!publishedUris.containsKey(f)) moveUnsavedToCache(f)
+        }
+        for (f in organizeResultFiles) {
+            if (!publishedUris.containsKey(f)) moveUnsavedToCache(f)
+        }
+        for (f in pageNumbersResultFiles) {
+            if (!publishedUris.containsKey(f)) moveUnsavedToCache(f)
+        }
+        for (f in genericImageResultFiles) {
+            if (!publishedUris.containsKey(f)) moveUnsavedToCache(f)
+        }
+        losslessResultFile?.let { f ->
+            if (!publishedUris.containsKey(f)) moveUnsavedToCache(f)
+        }
+        for (f in smartLevelFiles) {
+            if (!publishedUris.containsKey(f)) moveUnsavedToCache(f)
+        }
+        smartCustomFile?.let { f ->
+            if (!publishedUris.containsKey(f)) moveUnsavedToCache(f)
+        }
+        for (f in mergeResultFiles) {
+            if (!publishedUris.containsKey(f)) moveUnsavedToCache(f)
+        }
+        for (f in splitResultFiles) {
+            if (!publishedUris.containsKey(f)) moveUnsavedToCache(f)
+        }
+    }
+
     /** Copy a picked file to the cache KEEPING its original file
      * name (v0.1.151, Fix #7): the old "single.pdf" / "merge_N.pdf"
      * names hid the real file name from every screen. Names are
      * made unique when two picked files share one. */
-    private fun copyUriToCacheNamed(uri: Uri): File {
+    // (P-M16): returns null when the copy produced no usable
+    // file — FileUtils.copyUriToCache returns the File even when
+    // the source could not be read (phantom file), and returns
+    // null outright in the new version. Callers must null-check.
+    private fun copyUriToCacheNamed(uri: Uri): File? {
         var name = FileUtils.fileName(contentResolver, uri)
             .replace("/", "_").replace("\\", "_")
         if (name.isBlank()) name = "file.pdf"
@@ -687,17 +846,17 @@ class PdfToolsActivity : AppCompatActivity() {
             candidate = if (ext.isEmpty() || ext == name) "${base}_$n" else "${base}_$n.$ext"
             n++
         }
-        val file = FileUtils.copyUriToCache(this, uri, candidate)
+        val file: File? = FileUtils.copyUriToCache(this, uri, candidate)
+        val f = file ?: return null
+        // A 0-byte copy is a phantom too — never hand it to pageInfo.
+        if (!f.exists() || f.length() == 0L) return null
         // v0.1.270 (C5): register the picked PDF in-use (see the
-        // field above). copyUriToCache returns the File even when
-        // the source could not be read, so only register a file
-        // that actually exists — a phantom path must not linger
-        // in the registry.
-        if (file.exists()) {
-            CacheManager.markInUse(file)
-            pickedInputs.add(file)
-        }
-        return file
+        // field above). Only a file that actually exists is
+        // registered — a phantom path must not linger in the
+        // registry.
+        CacheManager.markInUse(f)
+        pickedInputs.add(f)
+        return f
     }
 
 
@@ -1071,8 +1230,10 @@ class PdfToolsActivity : AppCompatActivity() {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             startActivity(view)
-        } catch (_: Throwable) {
+        } catch (_: android.content.ActivityNotFoundException) {
             toast("No PDF viewer found")
+        } catch (_: Throwable) {
+            toast("Couldn't open this PDF")
         }
     }
 
@@ -1309,8 +1470,12 @@ class PdfToolsActivity : AppCompatActivity() {
      * must check publishedUris FIRST — a saved file lives in
      * Files (MediaStore) and must NOT be moved to Cache.
      */
-    private fun moveUnsavedToCache(f: File) {
-        if (!f.exists()) return
+    // (P-M13): returns true only when the file actually arrived
+    // in Cache; the destination is unique (millisecond + counter),
+    // so two same-name files moved in the same millisecond can
+    // never overwrite each other.
+    private fun moveUnsavedToCache(f: File): Boolean {
+        if (!f.exists()) return false
         // v0.1.260 (audit M-W1): do NOT add a second hakunaa_
         // prefix to a file already named hakunaa_* — the old
         // code made "hakunaa_hakunaa_compressed_...pdf", which
@@ -1320,15 +1485,28 @@ class PdfToolsActivity : AppCompatActivity() {
         // code forced ".pdf", which would mislabel extracted
         // images / JPG pages moved to Cache.
         val ext = f.extension.ifBlank { "pdf" }
-        val dest = File(cacheDir, "hakunaa_${base}_${System.currentTimeMillis()}.$ext")
-        val moved = try { f.renameTo(dest) } catch (_: Throwable) { false }
-        if (!moved) {
-            try {
-                f.copyTo(dest, overwrite = true)
-                f.delete()
-            } catch (_: Throwable) { }
+        val stamp = System.currentTimeMillis()
+        var dest = File(cacheDir, "hakunaa_${base}_$stamp.$ext")
+        var n = 2
+        while (dest.exists()) {
+            dest = File(cacheDir, "hakunaa_${base}_${stamp}_$n.$ext")
+            n++
         }
-        try { dest.setLastModified(System.currentTimeMillis()) } catch (_: Throwable) { }
+        val moved = try { f.renameTo(dest) } catch (_: Throwable) { false }
+        if (moved) {
+            try { dest.setLastModified(System.currentTimeMillis()) } catch (_: Throwable) { }
+            return dest.exists()
+        }
+        return try {
+            f.copyTo(dest, overwrite = false)
+            f.delete()
+            try { dest.setLastModified(System.currentTimeMillis()) } catch (_: Throwable) { }
+            dest.exists()
+        } catch (_: Throwable) {
+            // A failed copy must not leave a partial file in Cache.
+            try { dest.delete() } catch (_: Throwable) { }
+            false
+        }
     }
 
     /**
@@ -1377,7 +1555,12 @@ class PdfToolsActivity : AppCompatActivity() {
                 try {
                     val savedUri = publishPdfUri(outFile)
                     safeUi {
-                        if (savedUri != null) {
+                        if (savedUri != null && genericOverlay == null) {
+                            // The user left while saving — the file
+                            // IS saved; say so instead of popping
+                            // a dialog over the menu.
+                            toast("Saved to Documents/Hakunaa")
+                        } else if (savedUri != null) {
                             dismissGenericOverlay()
                             showSavedPdfDialog(outFile, savedUri)
                         } else {
@@ -1400,11 +1583,34 @@ class PdfToolsActivity : AppCompatActivity() {
      * and the picker opens for THAT tool. The picked PDF is copied
      * to the cache and handed to [action] on the UI thread.
      */
-    private fun pickPdfThen(action: (File) -> Unit) {
+    /**
+     * Per-tool file pick (v0.1.149, Image Tools pattern): tap a tool
+     * and the picker opens for THAT tool. The picked PDF is copied
+     * to the cache and handed to [action] on the UI thread.
+     * (P-H1): a locked PDF is caught here, at pick time, for
+     * EVERY tool — "This PDF is locked — unlock it first" — so no
+     * tool fails generically on it. [allowLocked] is only for
+     * Protect/Unlock (C-1): a locked file IS its input.
+     * (P-M16): a copy that produced no usable file fails fast
+     * here instead of reaching pageInfo as a phantom file.
+     */
+    private fun pickPdfThen(allowLocked: Boolean = false, action: (File) -> Unit) {
         singlePdfCallback = { uri ->
             Thread {
                 try {
                     val file = copyUriToCacheNamed(uri)
+                    if (file == null) {
+                        safeUi { toast("Could not open this PDF") }
+                        return@Thread
+                    }
+                    if (!allowLocked && PdfTools.isLocked(file)) {
+                        // The rejected pick stops being in-use —
+                        // it must not block cache expiry.
+                        try { CacheManager.unmarkInUse(file) } catch (_: Throwable) { }
+                        pickedInputs.remove(file)
+                        safeUi { toast("This PDF is locked — unlock it first") }
+                        return@Thread
+                    }
                     safeUi { action(file) }
                 } catch (_: Throwable) {
                     safeUi { toast("Could not open this PDF") }
@@ -1414,7 +1620,10 @@ class PdfToolsActivity : AppCompatActivity() {
         pickSinglePdf.launch("application/pdf")
     }
 
-    /** Multi-PDF pick for Merge (v0.1.149). */
+    /** Multi-PDF pick for Merge (v0.1.149). Same funnel rules as
+     *  pickPdfThen (P-H1/P-M16): phantom copies are dropped, and
+     *  a locked file stops the pick with the locked message
+     *  instead of a generic "Merge failed" later. */
     private fun pickPdfsThen(action: (List<File>) -> Unit) {
         multiPdfCallback = { uris ->
             if (uris.isEmpty()) {
@@ -1422,7 +1631,19 @@ class PdfToolsActivity : AppCompatActivity() {
             } else {
                 Thread {
                     try {
-                        val files = uris.map { uri -> copyUriToCacheNamed(uri) }
+                        val files = uris.mapNotNull { uri -> copyUriToCacheNamed(uri) }
+                        if (files.isEmpty()) {
+                            safeUi { toast("Could not open these PDFs") }
+                            return@Thread
+                        }
+                        if (files.any { PdfTools.isLocked(it) }) {
+                            for (f in files) {
+                                try { CacheManager.unmarkInUse(f) } catch (_: Throwable) { }
+                                pickedInputs.remove(f)
+                            }
+                            safeUi { toast("One of these PDFs is locked — unlock it first") }
+                            return@Thread
+                        }
                         safeUi { action(files) }
                     } catch (_: Throwable) {
                         safeUi { toast("Could not open these PDFs") }
@@ -1454,7 +1675,17 @@ class PdfToolsActivity : AppCompatActivity() {
      * Merge + Back at the bottom.
      */
     private fun showMergeList(files: List<File>) {
+        // (P-H8): going Back from Merge results used to reset the
+        // result list without moving the old results to Cache —
+        // the merged/variant PDFs were orphaned in pdf/. Move
+        // them first, exactly like dismissMergeOverlay does.
+        for (f in mergeResultFiles) {
+            if (!publishedUris.containsKey(f)) {
+                moveUnsavedToCache(f)
+            }
+        }
         mergeFiles = files.toMutableList()
+        for (f in files) trackToolInput(f)
         mergeResultFiles = mutableListOf()
         mergeResultRows = mutableListOf()
         mergeResultSelected = -1
@@ -1591,6 +1822,12 @@ class PdfToolsActivity : AppCompatActivity() {
     private inner class MergeAdapter : RecyclerView.Adapter<MergeAdapter.VH>() {
         inner class VH(val row: LinearLayout) : RecyclerView.ViewHolder(row)
 
+        // (P-M10): files whose thumbnail is already rendering —
+        // without this, fast scrolling spawned a fresh Thread per
+        // bind for the same file (Rotate's thumbRendering set is
+        // the pattern this copies).
+        private val thumbLoading = mutableSetOf<File>()
+
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
             val density = resources.displayMetrics.density
             val row = LinearLayout(this@PdfToolsActivity).apply {
@@ -1682,21 +1919,30 @@ class PdfToolsActivity : AppCompatActivity() {
             val cached = mergeThumbCache[file]
             if (cached != null) {
                 thumb.setImageBitmap(cached)
-            } else {
+            } else if (!thumbLoading.contains(file)) {
                 thumb.setImageDrawable(null)
+                thumbLoading.add(file)
                 Thread {
                     try {
                         val bmp = PdfTools.renderFirstPageThumb(file, 240)
                         safeUi {
-                            if (bmp != null && thumb.tag == file) {
+                            thumbLoading.remove(file)
+                            if (bmp != null && thumb.tag == file && mergeOverlay != null) {
                                 mergeThumbCache[file] = bmp
                                 thumb.setImageBitmap(bmp)
+                            } else if (bmp != null) {
+                                // (P-M10): the row was recycled or
+                                // the screen is gone — recycle the
+                                // dropped bitmap instead of leaking it.
+                                try { bmp.recycle() } catch (_: Throwable) { }
                             }
                         }
                     } catch (_: Throwable) {
-                        // No preview — the row still works without it.
+                        safeUi { thumbLoading.remove(file) }
                     }
                 }.start()
+            } else {
+                thumb.setImageDrawable(null)
             }
         }
 
@@ -1726,6 +1972,18 @@ class PdfToolsActivity : AppCompatActivity() {
         val selected = mutableSetOf<Int>()
         private val thumbs = mutableMapOf<PdfTools.PageRef, Bitmap>()
         private val loading = mutableSetOf<PdfTools.PageRef>()
+
+        /** (LOW): drop a page's cached thumbnail (recycled) — used
+         *  when Rotate/Delete replaces the page, so the old bitmap
+         *  does not pile up until the screen is dismissed. */
+        fun evictThumb(item: PdfTools.PageRef) {
+            val old = thumbs.remove(item)
+            loading.remove(item)
+            if (old != null) {
+                genericOverlayBitmaps.remove(old)
+                try { old.recycle() } catch (_: Throwable) { }
+            }
+        }
 
         inner class PageHolder(val root: LinearLayout) : RecyclerView.ViewHolder(root) {
             val thumbWrap: FrameLayout = root.findViewWithTag("wrap")!!
@@ -1905,10 +2163,14 @@ class PdfToolsActivity : AppCompatActivity() {
                     val finalBmp = bmp
                     safeUi {
                         loading.remove(item)
-                        if (finalBmp != null) {
+                        if (finalBmp != null && genericOverlay != null) {
                             thumbs[item] = finalBmp
                             genericOverlayBitmaps.add(finalBmp)
                             notifyDataSetChanged()
+                        } else if (finalBmp != null) {
+                            // (P-M14): the screen is gone — recycle
+                            // instead of dropping the bitmap.
+                            try { finalBmp.recycle() } catch (_: Throwable) { }
                         }
                     }
                 } catch (_: Throwable) {
@@ -1924,12 +2186,13 @@ class PdfToolsActivity : AppCompatActivity() {
             return
         }
         toast("Merging ${mergeFiles.size} PDFs…")
+        val job = startPdfJob()
         Thread {
             try {
                 val merged = File(hakunaaCacheDir(), "hakunaa_merged_${System.currentTimeMillis()}.pdf")
                 val ok = PdfTools.merge(mergeFiles, merged)
                 if (!ok || !merged.exists()) {
-                    safeUi { toast("Merge failed — check the files and try again") }
+                    safeUi { if (jobAlive(job)) toast("Merge failed — check the files and try again") }
                     return@Thread
                 }
                 // Compressed versions of the merged file (dropped
@@ -1947,9 +2210,12 @@ class PdfToolsActivity : AppCompatActivity() {
                 } else {
                     try { extreme.delete() } catch (_: Throwable) { }
                 }
-                safeUi { showMergeResults(merged, variants) }
+                safeUi {
+                    if (!jobAlive(job) || mergeOverlay == null) return@safeUi
+                    showMergeResults(merged, variants)
+                }
             } catch (_: Throwable) {
-                safeUi { toast("Merge failed — check the files and try again") }
+                safeUi { if (jobAlive(job)) toast("Merge failed — check the files and try again") }
             }
         }.start()
     }
@@ -2018,6 +2284,12 @@ class PdfToolsActivity : AppCompatActivity() {
                 val bmp = PdfTools.renderFirstPageThumb(merged, 480)
                 val pages = PdfTools.pageInfo(merged, 0)?.first
                 safeUi {
+                    if (mergeOverlay == null) {
+                        // (P-M14): the user left while the preview
+                        // rendered — recycle instead of leaking it.
+                        try { bmp?.recycle() } catch (_: Throwable) { }
+                        return@safeUi
+                    }
                     if (bmp != null) {
                         mergePreviewBitmap = bmp
                         preview.setImageBitmap(bmp)
@@ -2082,7 +2354,11 @@ class PdfToolsActivity : AppCompatActivity() {
         }
         root.addView(sizesLabel)
 
-        val total = mergeOriginalSize
+        // (P-H9): variants are only kept when SMALLER than the
+        // merged file, so the saved % is against the merged file —
+        // the sum of the inputs is usually slightly SMALLER than
+        // the merged file, which used to print "saved -2%".
+        val total = merged.length()
         val originalRow = buildMergeResultRow(
             "Original", "${FileUtils.formatSize(merged.length())} • no recompression", merged
         )
@@ -2217,6 +2493,9 @@ class PdfToolsActivity : AppCompatActivity() {
     }
 
     private fun saveMergeResult() {
+        // (P-M15): double-tap guard (publishPdfUri dedupes the URI,
+        // but a double tap used to show the Saved dialog twice).
+        if (savingMerge) return
         if (mergeResultSelected < 0 || mergeResultSelected >= mergeResultFiles.size) {
             toast("Pick a size first")
             return
@@ -2226,6 +2505,7 @@ class PdfToolsActivity : AppCompatActivity() {
             toast("That result is gone — merge again")
             return
         }
+        savingMerge = true
         var name = etMergeName?.text?.toString()?.trim() ?: ""
         if (name.isBlank()) name = "hakunaa_merged.pdf"
         name = name.replace("/", "_").replace("\\", "_")
@@ -2236,29 +2516,47 @@ class PdfToolsActivity : AppCompatActivity() {
                 if (renamed != file) file.copyTo(renamed, overwrite = true)
                 val savedUri = publishPdfUri(renamed)
                 safeUi {
-                    if (savedUri != null) {
+                    if (savedUri != null && mergeOverlay != null) {
                         // v0.1.260 (audit M-P4): the ORIGINAL merged
                         // file is byte-identical to the renamed file
                         // just published — mark it published too, so
                         // dismissMergeOverlay does NOT move it to
                         // Cache as a duplicate of the saved file.
-                        // (The renamed copy itself stays in pdf/ and
-                        // is reclaimed by the cache expiry, M-P2.)
                         publishedUris[file] = savedUri
+                        // (LOW): the renamed cache copy is a twin of
+                        // the published file — delete it now that
+                        // the save succeeded, instead of leaving it
+                        // in pdf/ for cache expiry. The Saved dialog
+                        // shows the name from memory; its thumbnail
+                        // simply stays empty for a merge save.
+                        try { renamed.delete() } catch (_: Throwable) { }
+                        savingMerge = false
                         dismissMergeOverlay()
                         showSavedPdfDialog(renamed, savedUri)
+                    } else if (savedUri != null) {
+                        savingMerge = false
+                        toast("Saved to Documents/Hakunaa")
                     } else {
+                        savingMerge = false
                         toast("Save failed — try again")
                     }
                 }
             } catch (_: Throwable) {
-                safeUi { toast("Save failed — try again") }
+                safeUi { savingMerge = false; toast("Save failed — try again") }
             }
         }.start()
     }
 
     private fun dismissMergeOverlay() {
         val overlay = mergeOverlay ?: return
+        // (P-H3/P-M6a/P-M1): same as dismissGenericOverlay.
+        // (P-M6b): releaseToolInputs runs BEFORE the merge inputs
+        // are deleted below — deleting a file still marked in-use
+        // left stale registry entries.
+        cancelPdfJobs()
+        releaseToolInputs()
+        currentToolKey = null
+        currentToolInput = null
         findViewById<ViewGroup>(android.R.id.content).removeView(overlay)
         mergeOverlay = null
         mergeAdapter = null
@@ -2309,6 +2607,9 @@ class PdfToolsActivity : AppCompatActivity() {
      * matching the app's professional style.
      */
     private fun showSplitOptions(input: File, total: Int) {
+        trackToolInput(input)
+        currentToolKey = "split"
+        currentToolInput = input
         // Going back from results: unsaved old results go to
         // Cache (v0.1.257 global rule) — they are NOT dropped.
         for (f in splitResultFiles) {
@@ -2403,6 +2704,10 @@ class PdfToolsActivity : AppCompatActivity() {
                     if (thumb != null && splitOverlay != null) {
                         splitPreviewBitmap = thumb
                         ivSplitPreview?.setImageBitmap(thumb)
+                    } else if (thumb != null) {
+                        // (P-M14): the screen is gone — recycle
+                        // instead of dropping the bitmap unrecycled.
+                        try { thumb.recycle() } catch (_: Throwable) { }
                     }
                 }
             } catch (_: Throwable) { }
@@ -2606,37 +2911,47 @@ class PdfToolsActivity : AppCompatActivity() {
             return
         }
         toast("Splitting PDF…")
+        // (P-H3): the job checks its generation between ranges so
+        // leaving mid-split stops it instead of resurrecting the
+        // results screen. (P-H10): failed ranges are counted, not
+        // silently skipped.
+        val job = startPdfJob()
         Thread {
             try {
                 val outDir = File(hakunaaCacheDir(), "split_${System.currentTimeMillis()}").apply { mkdirs() }
                 val created = mutableListOf<File>()
+                var failed = 0
                 when (splitOption) {
                     0 -> {
                         val text = runOnUiThreadBlocking { etSplitRange?.text?.toString()?.trim() ?: "" }
                         val ranges = parseSplitRanges(text, total)
                         if (ranges == null) {
-                            safeUi { toast("Type valid ranges, e.g. 1-3, 4-6") }
+                            safeUi { if (jobAlive(job)) toast("Type valid ranges, e.g. 1-3, 4-6") }
                             return@Thread
                         }
                         for (range in ranges) {
+                            if (!jobAlive(job)) return@Thread
                             val first = range.minOrNull() ?: continue
                             val last = range.maxOrNull() ?: continue
                             val out = File(outDir, "hakunaa_split_$first-$last.pdf")
                             if (PdfTools.extractPages(input, out, range) > 0) created.add(out)
+                            else failed++
                         }
                     }
                     1 -> {
                         val nText = runOnUiThreadBlocking { etSplitEvery?.text?.toString()?.trim() ?: "" }
                         val n = nText.toIntOrNull()
                         if (n == null || n < 1) {
-                            safeUi { toast("Type how many pages per file, e.g. 5") }
+                            safeUi { if (jobAlive(job)) toast("Type how many pages per file, e.g. 5") }
                             return@Thread
                         }
                         var start = 1
                         while (start <= total) {
+                            if (!jobAlive(job)) return@Thread
                             val end = minOf(start + n - 1, total)
                             val out = File(outDir, "hakunaa_split_$start-$end.pdf")
                             if (PdfTools.extractPages(input, out, (start..end).toSet()) > 0) created.add(out)
+                            else failed++
                             start = end + 1
                         }
                     }
@@ -2645,29 +2960,43 @@ class PdfToolsActivity : AppCompatActivity() {
                         // splits only those pages; empty = all pages.
                         val selText = runOnUiThreadBlocking { etSplitSingle?.text?.toString()?.trim() ?: "" }
                         if (selText.isEmpty()) {
+                            // (P-M11): split returns the parts made
+                            // so far — a failure part-way is partial,
+                            // not empty.
+                            val before = created.size
                             created.addAll(PdfTools.split(input, outDir))
+                            failed += total - (created.size - before)
                         } else {
                             val pages = PdfTools.parsePageSelection(selText)
                             if (pages == null || pages.any { it < 1 || it > total }) {
-                                safeUi { toast("Type valid pages, e.g. 1,3,5") }
+                                safeUi { if (jobAlive(job)) toast("Type valid pages, e.g. 1,3,5") }
                                 return@Thread
                             }
                             for (page in pages.sorted()) {
+                                if (!jobAlive(job)) return@Thread
                                 val out = File(outDir, "hakunaa_page_$page.pdf")
                                 if (PdfTools.extractPages(input, out, setOf(page)) > 0) created.add(out)
+                                else failed++
                             }
                         }
                     }
                 }
                 safeUi {
+                    if (!jobAlive(job) || splitOverlay == null) return@safeUi
                     if (created.isEmpty()) {
                         toast("Split failed — check the file and try again")
                     } else {
-                        showSplitResults(created)
+                        // (P-H10): a partial split says so on the
+                        // results screen instead of showing fewer
+                        // files with no warning.
+                        val warning = if (failed > 0) {
+                            "Some parts could not be split — ${created.size} file(s) created, $failed failed"
+                        } else ""
+                        showSplitResults(created, warning)
                     }
                 }
             } catch (_: Throwable) {
-                safeUi { toast("Split failed — check the file and try again") }
+                safeUi { if (jobAlive(job)) toast("Split failed — check the file and try again") }
             }
         }.start()
     }
@@ -2716,7 +3045,7 @@ class PdfToolsActivity : AppCompatActivity() {
      * multiple select) — "Save Selected" saves only the ticked
      * files, "Save all" saves every file. View opens through
      * FileProvider and never saves. */
-    private fun showSplitResults(files: List<File>) {
+    private fun showSplitResults(files: List<File>, warning: String = "") {
         val root = splitOverlay as? LinearLayout ?: return
         root.removeAllViews()
         splitResultFiles = files.toMutableList()
@@ -2754,6 +3083,18 @@ class PdfToolsActivity : AppCompatActivity() {
             ).apply { topMargin = dp(12) }
         }
         root.addView(countLine)
+        // (P-H10): a partial split warns here, under the count.
+        if (warning.isNotBlank()) {
+            val warnLine = TextView(this).apply {
+                text = warning
+                textSize = 13f
+                setTextColor(Color.parseColor("#B45309"))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(4) }
+            }
+            root.addView(warnLine)
+        }
 
         val scroll = android.widget.ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -2911,6 +3252,8 @@ class PdfToolsActivity : AppCompatActivity() {
 
     /** v0.1.193: save only the ticked Split results. */
     private fun saveSplitSelected() {
+        // (P-M15): double-tap guard.
+        if (savingSplit) return
         if (splitResultSelected.isEmpty()) {
             toast("Tap a file to select it first")
             return
@@ -2920,6 +3263,7 @@ class PdfToolsActivity : AppCompatActivity() {
             toast("Tap a file to select it first")
             return
         }
+        savingSplit = true
         Thread {
             try {
                 var saved = 0
@@ -2927,24 +3271,34 @@ class PdfToolsActivity : AppCompatActivity() {
                     if (publishPdfUri(file) != null) saved++
                 }
                 safeUi {
+                    savingSplit = false
                     if (saved > 0) {
+                        // (P-H10): a partial save says how many
+                        // failed instead of reporting clean success.
+                        val failed = chosen.size - saved
                         dismissSplitOverlay()
-                        toast("Done — $saved file(s) saved to Documents/Hakunaa")
+                        toast(
+                            if (failed > 0) "Saved $saved of ${chosen.size} file(s) — $failed failed"
+                            else "Done — $saved file(s) saved to Documents/Hakunaa"
+                        )
                     } else {
                         toast("Save failed — try again")
                     }
                 }
             } catch (_: Throwable) {
-                safeUi { toast("Save failed — try again") }
+                safeUi { savingSplit = false; toast("Save failed — try again") }
             }
         }.start()
     }
 
     private fun saveSplitAll() {
+        // (P-M15): double-tap guard (shared with Save Selected).
+        if (savingSplit) return
         if (splitResultFiles.isEmpty()) {
             toast("Nothing to save")
             return
         }
+        savingSplit = true
         Thread {
             try {
                 var saved = 0
@@ -2952,21 +3306,33 @@ class PdfToolsActivity : AppCompatActivity() {
                     if (publishPdfUri(file) != null) saved++
                 }
                 safeUi {
+                    savingSplit = false
                     if (saved > 0) {
+                        // (P-H10): a partial save says how many
+                        // failed instead of reporting clean success.
+                        val failed = splitResultFiles.size - saved
                         dismissSplitOverlay()
-                        toast("Done — $saved file(s) saved to Documents/Hakunaa")
+                        toast(
+                            if (failed > 0) "Saved $saved of ${splitResultFiles.size} file(s) — $failed failed"
+                            else "Done — $saved file(s) saved to Documents/Hakunaa"
+                        )
                     } else {
                         toast("Save failed — try again")
                     }
                 }
             } catch (_: Throwable) {
-                safeUi { toast("Save failed — try again") }
+                safeUi { savingSplit = false; toast("Save failed — try again") }
             }
         }.start()
     }
 
     private fun dismissSplitOverlay() {
         val overlay = splitOverlay ?: return
+        // (P-H3/P-M6a/P-M1): same as dismissGenericOverlay.
+        cancelPdfJobs()
+        releaseToolInputs()
+        currentToolKey = null
+        currentToolInput = null
         findViewById<ViewGroup>(android.R.id.content).removeView(overlay)
         splitOverlay = null
         for (f in splitResultFiles) {
@@ -3003,6 +3369,9 @@ class PdfToolsActivity : AppCompatActivity() {
      */
     private fun showLosslessScreen(input: File) {
         if (losslessOverlay != null) return
+        trackToolInput(input)
+        currentToolKey = "lossless"
+        currentToolInput = input
         losslessResultFile = null
         losslessPreviewBitmap = null
         val before = input.length()
@@ -3127,6 +3496,9 @@ class PdfToolsActivity : AppCompatActivity() {
         findViewById<ViewGroup>(android.R.id.content).addView(root)
         losslessOverlay = root
 
+        // (P-H3): an abandoned Lossless job must not paint its
+        // result card after the user left.
+        val job = startPdfJob()
         Thread {
             try {
                 val thumb = PdfTools.renderFirstPageThumb(input, 480)
@@ -3134,7 +3506,7 @@ class PdfToolsActivity : AppCompatActivity() {
                 val out = File(hakunaaCacheDir(), "hakunaa_compressed_${System.currentTimeMillis()}.pdf")
                 val savedBytes = PdfTools.compressLossless(input, out)
                 safeUi {
-                    if (losslessOverlay == null) return@safeUi
+                    if (!jobAlive(job) || losslessOverlay == null) return@safeUi
                     if (thumb != null) {
                         losslessPreviewBitmap = thumb
                         preview.setImageBitmap(thumb)
@@ -3178,7 +3550,12 @@ class PdfToolsActivity : AppCompatActivity() {
                             }
                             alreadyBox.addView(tvTitle)
                             val tvWhy = TextView(this).apply {
-                                text = "Lossless checked this PDF and found nothing left to squeeze:"
+                                // (P-M9): the old wording asserted
+                                // three specific reasons that were
+                                // never proven — a 0-byte saving can
+                                // also be re-save overhead beating a
+                                // real saving. Say only what is known.
+                                text = "Lossless checked this PDF and found nothing more it could squeeze without losing quality:"
                                 textSize = 13f
                                 setTextColor(getColor(R.color.hakunaa_text_secondary))
                                 gravity = Gravity.CENTER
@@ -3189,7 +3566,7 @@ class PdfToolsActivity : AppCompatActivity() {
                             }
                             alreadyBox.addView(tvWhy)
                             val tvBullets = TextView(this).apply {
-                                text = "• Images already compressed\n• Content streams already packed\n• Metadata already minimal"
+                                text = "• Nothing more could be squeezed losslessly"
                                 textSize = 13f
                                 setTextColor(getColor(R.color.hakunaa_text))
                                 gravity = Gravity.START
@@ -3224,7 +3601,7 @@ class PdfToolsActivity : AppCompatActivity() {
                 }
             } catch (_: Throwable) {
                 safeUi {
-                    if (losslessOverlay != null) {
+                    if (jobAlive(job) && losslessOverlay != null) {
                         resultBox.removeAllViews()
                         tvStatus.text = "Compress failed — check the file and try again"
                         resultBox.addView(tvStatus)
@@ -3291,7 +3668,9 @@ class PdfToolsActivity : AppCompatActivity() {
                     try {
                         val savedUri = publishPdfUri(result)
                         safeUi {
-                            if (savedUri != null) {
+                            if (savedUri != null && losslessOverlay == null) {
+                                toast("Saved to Documents/Hakunaa")
+                            } else if (savedUri != null) {
                                 dismissLosslessOverlay()
                                 showSavedPdfDialog(result, savedUri)
                             } else {
@@ -3311,6 +3690,11 @@ class PdfToolsActivity : AppCompatActivity() {
 
     private fun dismissLosslessOverlay() {
         val overlay = losslessOverlay ?: return
+        // (P-H3/P-M6a/P-M1): same as dismissGenericOverlay.
+        cancelPdfJobs()
+        releaseToolInputs()
+        currentToolKey = null
+        currentToolInput = null
         findViewById<ViewGroup>(android.R.id.content).removeView(overlay)
         losslessOverlay = null
         losslessPreviewBitmap?.recycle()
@@ -3360,6 +3744,9 @@ class PdfToolsActivity : AppCompatActivity() {
     // PdfTools.rotatePages (new in v0.1.258).
     // ------------------------------------------------------------------
     private fun showRotateScreen(input: File, total: Int) {
+        trackToolInput(input)
+        currentToolKey = "rotate"
+        currentToolInput = input
         var mode = 0 // 0 all pages, 1 every single page
         var allDegrees = 0
         val pageRotations = IntArray(total) { 0 }
@@ -3535,6 +3922,10 @@ class PdfToolsActivity : AppCompatActivity() {
             return Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
         }
         fun setPageRotation(idx: Int, delta: Int) {
+            // C-2 (2026-12-06): a tap on a detached/recycled
+            // holder used to index pageRotations out of bounds
+            // and crash the UI thread — ignore it.
+            if (idx !in pageRotations.indices) return
             pageRotations[idx] = ((pageRotations[idx] + delta) % 360 + 360) % 360
             val base = thumbBase[idx]
             if (base != null) {
@@ -3671,8 +4062,17 @@ class PdfToolsActivity : AppCompatActivity() {
                 }
                 card.addView(tvPage)
                 val holder = RotateVH(card, iv, badge, tvPage)
-                btnLeft.setOnClickListener { setPageRotation(holder.bindingAdapterPosition, -90) }
-                btnRight.setOnClickListener { setPageRotation(holder.bindingAdapterPosition, 90) }
+                // C-2 (2026-12-06): NO_POSITION guard — the
+                // neighbouring adapters already do this; Rotate
+                // was the outlier. setPageRotation guards too.
+                btnLeft.setOnClickListener {
+                    val pos = holder.bindingAdapterPosition
+                    if (pos != RecyclerView.NO_POSITION) setPageRotation(pos, -90)
+                }
+                btnRight.setOnClickListener {
+                    val pos = holder.bindingAdapterPosition
+                    if (pos != RecyclerView.NO_POSITION) setPageRotation(pos, 90)
+                }
                 return holder
             }
             override fun onBindViewHolder(holder: RotateVH, position: Int) {
@@ -3742,11 +4142,13 @@ class PdfToolsActivity : AppCompatActivity() {
                     return@toolBottomRow
                 }
                 status.text = "Rotating all pages by $allDegrees°…"
+                val job = startPdfJob()
                 Thread {
                     try {
                         val out = File(hakunaaCacheDir(), "hakunaa_rotated_${System.currentTimeMillis()}.pdf")
                         val ok = PdfTools.rotate(input, out, allDegrees, null)
                         safeUi {
+                            if (!jobAlive(job) || genericOverlay == null) return@safeUi
                             if (ok) {
                                 // v0.1.193: NO direct save — preview /
                                 // result screen first; only its Save
@@ -3771,11 +4173,13 @@ class PdfToolsActivity : AppCompatActivity() {
                 }
                 val count = rotations.size
                 status.text = "Rotating $count page(s)…"
+                val job = startPdfJob()
                 Thread {
                     try {
                         val out = File(hakunaaCacheDir(), "hakunaa_rotated_${System.currentTimeMillis()}.pdf")
                         val ok = PdfTools.rotatePages(input, out, rotations)
                         safeUi {
+                            if (!jobAlive(job) || genericOverlay == null) return@safeUi
                             if (ok) {
                                 showPdfResultScreen("Rotate PDF", out, total, "Rotated $count page(s)")
                             } else {
@@ -3808,6 +4212,9 @@ class PdfToolsActivity : AppCompatActivity() {
     // Now: preview with a LIVE watermark overlay, text input,
     // position, opacity slider, size, colour, rotation and pages.
     private fun showWatermarkScreen(input: File, total: Int) {
+        trackToolInput(input)
+        currentToolKey = "watermark"
+        currentToolInput = input
         var position = 0 // 0 diagonal centre, 1 centre, 2 top, 3 bottom
         var opacity = 0.35f
         var fontSize = 48f
@@ -4007,16 +4414,19 @@ class PdfToolsActivity : AppCompatActivity() {
                 toPage = to
             )
             status.text = "Adding watermark…"
+            val job = startPdfJob()
             Thread {
                 try {
                     val out = File(hakunaaCacheDir(), "hakunaa_watermarked_${System.currentTimeMillis()}.pdf")
-                    val ok = PdfTools.watermark(input, out, text, opts)
+                    // (P-M8): the real stamped count, not the
+                    // assumed range size (to - from + 1).
+                    val stamped = PdfTools.watermark(input, out, text, opts)
                     safeUi {
-                        if (ok) {
+                        if (!jobAlive(job) || genericOverlay == null) return@safeUi
+                        if (stamped > 0) {
                             // v0.1.193: NO direct save — preview /
                             // result screen first; only its Save
                             // button publishes.
-                            val stamped = to - from + 1
                             showPdfResultScreen(
                                 "Watermark", out, total,
                                 "Watermark on $stamped page(s)"
@@ -4026,7 +4436,7 @@ class PdfToolsActivity : AppCompatActivity() {
                         }
                     }
                 } catch (_: Throwable) {
-                    safeUi { status.text = "Watermark failed — check the file and try again" }
+                    safeUi { if (jobAlive(job)) status.text = "Watermark failed — check the file and try again" }
                 }
             }.start()
         })
@@ -4040,7 +4450,7 @@ class PdfToolsActivity : AppCompatActivity() {
                 val info = PdfTools.pageInfo(input, 0)
                 safeUi {
                     if (info == null) toast("Could not open this PDF")
-                    else showPageNumbersScreen(input, info.first)
+                    else showPageNumbersScreen(input, info.first, info.second, info.third)
                 }
             }.start()
         }
@@ -4055,7 +4465,13 @@ class PdfToolsActivity : AppCompatActivity() {
     // verification; this screen adds position, format, size, colour,
     // cover skip, start number and page range, plus a live preview
     // of how the number will look.
-    private fun showPageNumbersScreen(input: File, total: Int) {
+    // (P-H2): the paper aspect comes from the caller, which already
+    // loaded pageInfo at pick time — the old code loaded the whole
+    // document AGAIN synchronously on the UI thread here.
+    private fun showPageNumbersScreen(input: File, total: Int, pageW: Float = 0f, pageH: Float = 0f) {
+        trackToolInput(input)
+        currentToolKey = "pagenumbers"
+        currentToolInput = input
         var format = 2 // 0 "1", 1 "Page 1", 2 "Page 1 of 10"
         var vPos = 1 // 0 top, 1 bottom
         var hPos = 1 // 0 left, 1 centre, 2 right
@@ -4088,11 +4504,9 @@ class PdfToolsActivity : AppCompatActivity() {
         // matches the REAL page's aspect ratio (from
         // PdfTools.pageInfo), 200dp wide, height = width x ratio
         // (A4 = 283dp), capped at 300dp tall, centred.
-        val pageRatio = try {
-            val info = PdfTools.pageInfo(input, 0)
-            if (info != null && info.second > 0f) info.third / info.second
-            else 297f / 210f // A4 fallback
-        } catch (_: Throwable) { 297f / 210f }
+        // (P-H2): aspect from the already-known page size — no
+        // document load on the UI thread.
+        val pageRatio = if (pageW > 0f && pageH > 0f) pageH / pageW else 297f / 210f // A4 fallback
         var paperW = 200
         var paperH = (paperW * pageRatio).toInt()
         if (paperH > 300) {
@@ -4269,11 +4683,13 @@ class PdfToolsActivity : AppCompatActivity() {
                 toPage = to
             )
             status.text = "Adding page numbers…"
+            val job = startPdfJob()
             Thread {
                 try {
                     val out = File(hakunaaCacheDir(), "hakunaa_numbered_${System.currentTimeMillis()}.pdf")
                     val ok = PdfTools.pageNumbers(input, out, opts)
                     safeUi {
+                        if (!jobAlive(job) || genericOverlay == null) return@safeUi
                         if (ok) {
                             // v0.1.193: NO direct save — preview /
                             // result screen first; only its Save
@@ -4286,7 +4702,7 @@ class PdfToolsActivity : AppCompatActivity() {
                         }
                     }
                 } catch (_: Throwable) {
-                    safeUi { status.text = "Page numbers failed — check the file and try again" }
+                    safeUi { if (jobAlive(job)) status.text = "Page numbers failed — check the file and try again" }
                 }
             }.start()
         })
@@ -4316,6 +4732,9 @@ class PdfToolsActivity : AppCompatActivity() {
     // save, the professional Saved dialog (not a toast).
     private fun showExtractImagesScreen(input: File, total: Int) {
         val root = newToolOverlay("Extract Images")
+        trackToolInput(input)
+        currentToolKey = "extract"
+        currentToolInput = input
         root.addView(toolFileLine("${input.name} • $total page(s)"))
         val preview = toolPreviewBox()
         root.addView(preview)
@@ -4410,12 +4829,16 @@ class PdfToolsActivity : AppCompatActivity() {
         val btnBack = popupPillButton("Back", false) { attemptLeavePdf { dismissGenericOverlay() } }.apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f).apply { marginEnd = dp(8) }
         }
+        // (P-M15): double-tap guard for this save too.
+        var savingImages = false
         btnSave = popupPillButton("Save images", true) {
+            if (savingImages) return@popupPillButton
             val chosen = extracted.filter { it.selected }
             if (chosen.isEmpty()) {
                 toast("Tick at least one image to save")
                 return@popupPillButton
             }
+            savingImages = true
             status.text = "Saving ${chosen.size} image(s)…"
             Thread {
                 try {
@@ -4438,14 +4861,19 @@ class PdfToolsActivity : AppCompatActivity() {
                     }
                     safeUi {
                         if (published > 0 && firstUri != null && firstFile != null) {
+                            // (P-H10): a partial save says how many
+                            // failed instead of reporting clean success.
+                            val failed = chosen.size - published
                             dismissGenericOverlay()
                             SavedDialog.show(this@PdfToolsActivity, firstFile, firstUri, ImageCompressor.formatOf(firstFile), thumbFile = firstFile, accentRes = R.color.hakunaa_blue)
+                            if (failed > 0) toast("Saved $published of ${chosen.size} image(s) — $failed failed")
                         } else {
+                            savingImages = false
                             status.text = "Save failed — check the file and try again"
                         }
                     }
                 } catch (_: Throwable) {
-                    safeUi { status.text = "Save failed — check the file and try again" }
+                    safeUi { savingImages = false; status.text = "Save failed — check the file and try again" }
                 }
             }.start()
         }.apply {
@@ -4455,10 +4883,19 @@ class PdfToolsActivity : AppCompatActivity() {
         bottomRow.addView(btnSave)
         root.addView(bottomRow)
         // Extract on open, then fill the grid (all selected).
+        // (P-H3): an abandoned extract must not fill the grid
+        // after the user left.
+        val job = startPdfJob()
         Thread {
             try {
                 val outDir = File(hakunaaCacheDir(), "images_${System.currentTimeMillis()}").apply { mkdirs() }
+                // (P-M12): null = the PDF could not be read at all
+                // (corrupt/locked) — not "no images found".
                 val created = PdfTools.extractImages(input, outDir)
+                    ?: run {
+                        safeUi { if (jobAlive(job)) status.text = "Couldn't read this PDF" }
+                        return@Thread
+                    }
                 val items = mutableListOf<ExtractedImage>()
                 for (file in created) {
                     try {
@@ -4474,6 +4911,7 @@ class PdfToolsActivity : AppCompatActivity() {
                     } catch (_: Throwable) { }
                 }
                 safeUi {
+                    if (!jobAlive(job)) return@safeUi
                     if (genericOverlay !== root) {
                         // v0.1.260 (audit M-P3): the user already
                         // left this screen (or opened another tool)
@@ -4526,6 +4964,9 @@ class PdfToolsActivity : AppCompatActivity() {
     private fun showPdfToJpgScreen(input: File, total: Int) {
         var dpi = 150f
         val root = newToolOverlay("PDF to JPG")
+        trackToolInput(input)
+        currentToolKey = "jpg"
+        currentToolInput = input
         root.addView(toolFileLine("${input.name} • $total page(s)"))
         val preview = toolPreviewBox()
         root.addView(preview)
@@ -4548,11 +4989,13 @@ class PdfToolsActivity : AppCompatActivity() {
         body.addView(status)
         root.addView(toolBottomRow("Convert") {
             status.text = "Converting $total page(s) to JPG…"
+            val job = startPdfJob()
             Thread {
                 try {
                     val outDir = File(hakunaaCacheDir(), "jpg_${System.currentTimeMillis()}").apply { mkdirs() }
                     val created = PdfTools.pdfToJpg(input, outDir, dpi)
                     safeUi {
+                        if (!jobAlive(job) || genericOverlay == null) return@safeUi
                         if (created.isEmpty()) {
                             status.text = "PDF to JPG failed — check the file and try again"
                         } else {
@@ -4598,11 +5041,15 @@ class PdfToolsActivity : AppCompatActivity() {
             val n = images.count { it.selected }
             btnSaveSelected?.text = if (images.isEmpty()) "Save Selected" else "Save $n image${if (n == 1) "" else "s"}"
         }
+        // (P-M15): double-tap guard for this save too.
+        var savingJpg = false
         fun saveJpgFiles(chosen: List<JpgImage>) {
+            if (savingJpg) return
             if (chosen.isEmpty()) {
                 toast("Tick at least one image to save")
                 return
             }
+            savingJpg = true
             status.text = "Saving ${chosen.size} image(s)…"
             Thread {
                 try {
@@ -4625,14 +5072,19 @@ class PdfToolsActivity : AppCompatActivity() {
                     }
                     safeUi {
                         if (published > 0 && firstUri != null && firstFile != null) {
+                            // (P-H10): a partial save says how many
+                            // failed instead of reporting clean success.
+                            val failed = chosen.size - published
                             dismissGenericOverlay()
                             SavedDialog.show(this@PdfToolsActivity, firstFile, firstUri, ImageCompressor.formatOf(firstFile), thumbFile = firstFile, accentRes = R.color.hakunaa_blue)
+                            if (failed > 0) toast("Saved $published of ${chosen.size} image(s) — $failed failed")
                         } else {
+                            savingJpg = false
                             status.text = "Save failed — check the file and try again"
                         }
                     }
                 } catch (_: Throwable) {
-                    safeUi { status.text = "Save failed — check the file and try again" }
+                    safeUi { savingJpg = false; status.text = "Save failed — check the file and try again" }
                 }
             }.start()
         }
@@ -4738,10 +5190,16 @@ class PdfToolsActivity : AppCompatActivity() {
         bottomRow.addView(btnDone)
         root.addView(bottomRow)
         // Decode the converted pages into thumbnails (sampled).
+        // (P-H7): bitmaps are added to genericOverlayBitmaps on
+        // the UI thread, inside safeUi — the old code added them
+        // on this worker thread while dismissGenericOverlay
+        // iterated the same list on the UI thread.
+        val job = startPdfJob()
         Thread {
             try {
                 val items = mutableListOf<JpgImage>()
                 for (file in files) {
+                    if (!jobAlive(job)) return@Thread
                     try {
                         val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
                         android.graphics.BitmapFactory.decodeFile(file.absolutePath, bounds)
@@ -4750,12 +5208,20 @@ class PdfToolsActivity : AppCompatActivity() {
                         val bmpOpts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
                         val bmp = android.graphics.BitmapFactory.decodeFile(file.absolutePath, bmpOpts)
                         if (bmp != null) {
-                            genericOverlayBitmaps.add(bmp)
                             items.add(JpgImage(file, bmp))
                         }
                     } catch (_: Throwable) { }
                 }
                 safeUi {
+                    if (!jobAlive(job) || genericOverlay == null) {
+                        // (P-M14): the screen is gone — recycle the
+                        // decoded bitmaps instead of leaking them.
+                        for (item in items) {
+                            try { item.bitmap.recycle() } catch (_: Throwable) { }
+                        }
+                        return@safeUi
+                    }
+                    for (item in items) genericOverlayBitmaps.add(item.bitmap)
                     images.addAll(items)
                     adapter.notifyDataSetChanged()
                     updateSaveButton()
@@ -4766,7 +5232,7 @@ class PdfToolsActivity : AppCompatActivity() {
                     }
                 }
             } catch (_: Throwable) {
-                safeUi { status.text = "PDF to JPG failed — check the file and try again" }
+                safeUi { if (jobAlive(job)) status.text = "PDF to JPG failed — check the file and try again" }
             }
         }.start()
     }
@@ -4774,11 +5240,21 @@ class PdfToolsActivity : AppCompatActivity() {
 
 
     private fun protectUnlockPdf() {
-        pickPdfThen { input ->
+        // C-1: allowLocked — a locked file IS this tool's input.
+        pickPdfThen(allowLocked = true) { input ->
             Thread {
-                val info = PdfTools.pageInfo(input, 0)
+                // C-1 (2026-12-06): a locked PDF can never pass
+                // pageInfo — PDDocument.load throws
+                // InvalidPasswordException, which pageInfo swallows
+                // as null — so the screen never opened and Unlock
+                // was dead. Check locked FIRST: a locked file opens
+                // the screen with an unknown page count; a corrupt
+                // (not locked) file still fails with the toast.
+                val locked = PdfTools.isLocked(input)
+                val info = if (locked) null else PdfTools.pageInfo(input, 0)
                 safeUi {
-                    if (info == null) toast("Could not open this PDF")
+                    if (locked) showProtectUnlockScreen(input, 0, locked = true)
+                    else if (info == null) toast("Could not open this PDF")
                     else showProtectUnlockScreen(input, info.first)
                 }
             }.start()
@@ -4791,8 +5267,15 @@ class PdfToolsActivity : AppCompatActivity() {
     // tool screen shows the preview, two professional option cards
     // (Protect / Unlock, each with its icon + what it does), and
     // the password field lives inside the screen.
-    private fun showProtectUnlockScreen(input: File, total: Int) {
-        var mode = 0 // 0 protect, 1 unlock
+    private fun showProtectUnlockScreen(input: File, total: Int, locked: Boolean = false) {
+        trackToolInput(input)
+        currentToolKey = "protect"
+        currentToolInput = input
+        // C-1 (2026-12-06): a locked PDF opens with an unknown
+        // page count (total = 0) — Unlock is the mode that makes
+        // sense for it, and the header says so instead of
+        // claiming "0 page(s)".
+        var mode = if (locked) 1 else 0 // 0 protect, 1 unlock
         // btnAction is the bottom Save button, created after the
         // option cards — declare it up front.
         var btnAction: TextView? = null
@@ -4800,7 +5283,7 @@ class PdfToolsActivity : AppCompatActivity() {
         // v0.1.198 Fix 3a: block screenshots on this screen only
         // (password visible here). Cleared in dismissGenericOverlay.
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
-        root.addView(toolFileLine("${input.name} • $total page(s)"))
+        root.addView(toolFileLine(if (locked) "${input.name} • Locked PDF" else "${input.name} • $total page(s)"))
         val preview = toolPreviewBox()
         root.addView(preview)
         loadToolPreview(preview, input)
@@ -5035,49 +5518,58 @@ class PdfToolsActivity : AppCompatActivity() {
 
     private fun runProtect(input: File, password: String, total: Int) {
         toast("Protecting PDF…")
+        val job = startPdfJob()
         Thread {
             try {
                 // v0.1.260 (audit L-P10): an already-locked PDF
                 // used to fail with a generic "Protect failed" —
                 // say so accurately instead.
                 if (PdfTools.isLocked(input)) {
-                    safeUi { toast("This PDF is already locked") }
+                    safeUi { if (jobAlive(job)) toast("This PDF is already locked") }
                     return@Thread
                 }
                 val out = File(hakunaaCacheDir(), "hakunaa_protected_${System.currentTimeMillis()}.pdf")
                 val ok = PdfTools.protect(input, out, password)
                 safeUi {
+                    if (!jobAlive(job) || genericOverlay == null) return@safeUi
                     // v0.1.193: NO direct save — preview/result
                     // screen first; only its Save button publishes.
                     if (ok) showPdfResultScreen("Protect / Unlock", out, total, "Protected — a password is set")
                     else toast("Protect failed — check the file and try again")
                 }
             } catch (_: Throwable) {
-                safeUi { toast("Protect failed — check the file and try again") }
+                safeUi { if (jobAlive(job)) toast("Protect failed — check the file and try again") }
             }
         }.start()
     }
 
     private fun runUnlock(input: File, password: String, total: Int) {
         toast("Unlocking PDF…")
+        val job = startPdfJob()
         Thread {
             try {
                 // v0.1.260 (audit L-P10): unlocking a never-locked
                 // PDF used to report success — say so accurately.
                 if (!PdfTools.isLocked(input)) {
-                    safeUi { toast("This PDF is not locked") }
+                    safeUi { if (jobAlive(job)) toast("This PDF is not locked") }
                     return@Thread
                 }
                 val out = File(hakunaaCacheDir(), "hakunaa_unlocked_${System.currentTimeMillis()}.pdf")
                 val ok = PdfTools.unlock(input, out, password)
+                // C-1 (2026-12-06): a locked input opened with an
+                // unknown page count (total = 0) — read the real
+                // count from the unlocked output so the result
+                // screen does not claim "0 page(s)".
+                val shownTotal = if (ok && total <= 0) PdfTools.pageInfo(out, 0)?.first ?: 0 else total
                 safeUi {
+                    if (!jobAlive(job) || genericOverlay == null) return@safeUi
                     // v0.1.193: NO direct save — preview/result
                     // screen first; only its Save button publishes.
-                    if (ok) showPdfResultScreen("Protect / Unlock", out, total, "Unlocked — password removed")
+                    if (ok) showPdfResultScreen("Protect / Unlock", out, shownTotal, "Unlocked — password removed")
                     else toast("Unlock failed — wrong password or file not locked")
                 }
             } catch (_: Throwable) {
-                safeUi { toast("Unlock failed — wrong password or file not locked") }
+                safeUi { if (jobAlive(job)) toast("Unlock failed — wrong password or file not locked") }
             }
         }.start()
     }
@@ -5104,8 +5596,15 @@ class PdfToolsActivity : AppCompatActivity() {
     private fun showOrganizeScreen(input: File, total: Int) {
         val items = (0 until total).map { PdfTools.PageRef(input, it, 0) }.toMutableList()
         val root = newToolOverlay("Organize PDF")
+        trackToolInput(input)
+        currentToolKey = "organize"
+        currentToolInput = input
         val fileLine = toolFileLine("${input.name} • $total page(s)")
         root.addView(fileLine)
+        // (P-H5): the rebuilt PDF is made of Form XObjects — warn
+        // BEFORE the user runs it, instead of silently dropping
+        // annotations, links and form fields.
+        root.addView(toolExplain("Note: annotations, links and form fields are not kept in the rebuilt PDF."))
         fun refreshFileLine() {
             fileLine.text = "${input.name} • ${items.size} page(s)"
         }
@@ -5142,7 +5641,10 @@ class PdfToolsActivity : AppCompatActivity() {
         }
         actionRow.addView(actionPill("Delete") {
             val sel = adapter.selected.sortedDescending()
-            for (pos in sel) items.removeAt(pos)
+            for (pos in sel) {
+                adapter.evictThumb(items[pos])
+                items.removeAt(pos)
+            }
             adapter.selected.clear()
             adapter.notifyDataSetChanged()
             refreshFileLine()
@@ -5167,6 +5669,10 @@ class PdfToolsActivity : AppCompatActivity() {
             val sel = adapter.selected.sorted()
             for (pos in sel) {
                 val old = items[pos]
+                // (LOW): evict the old rotation's thumbnail, or
+                // every Rotate tap adds a bitmap that lives until
+                // the screen is dismissed.
+                adapter.evictThumb(old)
                 items[pos] = old.copy(rotation = (old.rotation + 90) % 360)
             }
             adapter.selected.clear()
@@ -5199,6 +5705,7 @@ class PdfToolsActivity : AppCompatActivity() {
                             if (info == null) {
                                 toast("Could not open that PDF")
                             } else {
+                                trackToolInput(file)
                                 val start = items.size
                                 for (i in 0 until info.first) {
                                     items.add(PdfTools.PageRef(file, i, 0))
@@ -5250,12 +5757,14 @@ class PdfToolsActivity : AppCompatActivity() {
                 return@toolBottomRow
             }
             status.text = "Building organized PDF…"
+            val job = startPdfJob()
             Thread {
                 try {
                     val out = File(hakunaaCacheDir(), "hakunaa_organized_${System.currentTimeMillis()}.pdf")
                     val ok = PdfTools.rebuildPages(items, out)
                     val pageCount = items.size
                     safeUi {
+                        if (!jobAlive(job) || genericOverlay == null) return@safeUi
                         if (ok) {
                             // v0.1.258: NO direct save — show the
                             // 3-result screen (Original / Compressed
@@ -5447,7 +5956,10 @@ class PdfToolsActivity : AppCompatActivity() {
                 try {
                     val savedUri = publishPdfUri(toSave)
                     safeUi {
-                        if (savedUri != null) {
+                        if (savedUri != null && genericOverlay == null) {
+                            saving = false
+                            toast("Saved to Documents/Hakunaa")
+                        } else if (savedUri != null) {
                             dismissGenericOverlay()
                             showSavedPdfDialog(toSave, savedUri)
                         } else {
@@ -5464,48 +5976,59 @@ class PdfToolsActivity : AppCompatActivity() {
             }.start()
         })
         // Build Compressed (150/82) + Small (100/70) in the
-        // background, then show the 3 rows. A variant that fails
-        // to compress falls back to the Original file, so the
-        // row still appears with its real size.
+        // background, then show the rows. (P-H6): a variant row
+        // appears ONLY when the variant is actually smaller —
+        // compressSmart can make a file BIGGER, and the old
+        // fallback showed the Original under the "Compressed" /
+        // "Small" label.
+        val job = startPdfJob()
         Thread {
             val ts = System.currentTimeMillis()
             val compFile = File(hakunaaCacheDir(), "hakunaa_organized_comp_$ts.pdf")
             val smallFile = File(hakunaaCacheDir(), "hakunaa_organized_small_$ts.pdf")
             val compOk = try {
                 PdfTools.compressSmart(original, compFile, 150, 0.82f) >= 0 &&
-                    compFile.exists() && compFile.length() > 0
+                    compFile.exists() && compFile.length() > 0 &&
+                    compFile.length() < original.length()
             } catch (_: Throwable) { false }
-            safeUi { progressBar.progress = 1 }
+            if (!compOk) { try { compFile.delete() } catch (_: Throwable) { } }
+            safeUi { if (jobAlive(job)) progressBar.progress = 1 }
             val smallOk = try {
                 PdfTools.compressSmart(original, smallFile, 100, 0.70f) >= 0 &&
-                    smallFile.exists() && smallFile.length() > 0
+                    smallFile.exists() && smallFile.length() > 0 &&
+                    smallFile.length() < original.length()
             } catch (_: Throwable) { false }
+            if (!smallOk) { try { smallFile.delete() } catch (_: Throwable) { } }
             safeUi {
+                if (!jobAlive(job) || genericOverlay == null) return@safeUi
                 progressBar.progress = 2
                 progressBox.visibility = View.GONE
-                val comp = if (compOk) compFile else original
-                val small = if (smallOk) smallFile else original
-                // v0.1.260 (audit L-P9): a failed variant falls back
-                // to the Original file, so the list could hold the
-                // same file 2–3× — dedupe by path.
-                organizeResultFiles = listOf(original, comp, small)
-                    .distinctBy { it.absolutePath }
+                // Only real variants get rows — Original is always
+                // row 0; the rest follow in order.
+                organizeResultFiles = listOf(original) +
+                    (if (compOk) listOf(compFile) else emptyList()) +
+                    (if (smallOk) listOf(smallFile) else emptyList())
                 val pages = "$pageCount page(s)"
+                var rowIdx = 0
                 resultsBox.addView(buildOrganizeRow(
                     "Original",
                     "${FileUtils.formatSize(original.length())}  •  $pages",
-                    original, 0
+                    original, rowIdx++
                 ))
-                resultsBox.addView(buildOrganizeRow(
-                    "Compressed",
-                    "${FileUtils.formatSize(comp.length())}  •  $pages${savedPercentText(comp)}",
-                    comp, 1
-                ))
-                resultsBox.addView(buildOrganizeRow(
-                    "Small",
-                    "${FileUtils.formatSize(small.length())}  •  $pages${savedPercentText(small)}",
-                    small, 2
-                ))
+                if (compOk) {
+                    resultsBox.addView(buildOrganizeRow(
+                        "Compressed",
+                        "${FileUtils.formatSize(compFile.length())}  •  $pages${savedPercentText(compFile)}",
+                        compFile, rowIdx++
+                    ))
+                }
+                if (smallOk) {
+                    resultsBox.addView(buildOrganizeRow(
+                        "Small",
+                        "${FileUtils.formatSize(smallFile.length())}  •  $pages${savedPercentText(smallFile)}",
+                        smallFile, rowIdx++
+                    ))
+                }
                 refreshSelection()
             }
         }.start()
@@ -5697,7 +6220,10 @@ private fun deletePagesPdf() {
                 try {
                     val savedUri = publishPdfUri(toSave)
                     safeUi {
-                        if (savedUri != null) {
+                        if (savedUri != null && genericOverlay == null) {
+                            saving = false
+                            toast("Saved to Documents/Hakunaa")
+                        } else if (savedUri != null) {
                             dismissGenericOverlay()
                             showSavedPdfDialog(toSave, savedUri)
                         } else {
@@ -5714,47 +6240,55 @@ private fun deletePagesPdf() {
             }.start()
         })
         // Build Compressed (150/82) + Small (100/70) in the
-        // background, then show the 3 rows. A variant that fails
-        // to compress falls back to the Original file, so the
-        // row still appears with its real size.
+        // background, then show the rows. (P-H6): same rule as
+        // Organize — a variant row appears ONLY when the variant
+        // is actually smaller than the numbered file.
+        val job = startPdfJob()
         Thread {
             val ts = System.currentTimeMillis()
             val compFile = File(hakunaaCacheDir(), "hakunaa_numbered_comp_$ts.pdf")
             val smallFile = File(hakunaaCacheDir(), "hakunaa_numbered_small_$ts.pdf")
             val compOk = try {
                 PdfTools.compressSmart(numbered, compFile, 150, 0.82f) >= 0 &&
-                    compFile.exists() && compFile.length() > 0
+                    compFile.exists() && compFile.length() > 0 &&
+                    compFile.length() < numbered.length()
             } catch (_: Throwable) { false }
-            safeUi { progressBar.progress = 1 }
+            if (!compOk) { try { compFile.delete() } catch (_: Throwable) { } }
+            safeUi { if (jobAlive(job)) progressBar.progress = 1 }
             val smallOk = try {
                 PdfTools.compressSmart(numbered, smallFile, 100, 0.70f) >= 0 &&
-                    smallFile.exists() && smallFile.length() > 0
+                    smallFile.exists() && smallFile.length() > 0 &&
+                    smallFile.length() < numbered.length()
             } catch (_: Throwable) { false }
+            if (!smallOk) { try { smallFile.delete() } catch (_: Throwable) { } }
             safeUi {
+                if (!jobAlive(job) || genericOverlay == null) return@safeUi
                 progressBar.progress = 2
                 progressBox.visibility = View.GONE
-                val comp = if (compOk) compFile else numbered
-                val small = if (smallOk) smallFile else numbered
-                // v0.1.260 (audit L-P9): same dedupe as Organize —
-                // a failed variant falls back to the numbered file.
-                pageNumbersResultFiles = listOf(numbered, comp, small)
-                    .distinctBy { it.absolutePath }
+                pageNumbersResultFiles = listOf(numbered) +
+                    (if (compOk) listOf(compFile) else emptyList()) +
+                    (if (smallOk) listOf(smallFile) else emptyList())
                 val pages = "$pageCount page(s)"
+                var rowIdx = 0
                 resultsBox.addView(buildPageNumbersRow(
                     "Original",
                     "${FileUtils.formatSize(numbered.length())}  •  $pages",
-                    numbered, 0
+                    numbered, rowIdx++
                 ))
-                resultsBox.addView(buildPageNumbersRow(
-                    "Compressed",
-                    "${FileUtils.formatSize(comp.length())}  •  $pages${savedPercentText(comp)}",
-                    comp, 1
-                ))
-                resultsBox.addView(buildPageNumbersRow(
-                    "Small",
-                    "${FileUtils.formatSize(small.length())}  •  $pages${savedPercentText(small)}",
-                    small, 2
-                ))
+                if (compOk) {
+                    resultsBox.addView(buildPageNumbersRow(
+                        "Compressed",
+                        "${FileUtils.formatSize(compFile.length())}  •  $pages${savedPercentText(compFile)}",
+                        compFile, rowIdx++
+                    ))
+                }
+                if (smallOk) {
+                    resultsBox.addView(buildPageNumbersRow(
+                        "Small",
+                        "${FileUtils.formatSize(smallFile.length())}  •  $pages${savedPercentText(smallFile)}",
+                        smallFile, rowIdx++
+                    ))
+                }
                 refreshSelection()
             }
         }.start()
@@ -5766,6 +6300,9 @@ private fun deletePagesPdf() {
     private fun showDeletePagesScreen(input: File, total: Int) {
         val items = (0 until total).map { PdfTools.PageRef(input, it, 0) }.toMutableList()
         val root = newToolOverlay("Delete Pages")
+        trackToolInput(input)
+        currentToolKey = "delete"
+        currentToolInput = input
         root.addView(toolFileLine("${input.name} • $total page(s)"))
         root.addView(toolExplain("Tap the pages you want to delete. The rest stay exactly as they are."))
         val grid = RecyclerView(this).apply {
@@ -5819,11 +6356,13 @@ private fun deletePagesPdf() {
                 return@popupPillButton
             }
             status.text = "Deleting ${sel.size} page(s)…"
+            val job = startPdfJob()
             Thread {
                 try {
                     val out = File(hakunaaCacheDir(), "hakunaa_deleted_${System.currentTimeMillis()}.pdf")
                     val removed = PdfTools.deletePages(input, out, sel.map { it + 1 }.toSet())
                     safeUi {
+                        if (!jobAlive(job) || genericOverlay == null) return@safeUi
                         if (removed > 0) {
                             // v0.1.193: NO direct save — preview /
                             // result screen first (preview of the
@@ -5871,6 +6410,9 @@ private fun deletePagesPdf() {
     // did everything with just a toast, no screen at all.
     private fun showRepairScreen(input: File, total: Int) {
         val root = newToolOverlay("Repair PDF")
+        trackToolInput(input)
+        currentToolKey = "repair"
+        currentToolInput = input
         root.addView(toolFileLine(
             if (total > 0) "${input.name} • $total page(s)" else input.name
         ))
@@ -5891,12 +6433,14 @@ private fun deletePagesPdf() {
         body.addView(status)
         root.addView(toolBottomRow("Repair") {
             status.text = "Repairing PDF…"
+            val job = startPdfJob()
             Thread {
                 try {
                     val out = File(hakunaaCacheDir(), "hakunaa_repaired_${System.currentTimeMillis()}.pdf")
                     val ok = PdfTools.repair(input, out)
                     val repairedTotal = PdfTools.pageInfo(out, 0)?.first ?: total
                     safeUi {
+                        if (!jobAlive(job) || genericOverlay == null) return@safeUi
                         if (ok) {
                             // v0.1.193: NO direct save — preview /
                             // result screen first; only its Save
@@ -6033,6 +6577,9 @@ private fun deletePagesPdf() {
         var landscape = false
         var fitContent = true
         val root = newToolOverlay("Resize Pages")
+        trackToolInput(input)
+        currentToolKey = "resize"
+        currentToolInput = input
         root.addView(toolFileLine("${input.name} • $total page(s)"))
         // Live preview: the first page rendered once, shown inside
         // a frame whose aspect matches the TARGET size. Changing
@@ -6071,6 +6618,10 @@ private fun deletePagesPdf() {
         }
         root.addView(previewLabel)
         root.addView(toolExplain("Change every page to a new size. Vector and text content stays vector — nothing is rasterised."))
+        // (P-H5): the rebuilt pages are Form XObjects — warn
+        // BEFORE the user runs it, instead of silently dropping
+        // annotations, links and form fields.
+        root.addView(toolExplain("Note: annotations, links and form fields are not kept in the rebuilt PDF."))
         // Original page size (for the before/after label).
         var origW = 0f
         var origH = 0f
@@ -6323,11 +6874,17 @@ private fun deletePagesPdf() {
                 val info = PdfTools.pageInfo(input, 0)
                 val thumb = PdfTools.renderFirstPageThumb(input, 720)
                 safeUi {
+                    if (genericOverlay == null) {
+                        // (P-M14): the screen is gone — recycle
+                        // instead of dropping the bitmap unrecycled.
+                        try { thumb?.recycle() } catch (_: Throwable) { }
+                        return@safeUi
+                    }
                     if (info != null) {
                         origW = info.second
                         origH = info.third
                     }
-                    if (thumb != null && genericOverlay != null) {
+                    if (thumb != null) {
                         genericOverlayBitmaps.add(thumb)
                         previewImg.setImageBitmap(thumb)
                     }
@@ -6352,11 +6909,13 @@ private fun deletePagesPdf() {
                 "Custom ${wMm.toInt()}×${hMm.toInt()}mm"
             } else size.name
             status.text = "Resizing to $label…"
+            val job = startPdfJob()
             Thread {
                 try {
                     val out = File(hakunaaCacheDir(), "hakunaa_resized_${System.currentTimeMillis()}.pdf")
                     val ok = PdfTools.resizePages(input, out, target, fitContent)
                     safeUi {
+                        if (!jobAlive(job) || genericOverlay == null) return@safeUi
                         if (ok) {
                             showPdfResultScreen(
                                 "Resize Pages", out, total,
@@ -6382,6 +6941,9 @@ private fun deletePagesPdf() {
 
     private fun showSmartResults(input: File) {
         if (smartOverlay != null) return
+        trackToolInput(input)
+        currentToolKey = "smart"
+        currentToolInput = input
         smartInput = input
         smartOriginalSize = input.length()
         smartLevelFiles = mutableListOf()
@@ -6573,15 +7135,22 @@ private fun deletePagesPdf() {
         findViewById<ViewGroup>(android.R.id.content).addView(root)
         smartOverlay = root
 
+        // (P-H3): an abandoned Smart job must not paint rows (or
+        // a progress update) after the user left.
+        val job = startPdfJob()
         Thread {
             try {
                 val thumb = PdfTools.renderFirstPageThumb(input, 480)
                 // v0.1.194, Fix 1: show the preview as soon as the
                 // thumb is ready — do not wait for the 5 levels.
                 safeUi {
-                    if (thumb != null && smartOverlay != null) {
+                    if (thumb != null && smartOverlay != null && jobAlive(job)) {
                         smartPreviewBitmap = thumb
                         ivSmartPreview?.setImageBitmap(thumb)
+                    } else if (thumb != null) {
+                        // (P-M14): the screen is gone — recycle
+                        // instead of dropping the bitmap unrecycled.
+                        try { thumb.recycle() } catch (_: Throwable) { }
                     }
                 }
                 val levels = PdfTools.compressSmartLevels(input, hakunaaCacheDir()) { done, total ->
@@ -6591,6 +7160,7 @@ private fun deletePagesPdf() {
                     }
                 }
                 safeUi {
+                    if (!jobAlive(job) || smartOverlay == null) return@safeUi
                     if (levels.isEmpty()) {
                         smartProgressBar?.visibility = View.GONE
                         tvSmartComputing?.text = "Already optimized — even the strongest Smart settings couldn't shrink this PDF."
@@ -6772,6 +7342,8 @@ private fun deletePagesPdf() {
     }
 
     private fun saveSmartSelected() {
+        // (P-M15): double-tap guard.
+        if (savingSmart) return
         if (smartSelected < 0 || smartSelected >= smartRowFiles.size) {
             toast("Pick a result first")
             return
@@ -6784,19 +7356,25 @@ private fun deletePagesPdf() {
             toast("That result is gone — compute again")
             return
         }
+        savingSmart = true
         Thread {
             try {
                 val savedUri = publishPdfUri(file)
                 safeUi {
-                    if (savedUri != null) {
+                    if (savedUri != null && smartOverlay == null) {
+                        savingSmart = false
+                        toast("Saved to Documents/Hakunaa")
+                    } else if (savedUri != null) {
+                        savingSmart = false
                         dismissSmartOverlay()
                         showSavedPdfDialog(file, savedUri)
                     } else {
+                        savingSmart = false
                         toast("Save failed — try again")
                     }
                 }
             } catch (_: Throwable) {
-                safeUi { toast("Save failed — try again") }
+                safeUi { savingSmart = false; toast("Save failed — try again") }
             }
         }.start()
     }
@@ -7011,7 +7589,9 @@ private fun deletePagesPdf() {
             try {
                 val savedUri = publishPdfUri(file)
                 safeUi {
-                    if (savedUri != null) {
+                    if (savedUri != null && smartOverlay == null) {
+                        toast("Saved to Documents/Hakunaa")
+                    } else if (savedUri != null) {
                         dismissSmartOverlay()
                         showSavedPdfDialog(file, savedUri)
                     } else {
@@ -7041,10 +7621,12 @@ private fun deletePagesPdf() {
         }
         tvSmartCustomResult?.text = "Computing…"
         customResultBox?.visibility = View.GONE
+        val job = startPdfJob()
         Thread {
             try {
                 val result = PdfTools.compressSmartToTarget(input, hakunaaCacheDir(), targetBytes)
                 safeUi {
+                    if (!jobAlive(job) || smartOverlay == null) return@safeUi
                     val f = result.file
                     if (f == null) {
                         tvSmartCustomResult?.text = "Could not shrink this PDF at all"
@@ -7080,6 +7662,11 @@ private fun deletePagesPdf() {
 
     private fun dismissSmartOverlay() {
         val overlay = smartOverlay ?: return
+        // (P-H3/P-M6a/P-M1): same as dismissGenericOverlay.
+        cancelPdfJobs()
+        releaseToolInputs()
+        currentToolKey = null
+        currentToolInput = null
         findViewById<ViewGroup>(android.R.id.content).removeView(overlay)
         smartOverlay = null
         smartPreviewBitmap?.recycle()
@@ -7129,7 +7716,7 @@ private fun deletePagesPdf() {
                 val info = PdfTools.pageInfo(input, 0)
                 safeUi {
                     if (info == null) toast("Could not open this PDF")
-                    else showSignScreen(input, info.first)
+                    else showSignScreen(input, info.first, info.second, info.third)
                 }
             }.start()
         }
@@ -7144,12 +7731,18 @@ private fun deletePagesPdf() {
     // colour, archive, delete, done); (3) the drawn signature is
     // placed ON the page preview — drag it anywhere, resize with
     // the slider — and Save stamps it at exactly that spot.
-    private fun showSignScreen(input: File, total: Int) {
+    // (P-H2): firstPageW/H come from the caller, which already
+    // loaded pageInfo at pick time — page 0 then needs no
+    // document load at all, on any thread.
+    private fun showSignScreen(input: File, total: Int, firstPageW: Float = 0f, firstPageH: Float = 0f) {
         signInput = input
         signPageIndex = 0
         signPageTotal = total
         signArchive = false
         val root = newToolOverlay("Sign PDF")
+        trackToolInput(input)
+        currentToolKey = "sign"
+        currentToolInput = input
         // v0.1.259 (user 2026-12-04 09:42 IST: "And intha page
         // laa.. Mela File name theva ila la"): the file name is NOT
         // needed on the draw pad page — hide it while the pad is
@@ -7545,15 +8138,29 @@ private fun deletePagesPdf() {
                 return
             }
             // Stamp EVERY placed signature in one pass (Fix #47).
-            val placements = placedSigs.map { sig ->
-                PdfTools.SignPlacement(sig.bitmap, sig.page, sig.xPt, sig.yPt, sig.wPt, sig.hPt)
+            // (P-M14): encode COPIES of the placed bitmaps —
+            // dismissGenericOverlay recycles the placed bitmaps
+            // while this worker may still be encoding them in
+            // signMultiple, which then failed with a generic
+            // "Sign failed". Copies are recycled in finally.
+            val copies = placedSigs.map { sig ->
+                try {
+                    sig.bitmap.copy(sig.bitmap.config ?: Bitmap.Config.ARGB_8888, false)
+                } catch (_: Throwable) {
+                    sig.bitmap // copy failed — encode the original
+                }
+            }
+            val placements = placedSigs.mapIndexed { idx, sig ->
+                PdfTools.SignPlacement(copies[idx], sig.page, sig.xPt, sig.yPt, sig.wPt, sig.hPt)
             }
             val count = placedSigs.size
+            val job = startPdfJob()
             Thread {
                 try {
                     val out = File(hakunaaCacheDir(), "hakunaa_signed_${System.currentTimeMillis()}.pdf")
                     val ok = PdfTools.signMultiple(input, out, placements)
                     safeUi {
+                        if (!jobAlive(job) || genericOverlay == null) return@safeUi
                         if (ok) {
                             showPdfResultScreen(
                                 "Sign PDF", out, total,
@@ -7564,17 +8171,26 @@ private fun deletePagesPdf() {
                         }
                     }
                 } catch (_: Throwable) {
-                    safeUi { toast("Sign failed — check the file and try again") }
+                    safeUi { if (jobAlive(job)) toast("Sign failed — check the file and try again") }
+                } finally {
+                    // Recycle only real copies — never the placed
+                    // bitmap itself (it still belongs to the screen).
+                    for (idx in copies.indices) {
+                        if (copies[idx] !== placedSigs[idx].bitmap) {
+                            try { copies[idx].recycle() } catch (_: Throwable) { }
+                        }
+                    }
                 }
             }.start()
         }
-        fun loadPage(index: Int) {
+        /** Apply a page's geometry once its size is known —
+         *  frame size, stage layout, overlays, page render. */
+        fun applyPageGeometry(index: Int, info: Triple<Int, Float, Float>) {
             // v0.1.260 (audit M-P7): only move to the new page
             // AFTER it opens — setting signPageIndex first left
             // stale geometry (and the old page image) showing when
             // a page would not open, and a later signature would
             // stamp with the wrong page's dimensions.
-            val info = PdfTools.pageInfo(input, index) ?: return
             signPageIndex = index
             // Switching pages selects the first signature on that
             // page (or none) — signatures on other pages stay put.
@@ -7606,9 +8222,32 @@ private fun deletePagesPdf() {
                             genericOverlayBitmaps.add(bmp)
                             pageIv.setImageBitmap(bmp)
                             refreshSignOverlays()
+                        } else if (bmp != null) {
+                            // (P-M14): the screen is gone — recycle
+                            // the dropped render instead of leaking it.
+                            try { bmp.recycle() } catch (_: Throwable) { }
                         }
                     }
                 } catch (_: Throwable) { }
+            }.start()
+        }
+
+        fun loadPage(index: Int) {
+            // (P-H2): page 0's size is already known from the
+            // caller (signPdf loaded pageInfo at pick time) — no
+            // document load on the UI thread at all. Any other
+            // page loads pageInfo on a worker thread, and the
+            // geometry is only applied after it opens (M-P7).
+            if (index == 0 && firstPageW > 0f && firstPageH > 0f) {
+                applyPageGeometry(0, Triple(total, firstPageW, firstPageH))
+                return
+            }
+            Thread {
+                val info = PdfTools.pageInfo(input, index) ?: return@Thread
+                safeUi {
+                    if (genericOverlay == null) return@safeUi
+                    applyPageGeometry(index, info)
+                }
             }.start()
         }
 
@@ -7691,12 +8330,18 @@ private fun deletePagesPdf() {
                 // 50 pages, so pages 51+ could never be signed.
                 // Render every page (one background thread, in
                 // order) and stop early once the screen is gone.
-                val count = total
-                for (i in 0 until count) {
-                    if (genericOverlay == null) break
-                    val bmp = PdfTools.renderPageThumb(input, i, 160)
+                // (P-M2): one document load for the whole strip —
+                // the old code called renderPageThumb per page, and
+                // each call is a full PDDocument.load (a 50-page
+                // PDF was 50+ full parses).
+                PdfTools.renderPageThumbs(input, 160, { genericOverlay == null }) { i, bmp ->
                     safeUi {
-                        if (genericOverlay == null) return@safeUi
+                        if (genericOverlay == null) {
+                            // (P-M14): the screen is gone — recycle
+                            // the dropped thumb instead of leaking it.
+                            try { bmp?.recycle() } catch (_: Throwable) { }
+                            return@safeUi
+                        }
                         val iv = ImageView(this@PdfToolsActivity).apply {
                             scaleType = ImageView.ScaleType.FIT_CENTER
                             layoutParams = LinearLayout.LayoutParams(dp(56), dp(72)).apply {

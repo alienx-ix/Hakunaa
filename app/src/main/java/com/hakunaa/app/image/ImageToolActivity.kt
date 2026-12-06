@@ -7,6 +7,8 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -21,6 +23,7 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import com.hakunaa.app.R
+import com.hakunaa.app.core.CacheManager
 import com.hakunaa.app.core.FileUtils
 import com.hakunaa.app.core.MediaStoreSaver
 import java.io.File
@@ -50,8 +53,12 @@ class ImageToolActivity : AppCompatActivity() {
         const val EXTRA_IMAGE_URI = "image_uri"
         const val MODE_COMPRESS = "compress"
         const val MODE_RESIZE = "resize"
-        const val MODE_TARGET_SIZE = "target_size"
-        const val MODE_FIT = "fit"
+        // 2026-12-06 (LOW): MODE_TARGET_SIZE and MODE_FIT are
+        // DEAD — no launcher in the app passes them (the hub only
+        // opens SMART / COMPRESS / RESIZE / FIT_SOCIAL / CONVERT /
+        // DP / METADATA; Target Size lives inside Compress, Fit
+        // lives in FIT_SOCIAL). Their constants and branches are
+        // removed; FIT_SOCIAL keeps the shared Fit screens.
         const val MODE_FIT_SOCIAL = "fit_social"
         const val MODE_CONVERT = "convert"
         const val MODE_SMART = "smart"
@@ -109,14 +116,26 @@ class ImageToolActivity : AppCompatActivity() {
     /** Metadata before removal (for the Before/After view). */
     private var metadataBefore: List<Pair<String, String>> = emptyList()
     private var metadataRemovedList: List<String> = emptyList()
+    /** True when the strip KEPT the orientation tag (2026-12-06,
+     *  audit I-M1 — the After screen must say it was kept, not
+     *  removed). */
+    private var metadataOrientationKept = false
     /** The metadata-cleaned file, waiting for the user's Save
      *  tap (v0.1.203 — no auto-save: the file is only published
      *  when the user taps Save on the Before/After screen). */
     private var metadataCleanFile: File? = null
+    /** True while the Metadata step-1 Save is running
+     *  (2026-12-06, audit I-H8 — a double-tap used to save the
+     *  cleaned file twice). */
+    private var metadataSaving = false
+    /** Saved state waiting to be applied once the input loads
+     *  (2026-12-06, audit I-M4 — the load is async). */
+    private var pendingRestore: Bundle? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_image_tool)
+        pendingRestore = savedInstanceState
 
         // Status bar (v0.1.97): keep it visible, no overlap.
         StatusBar.setup(this, true)
@@ -132,26 +151,100 @@ class ImageToolActivity : AppCompatActivity() {
         inputName = FileUtils.fileName(contentResolver, uri)
         Thread {
             try {
-                val file = FileUtils.copyUriToCache(this, uri, "input_image")
+                // 2026-12-06 (audit I-H7): copyUriToCache now
+                // returns null when the source cannot be read —
+                // never adopt a stale "input_image" from a previous
+                // pick. (I-H10) TIFF cannot be decoded here at all
+                // and HEIC needs the FFmpeg decode below — say so
+                // instead of running the ladders on a blank image
+                // and answering "Already optimized".
+                var file = FileUtils.copyUriToCache(this, uri, "input_image")
+                if (file == null || !file.exists() || file.length() == 0L) {
+                    runOnUiThread {
+                        Toast.makeText(this, "Could not read this image", Toast.LENGTH_SHORT).show()
+                        finish()
+                    }
+                    return@Thread
+                }
+                if (ImageCompressor.formatOf(file) == ImageCompressor.Format.TIFF) {
+                    runOnUiThread {
+                        Toast.makeText(this, "This format can't be opened here", Toast.LENGTH_SHORT).show()
+                        finish()
+                    }
+                    return@Thread
+                }
+                if (ImageCompressor.formatOf(file) == ImageCompressor.Format.HEIC) {
+                    // 2026-12-06 (audit I-H10): an FFmpeg HEIC
+                    // decode helper already exists
+                    // (ImageCompressor.decodeHeicToPng, used by
+                    // Convert) — decode to a temp PNG and work on
+                    // that, so Smart / Quality / HD / Target all
+                    // work on HEIC photos instead of dead-ending.
+                    val png = File(cacheDir, "hakunaa_heic_${System.currentTimeMillis()}.png")
+                    if (ImageCompressor.decodeHeicToPng(file, png)) {
+                        try { file.delete() } catch (_: Throwable) { }
+                        file = png
+                    } else {
+                        runOnUiThread {
+                            Toast.makeText(this, "This format can't be opened here", Toast.LENGTH_SHORT).show()
+                            finish()
+                        }
+                        return@Thread
+                    }
+                }
                 val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(file.absolutePath, options)
+                if (options.outWidth <= 0 || options.outHeight <= 0) {
+                    runOnUiThread {
+                        Toast.makeText(this, "This format can't be opened here", Toast.LENGTH_SHORT).show()
+                        finish()
+                    }
+                    return@Thread
+                }
+                // 2026-12-06 (audit I-M2): inputW/H are the
+                // EXIF-CORRECTED dimensions — the raw stored bounds
+                // are swapped on a portrait EXIF photo, so the
+                // header, the Compare "Before" line and the Custom
+                // dialog's prefilled Width/Height were all
+                // transposed. The thumbnail decode below is
+                // EXIF-aware too, so the dims now match the thumb.
+                val (correctedW, correctedH) = FileUtils.exifCorrectedDims(
+                    file.absolutePath, options.outWidth, options.outHeight
+                )
+                // 2026-12-06 (LOW): the thumbnail decode runs on
+                // THIS thread, not on the UI thread — a 1024px
+                // decode on the main thread janked on large files.
+                // v0.1.260 (audit H10): thumbnail — decode capped
+                // at 1024px, not full-res (a 50 MP photo decoded
+                // at full res is ~200 MB and crashes the app).
+                // EXIF-aware too, so a portrait photo shows
+                // upright in the thumbnail.
+                val bitmap = FileUtils.decodeBitmapWithExif(file.absolutePath, 1024)
+                // Best effort: keep the source URI readable if the
+                // activity is recreated (e.g. process death).
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                } catch (_: Throwable) { }
                 runOnUiThread {
                     inputFile = file
+                    // v0.1.270 (C5): register the adopted input
+                    // in-use so cleanExpired cannot delete it
+                    // mid-session; dropped again in onDestroy.
+                    try { CacheManager.markInUse(file) } catch (_: Throwable) { }
                     inputSize = file.length()
-                    inputW = options.outWidth
-                    inputH = options.outHeight
+                    inputW = correctedW
+                    inputH = correctedH
                     findViewById<TextView>(R.id.tvImageName).text = FileUtils.fileName(contentResolver, uri)
                     findViewById<TextView>(R.id.tvImageInfo).text =
                         "${FileUtils.formatSize(inputSize)} • ${ImageCompressor.formatOf(file).name}\n${inputW} × ${inputH} px"
-                    // v0.1.260 (audit H10): thumbnail — decode capped
-                    // at 1024px, not full-res (a 50 MP photo decoded
-                    // at full res is ~200 MB and crashes the app).
-                    // EXIF-aware too, so a portrait photo shows
-                    // upright in the thumbnail.
-                    val bitmap = FileUtils.decodeBitmapWithExif(file.absolutePath, 1024)
                     findViewById<ImageView>(R.id.ivThumb).setImageBitmap(bitmap)
                     renderStep()
-                    if (mode == MODE_SMART) runSmartCompress()
+                    // 2026-12-06 (audit I-M4): restore the step /
+                    // mode / results lost on process death; Smart
+                    // re-runs only when nothing was saved.
+                    if (!restoreToolState() && mode == MODE_SMART) runSmartCompress()
                 }
             } catch (_: Throwable) {
                 runOnUiThread {
@@ -216,14 +309,104 @@ class ImageToolActivity : AppCompatActivity() {
 
     private fun titleForMode(): String = when (mode) {
         MODE_RESIZE -> "Resize"
-        MODE_TARGET_SIZE -> "Resize to KB, MB"
-        MODE_FIT -> "Fit"
         MODE_FIT_SOCIAL -> "Fit to social media"
         MODE_CONVERT -> "Convert"
         MODE_SMART -> "Smart Compress"
         MODE_DP -> "DP Crop"
         MODE_METADATA -> "Remove Metadata"
         else -> "Compress"
+    }
+
+    /** 2026-12-06 (audit I-M4): save the small state — mode,
+     *  step, compress sub-mode, quality choice, selected card,
+     *  DP outer-area choice and the Smart/Quality/HD/Target
+     *  results (as file paths, rebuilt on restore) — so process
+     *  death does not lose the user's place. The input itself is
+     *  re-derived from the intent extra on recreate. */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("mode", mode)
+        outState.putInt("step", step)
+        outState.putInt("compress_mode", compressMode)
+        outState.putInt("quality_choice", qualityChoice)
+        selectedCardTag?.let { outState.putString("selected_card", it) }
+        outState.putString("dp_bg", dpBackground.name)
+        outState.putInt("dp_color", dpBgColor)
+        outState.putStringArrayList(
+            "smart_results",
+            ArrayList(smartResults.map {
+                listOf(it.label, it.format.name, it.quality.toString(), it.file.absolutePath, it.size.toString(), it.savingPercent.toString()).joinToString("\u0001")
+            })
+        )
+        selectedSmartResult?.let { outState.putString("selected_smart", it.file.absolutePath) }
+    }
+
+    /** Restore the state saved in onSaveInstanceState. Called
+     *  once the input has loaded; returns true when a saved
+     *  results screen was re-shown (so Smart does not re-run).
+     *  Result files live in cacheDir, so they survive process
+     *  death — only files still on disk are re-shown. */
+    private fun restoreToolState(): Boolean {
+        val saved = pendingRestore ?: return false
+        pendingRestore = null
+        step = saved.getInt("step", step)
+        // Metadata step 1 cannot be restored — its cleaned file
+        // is not persisted — so step back to the metadata list
+        // (the user taps Remove again; nothing is lost that the
+        // cache expiry would not have taken anyway).
+        if (mode == MODE_METADATA && step == 1) {
+            step = 0
+            renderStep()
+            return false
+        }
+        compressMode = saved.getInt("compress_mode", compressMode)
+        qualityChoice = saved.getInt("quality_choice", qualityChoice)
+        selectedCardTag = saved.getString("selected_card")
+        try {
+            saved.getString("dp_bg")?.let { dpBackground = ImageCompressor.DpBackground.valueOf(it) }
+        } catch (_: Throwable) { }
+        dpBgColor = saved.getInt("dp_color", dpBgColor)
+        // Paint the saved step/mode now, even when no results
+        // were saved (e.g. the Quality cards) — otherwise the
+        // screen would show the fresh step 0 under the saved
+        // step fields.
+        renderStep()
+        val rawResults = saved.getStringArrayList("smart_results").orEmpty()
+        val rebuilt = rawResults.mapNotNull { line ->
+            val parts = line.split("\u0001")
+            if (parts.size != 6) return@mapNotNull null
+            val file = File(parts[3])
+            if (!file.exists() || file.length() == 0L) return@mapNotNull null
+            val format = try {
+                ImageCompressor.Format.valueOf(parts[1])
+            } catch (_: Throwable) {
+                return@mapNotNull null
+            }
+            ImageCompressor.LevelResult(
+                parts[0], format, parts[2].toIntOrNull() ?: 0,
+                file, parts[4].toLongOrNull() ?: file.length(),
+                parts[5].toIntOrNull() ?: 0
+            )
+        }
+        if (rebuilt.isEmpty()) return false
+        smartResults = rebuilt
+        val selectedPath = saved.getString("selected_smart")
+        selectedSmartResult = rebuilt.firstOrNull { it.file.absolutePath == selectedPath }
+        // Same allowWebp / card rules as the original runs: Smart
+        // allows WebP only for a WebP input; Quality / Target /
+        // HD always do (their WebP box is shown directly).
+        val inputIsWebp = inputFile?.let {
+            ImageCompressor.formatOf(it) == ImageCompressor.Format.WEBP
+        } == true
+        val isTwoBox = compressMode == 1 || compressMode == 2 || compressMode == 3
+        val allowWebp = (mode == MODE_SMART && inputIsWebp) || isTwoBox
+        showSmartResults(
+            rebuilt,
+            allowWebp = allowWebp,
+            fixedSizeCards = isTwoBox,
+            showBetterButton = mode == MODE_SMART
+        )
+        return true
     }
 
     private fun renderStep() {
@@ -342,22 +525,8 @@ class ImageToolActivity : AppCompatActivity() {
                 group.visibility = View.GONE
                 buildResolutionCards()
             }
-            MODE_TARGET_SIZE -> {
-                subtitle.text = "Resize to target file size"
-                addOptions(group, listOf(
-                    "50" to "50 KB",
-                    "100" to "100 KB",
-                    "200" to "200 KB",
-                    "500" to "500 KB",
-                    "1024" to "1 MB",
-                    "2048" to "2 MB",
-                    "5120" to "5 MB"
-                ), 2)
-            }
-            MODE_FIT, MODE_FIT_SOCIAL -> {
-                subtitle.text = if (mode == MODE_FIT_SOCIAL)
-                    "Fit to Instagram, FB, WhatsApp, TikTok and more"
-                else "Adjust to social media, square, any size"
+            MODE_FIT_SOCIAL -> {
+                subtitle.text = "Fit to Instagram, FB, WhatsApp, TikTok and more"
                 group.visibility = View.GONE
                 buildAspectCards()
             }
@@ -759,14 +928,17 @@ class ImageToolActivity : AppCompatActivity() {
                 // for him); v0.1.125 removed it for the weight-
                 // shared rows, and the user calls that menu
                 // "very worst" and wants this old UI back.
-                "Enter your own size — for exam forms"
+                // 2026-12-06 (audit I-M2): the wording now says
+                // "fit inside" — resize never upscales and fits
+                // inside the size, it does not produce it exactly.
+                "Enter a size to fit inside — for exam forms"
             )
         )
         for (p in listOf(
             "240x534", "360x800", "480x1068", "600x1334", "768x1708",
             "1024x2276", "1200x2668", "1280x2844", "1152x2560",
             "1440x3200", "3072x6828"
-        )) options.add(Triple(p, p, ""))
+        )) options.add(Triple(p, "Fits inside ${p.replace("x", "×")}", ""))
         // v0.1.132 (Batch 16): the OLD menu (v0.1.123) — roomy
         // WRAP_CONTENT cards (14dp padding, 8dp gaps), NOT the
         // weight-shared ~44dp compact rows of v0.1.125–v0.1.131.
@@ -807,31 +979,28 @@ class ImageToolActivity : AppCompatActivity() {
         lastBoxRoom = false, targetContainer = inner)
     }
 
-    /** Fit / Fit to social media: aspect cards. Tapping one in
-     *  FIT_SOCIAL opens the crop preview (adjustable frame); in FIT
-     *  it just selects, and Next applies it. FIT_SOCIAL tags are
-     *  unique per platform ("1:1:ig_post" vs "1:1:fb_profile") so
-     *  only the tapped card highlights, and nothing is pre-selected
-     *  there. Each card shows a small ratio-shape indicator plus the
+    /** Fit to social media: aspect cards. Tapping one opens the
+     *  crop preview (adjustable frame). Tags are unique per
+     *  platform ("1:1:ig_post" vs "1:1:fb_profile") so only the
+     *  tapped card highlights, and nothing is pre-selected.
+     *  Each card shows a small ratio-shape indicator plus the
      *  exact platform logo (drawn in code), with centre-aligned
-     *  bold ratio text. Includes a WhatsApp DP (profile photo) card. */
+     *  bold ratio text. Includes a WhatsApp DP (profile photo)
+     *  card.
+     *  2026-12-06 (LOW): the old MODE_FIT list (Square / Portrait
+     *  4:5 / Story 9:16 / Landscape 16:9 / Photo 3:2, selected +
+     *  Next) is removed with the dead mode — this screen is
+     *  FIT_SOCIAL only now. */
     private fun buildAspectCards() {
-        val options = if (mode == MODE_FIT_SOCIAL) listOf(
+        val options = listOf(
             Triple("1:1:ig_post", "1:1", "Instagram post (square)"),
             Triple("4:5:ig_feed", "4:5", "Instagram feed (portrait)"),
             Triple("9:16:story", "9:16", "Instagram / TikTok / WhatsApp story"),
             Triple("16:9:cover", "16:9", "Facebook / YouTube cover"),
             Triple("1:1:fb_profile", "1:1", "Facebook profile"),
             Triple("1:1:wa_dp", "1:1", "WhatsApp DP (profile photo)")
-        ) else listOf(
-            Triple("1:1", "1:1", "Square"),
-            Triple("4:5", "4:5", "Portrait 4:5"),
-            Triple("9:16", "9:16", "Story 9:16"),
-            Triple("16:9", "16:9", "Landscape 16:9"),
-            Triple("3:2", "3:2", "Photo 3:2")
         )
-        // FIT keeps its 1:1 default; FIT_SOCIAL starts with nothing selected.
-        if (mode == MODE_FIT && selectedCardTag == null) selectedCardTag = "1:1"
+        // FIT_SOCIAL starts with nothing selected.
         // v0.1.131 (Batch 15): NO side previews on Fit-to-social
         // cards — the user wants just the box (logo + aspect +
         // label), the old way before v0.1.124. The preview
@@ -841,17 +1010,13 @@ class ImageToolActivity : AppCompatActivity() {
             options, selectedCardTag,
             onSelect = { tag ->
                 selectedCardTag = tag
-                if (mode == MODE_FIT_SOCIAL) {
-                    // Aspect is the tag prefix ("1:1" of "1:1:ig_post").
-                    val parts = tag.split(":")
-                    launchCropActivity(
-                        parts.getOrNull(0)?.toIntOrNull() ?: 1,
-                        parts.getOrNull(1)?.toIntOrNull() ?: 1,
-                        circle = false
-                    )
-                } else {
-                    renderStep()
-                }
+                // Aspect is the tag prefix ("1:1" of "1:1:ig_post").
+                val parts = tag.split(":")
+                launchCropActivity(
+                    parts.getOrNull(0)?.toIntOrNull() ?: 1,
+                    parts.getOrNull(1)?.toIntOrNull() ?: 1,
+                    circle = false
+                )
             },
             ratioIndicator = { tag ->
                 val parts = tag.split(":")
@@ -859,15 +1024,14 @@ class ImageToolActivity : AppCompatActivity() {
                 val h = parts.getOrNull(1)?.toFloatOrNull()
                 if (w != null && h != null && w > 0 && h > 0) w to h else null
             },
-            // Fit to social media only: centre-aligned bold ratio
-            // text + the exact platform logo per card (vector
-            // drawable, drawn in code — no downloaded assets), on
-            // its real brand background (Instagram gradient,
-            // Facebook blue, WhatsApp green, YouTube's red rounded
-            // rectangle — all the same 40dp badge size, so no logo
-            // looks smaller than the others).
-            centerText = mode == MODE_FIT_SOCIAL,
-            badgeProvider = if (mode == MODE_FIT_SOCIAL) { tag ->
+            // Centre-aligned bold ratio text + the exact platform
+            // logo per card (vector drawable, drawn in code — no
+            // downloaded assets), on its real brand background
+            // (Instagram gradient, Facebook blue, WhatsApp green,
+            // YouTube's red rounded rectangle — all the same 40dp
+            // badge size, so no logo looks smaller than the others).
+            centerText = true,
+            badgeProvider = { tag ->
                 when (tag) {
                     "1:1:ig_post", "4:5:ig_feed", "9:16:story" ->
                         R.drawable.ic_logo_instagram to instagramBadgeBackground()
@@ -879,9 +1043,8 @@ class ImageToolActivity : AppCompatActivity() {
                         R.drawable.ic_logo_whatsapp to brandCircleBackground(0xFF25D366.toInt())
                     else -> null
                 }
-            } else null,
-            // Both Fit and Fit-to-social share one screen
-            // (v0.1.125) — no scroll, no gap, per the no-scroll rule.
+            },
+            // No scroll, no gap, per the no-scroll rule.
             weightCards = true,
             // v0.1.131 (Batch 15): no side previews (see above) —
             // the outline frame + logo + text is the whole card.
@@ -942,7 +1105,7 @@ class ImageToolActivity : AppCompatActivity() {
                 // best a irkum". The tag stays "jpg" (the format
                 // key) — only the display label changes.
                 "jpg", "JPEG",
-                "Smallest. Great quality. Govt forms OK.\nWorks on: Android, iPhone, Windows, web."
+                "Great quality. Govt forms OK.\nWorks on: Android, iPhone, Windows, web."
             ),
             Triple(
                 "png", "PNG",
@@ -954,7 +1117,7 @@ class ImageToolActivity : AppCompatActivity() {
             ),
             Triple(
                 "gif", "GIF",
-                "Small, 256 colours. For web & docs.\nWorks on: web, WhatsApp, docs, browsers."
+                "256 colours. For simple graphics & web.\nWorks on: web, WhatsApp, docs, browsers."
             ),
             Triple(
                 "tiff", "TIFF",
@@ -1002,12 +1165,22 @@ class ImageToolActivity : AppCompatActivity() {
     private var dpPreviewSquareFile: File? = null
     private var dpCirclePreviewBmp: android.graphics.Bitmap? = null
     private var dpSquarePreviewBmp: android.graphics.Bitmap? = null
+    // 2026-12-06 (audit I-H4): generation counter + debounce for
+    // the DP previews. Every chip/swatch tap used to spawn a
+    // render thread with no cancellation — the LAST-FINISHED
+    // render won (not the last tap), and a stale post recycled the
+    // bitmap the current render had just displayed ("trying to
+    // use a recycled bitmap"). Each render is stamped; a stale
+    // post drops its own bitmaps instead of touching the screen.
+    private var dpPreviewGen = 0
+    private val dpPreviewHandler = Handler(Looper.getMainLooper())
+    private var dpPreviewRunnable: Runnable? = null
     private var dpColorRow: LinearLayout? = null
     private val dpBgChips = mutableListOf<TextView>()
 
     /** DP Crop — the live previews ARE the actions (v0.1.122),
      *  plus the NEW outer-area options (v0.1.123): Color black
-     *  (default, v0.1.132), Blur, Transparent (Circle only). Two LARGE
+     *  (default, v0.1.132), Blur, Transparent. Two LARGE
      *  tappable preview cards side by side — Circle and Square —
      *  each with a bold label and its format underneath. Tapping
      *  either opens the professional adjust step (v0.1.124):
@@ -1149,7 +1322,7 @@ class ImageToolActivity : AppCompatActivity() {
         val chipDefs = listOf(
             ImageCompressor.DpBackground.BLUR to "Blur",
             ImageCompressor.DpBackground.COLOR to "Color",
-            ImageCompressor.DpBackground.TRANSPARENT to "Transparent (Circle only)"
+            ImageCompressor.DpBackground.TRANSPARENT to "Transparent"
         )
         for ((bg, label) in chipDefs) {
             val chip = TextView(this).apply {
@@ -1300,10 +1473,27 @@ class ImageToolActivity : AppCompatActivity() {
 
     /** Render both DP previews with the CURRENT outer-area choice.
      *  Captions follow the choice too. */
+    /** Debounced entry point for the DP previews (2026-12-06,
+     *  audit I-H4): rapid chip/swatch taps wait 120 ms and only
+     *  the LAST tap renders — one thread, not one per tap. */
     private fun renderDpPreviews() {
+        dpPreviewRunnable?.let { dpPreviewHandler.removeCallbacks(it) }
+        val runnable = Runnable { runDpPreviewRender(++dpPreviewGen) }
+        dpPreviewRunnable = runnable
+        dpPreviewHandler.postDelayed(runnable, 120)
+    }
+
+    /** One DP preview render, stamped with its generation. A
+     *  stale render (a newer tap already started) drops its own
+     *  bitmaps/files in its UI post and never touches the
+     *  displayed bitmaps — last-TAPPED wins, and a recycled
+     *  bitmap can never be drawn. */
+    private fun runDpPreviewRender(gen: Int) {
         val input = inputFile ?: return
         val ivCircle = dpCircleIv
         val ivSquare = dpSquareIv
+        // Captions follow the CURRENT choice (this runs on the
+        // main thread, so dpBackground cannot change mid-call).
         dpCircleCaption?.text = when (dpBackground) {
             ImageCompressor.DpBackground.BLUR -> "JPG • blurred outside"
             ImageCompressor.DpBackground.COLOR -> "JPG • coloured outside"
@@ -1317,6 +1507,10 @@ class ImageToolActivity : AppCompatActivity() {
             // (white fill + JPG was the old dpSquare behaviour).
             ImageCompressor.DpBackground.TRANSPARENT -> "PNG • transparent outside"
         }
+        // Snapshot the choice for THIS render — the fields may
+        // change while the thread runs.
+        val bg = dpBackground
+        val color = dpBgColor
         Thread {
             try {
                 // v0.1.260 (audit M-I6): the previous preview pair
@@ -1327,7 +1521,7 @@ class ImageToolActivity : AppCompatActivity() {
                 val prevSquare = dpPreviewSquareFile
                 val ts = System.currentTimeMillis()
                 val circleExt =
-                    if (dpBackground == ImageCompressor.DpBackground.TRANSPARENT) "png" else "jpg"
+                    if (bg == ImageCompressor.DpBackground.TRANSPARENT) "png" else "jpg"
                 val circleFile = File(cacheDir, "hakunaa_dp_circle_$ts.$circleExt")
                 // v0.1.260 (audit M-I4): Square + Transparent is a
                 // PNG too (dpSquare saves PNG when transparent),
@@ -1339,8 +1533,8 @@ class ImageToolActivity : AppCompatActivity() {
                 // v0.1.260 (audit M-I6): previews are small (shown
                 // at ~1024px max), so the renders are capped at
                 // 1024px instead of two full-res renders per tap.
-                val circleOk = ImageCompressor.dpCircle(input, circleFile, dpBackground, dpBgColor, 1024)
-                val squareOk = ImageCompressor.dpSquare(input, squareFile, dpBackground, dpBgColor, 1024)
+                val circleOk = ImageCompressor.dpCircle(input, circleFile, bg, color, 1024)
+                val squareOk = ImageCompressor.dpSquare(input, squareFile, bg, color, 1024)
                 // v0.1.260 (audit H10): previews only — decode capped
                 // at 1024px, not full-res.
                 val circleBmp = if (circleOk) FileUtils.decodeBitmapWithExif(circleFile.absolutePath, 1024) else null
@@ -1349,13 +1543,24 @@ class ImageToolActivity : AppCompatActivity() {
                 // are no longer needed.
                 try { circleFile.delete() } catch (_: Throwable) { }
                 try { squareFile.delete() } catch (_: Throwable) { }
-                dpPreviewCircleFile = null
-                dpPreviewSquareFile = null
+                // Only clear the tracked files when they are still
+                // this render's — a newer render may have replaced
+                // them already (2026-12-06, audit I-H4c).
+                if (dpPreviewCircleFile == circleFile) dpPreviewCircleFile = null
+                if (dpPreviewSquareFile == squareFile) dpPreviewSquareFile = null
                 try { prevCircle?.delete() } catch (_: Throwable) { }
                 try { prevSquare?.delete() } catch (_: Throwable) { }
                 runOnUiThread {
-                    // Recycle the previous preview bitmaps before
-                    // replacing them (v0.1.260, audit M-I6).
+                    // Stale post, or the user left: drop THIS
+                    // render's bitmaps (they were never displayed)
+                    // and touch nothing on screen.
+                    if (gen != dpPreviewGen || !isAlive()) {
+                        circleBmp?.let { try { it.recycle() } catch (_: Throwable) { } }
+                        squareBmp?.let { try { it.recycle() } catch (_: Throwable) { } }
+                        return@runOnUiThread
+                    }
+                    // Current render only: recycle the bitmap this
+                    // render replaces, then display the new one.
                     circleBmp?.let {
                         dpCirclePreviewBmp?.let { old -> try { old.recycle() } catch (_: Throwable) { } }
                         dpCirclePreviewBmp = it
@@ -1373,7 +1578,17 @@ class ImageToolActivity : AppCompatActivity() {
         }.start()
     }
 
+    /** C-4 (2026-12-06): image flows run on raw Threads with no
+     *  cancellation — a dialog posted after the user left used
+     *  to crash with WindowManager$BadTokenException. Same
+     *  isAlive() pattern as WhatsAppOptimizeActivity. */
+    private fun isAlive(): Boolean = !isDestroyed && !isFinishing
+
     override fun onDestroy() {
+        // 2026-12-06 (audit I-H4): cancel any debounced DP
+        // preview that has not run yet.
+        dpPreviewRunnable?.let { dpPreviewHandler.removeCallbacks(it) }
+        dpPreviewRunnable = null
         // v0.1.260 (audit M-I6): drop any leftover DP preview files
         // and recycle the preview bitmaps on leave.
         try { dpPreviewCircleFile?.delete() } catch (_: Throwable) { }
@@ -1384,6 +1599,12 @@ class ImageToolActivity : AppCompatActivity() {
         dpSquarePreviewBmp?.let { try { it.recycle() } catch (_: Throwable) { } }
         dpCirclePreviewBmp = null
         dpSquarePreviewBmp = null
+        // 2026-12-06 (audit C5): drop the in-use mark on the
+        // adopted input — but not on a config change, where the
+        // new instance re-marks it first (WhatsApp pattern).
+        if (!isChangingConfigurations) {
+            inputFile?.let { try { CacheManager.unmarkInUse(it) } catch (_: Throwable) { } }
+        }
         super.onDestroy()
     }
 
@@ -1448,19 +1669,6 @@ class ImageToolActivity : AppCompatActivity() {
         }
     }
 
-    private fun addOptions(group: RadioGroup, options: List<Pair<String, String>>, checked: Int) {
-        for ((i, option) in options.withIndex()) {
-            val radio = RadioButton(this)
-            radio.id = View.generateViewId()
-            radio.tag = option.first
-            radio.text = "${option.first}\n${option.second}"
-            radio.isChecked = i == checked
-            radio.setPadding(16, 24, 16, 24)
-            radio.textSize = 16f
-            group.addView(radio)
-        }
-    }
-
     private fun selectedTag(): String? {
         val group = findViewById<RadioGroup>(R.id.rgOptions)
         val checked = group.findViewById<RadioButton>(group.checkedRadioButtonId) ?: return null
@@ -1478,6 +1686,8 @@ class ImageToolActivity : AppCompatActivity() {
      *  filled teal) — compact, balanced, on-brand. Same behaviour:
      *  Cancel stays, Leave discards and exits. */
     private fun attemptLeave() {
+        // C-4 (2026-12-06): never post a dialog to a finished activity.
+        if (!isAlive()) return
         val density = resources.displayMetrics.density
         val dialog = Dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
@@ -1643,7 +1853,12 @@ class ImageToolActivity : AppCompatActivity() {
                 runOnUiThread {
                     if (results.isEmpty()) {
                         hideCompressingProgress()
-                        setStatusText("Already optimized — even the strongest settings couldn't shrink this image.")
+                        // 2026-12-06 (audit I-H6): "Already
+                        // optimized" overclaims — Smart tried only
+                        // its own ladder (no WebP for a JPEG input
+                        // except via Better Compress, no full-res
+                        // HD ladder). Name what was tried.
+                        setStatusText("No smaller version at these settings — try Better Compress with WebP.")
                     } else {
                         webpLazyResults = null
                         smartResults = results
@@ -1681,6 +1896,11 @@ class ImageToolActivity : AppCompatActivity() {
             // Save the cleaned file ONLY here — never before.
             // After the Saved popup is dismissed, the flow is done.
             if (step == 1) {
+                // 2026-12-06 (audit I-H8): this save runs on the
+                // UI thread — a double-tap on Save used to publish
+                // the cleaned file to Pictures twice.
+                if (metadataSaving) return
+                metadataSaving = true
                 val out = metadataCleanFile
                 if (out != null && out.exists()) {
                     val saved = MediaStoreSaver.save(
@@ -1694,9 +1914,13 @@ class ImageToolActivity : AppCompatActivity() {
                             onDismiss = { finish() }
                         )
                     } else {
+                        // Save failed — release the guard so the
+                        // user can tap Save again and retry.
+                        metadataSaving = false
                         setStatusText("Done, but couldn't save to Pictures — please try again")
                     }
                 } else {
+                    metadataSaving = false
                     finish()
                 }
             }
@@ -1707,8 +1931,9 @@ class ImageToolActivity : AppCompatActivity() {
             return
         }
         // Compress: 3 buttons — Quality %, Target size (MB/KB),
-        // HD Compress (size only, 0% quality loss). Step 0 is the
-        // buttons (Next is hidden there), so nothing to do here.
+        // HD Compress (same photo, same size, smaller file).
+        // Step 0 is the buttons (Next is hidden there), so nothing
+        // to do here.
         if (mode == MODE_COMPRESS && step == 0) return
         if (mode == MODE_COMPRESS && step == 1) {
             when (compressMode) {
@@ -1772,6 +1997,13 @@ class ImageToolActivity : AppCompatActivity() {
             return
         }
         setStatusText("Working…")
+        // 2026-12-06 (audit I-H8): the generic Resize / Convert /
+        // Fit path never disabled Next while working — unlike
+        // HD / Quality / Target, which do — so a double-tap
+        // spawned two workers and two timestamped outputs.
+        // Re-enabled in every completion branch below.
+        val nextBtn = findViewById<com.google.android.material.button.MaterialButton>(R.id.btnNext)
+        nextBtn.isEnabled = false
         // Set when an AVIF convert fails because this phone has no AVIF encoder.
         var avifUnavailable = false
         Thread {
@@ -1791,12 +2023,7 @@ class ImageToolActivity : AppCompatActivity() {
                         }
                         if (ok) outFile else null
                     }
-                    MODE_TARGET_SIZE -> {
-                        val kb = selectedTag()?.toLongOrNull() ?: 200L
-                        val outFile = File(cacheDir, "hakunaa_target_${System.currentTimeMillis()}.jpg")
-                        ImageCompressor.compressToTargetSize(input, outFile, kb * 1024)
-                    }
-                    MODE_FIT, MODE_FIT_SOCIAL -> {
+                    MODE_FIT_SOCIAL -> {
                         val aspect = selectedCardTag ?: selectedTag() ?: "1:1"
                         val parts = aspect.split(":")
                         val w = parts.getOrNull(0)?.toIntOrNull() ?: 1
@@ -1826,6 +2053,13 @@ class ImageToolActivity : AppCompatActivity() {
                     else -> null
                 }
                 runOnUiThread {
+                    // C-4 (2026-12-06): worker thread finished after
+                    // the user left — no preview dialog on a dead activity.
+                    if (!isAlive()) return@runOnUiThread
+                    // 2026-12-06 (audit I-H8): the work is done —
+                    // Next is live again (the preview dialog, when
+                    // shown, blocks taps on it anyway).
+                    nextBtn.isEnabled = true
                     if (out != null && out.exists()) {
                         val after = out.length()
                         // The saved file gets its REAL MIME type
@@ -1864,11 +2098,10 @@ class ImageToolActivity : AppCompatActivity() {
                         val savingPct = if (inputSize > 0) ((1.0 - after.toDouble() / inputSize.toDouble()) * 100.0).toInt().coerceIn(0, 100) else 0
                         // v0.1.260 (audit M-I2): the label follows the
                         // mode — a Convert result was labelled
-                        // "Resized", as were Fit and Target-size.
+                        // "Resized", as was Fit.
                         val resultLabel = when (mode) {
                             MODE_CONVERT -> "Converted"
-                            MODE_FIT, MODE_FIT_SOCIAL -> "Fit"
-                            MODE_TARGET_SIZE -> "Target size"
+                            MODE_FIT_SOCIAL -> "Fit"
                             else -> "Resized"
                         }
                         val result = ImageCompressor.LevelResult(
@@ -1901,7 +2134,10 @@ class ImageToolActivity : AppCompatActivity() {
                     }
                 }
             } catch (_: Throwable) {
-                runOnUiThread { setStatusText("Failed — try another image") }
+                runOnUiThread {
+                    nextBtn.isEnabled = true
+                    setStatusText("Failed — try another image")
+                }
             }
         }.start()
     }
@@ -1950,7 +2186,7 @@ class ImageToolActivity : AppCompatActivity() {
         val modes = listOf(
             Triple(R.drawable.ic_tune, "Quality", "Choose a quality %") to 1,
             Triple(R.drawable.ic_text_resize, "Target size", "Enter MB or KB") to 2,
-            Triple(R.drawable.ic_bolt, "HD Compress", "Only size reduces, 0% quality loss") to 3
+            Triple(R.drawable.ic_bolt, "HD Compress", "Same photo, same size, smaller file") to 3
         )
         for ((index, entry) in modes.withIndex()) {
             val (info, mode) = entry
@@ -2097,7 +2333,11 @@ class ImageToolActivity : AppCompatActivity() {
                         )
                     } else {
                         hideCompressingProgress()
-                        setStatusText("Already optimized — this photo is already small")
+                        // 2026-12-06 (audit I-H6): "Already
+                        // optimized — this photo is already small"
+                        // overclaims — HD tried only the 95/90
+                        // full-res ladder. Say what was tried.
+                        setStatusText("No smaller version at full resolution — try Quality at a lower % or WebP")
                     }
                 }
             } catch (_: Throwable) {
@@ -2134,7 +2374,15 @@ class ImageToolActivity : AppCompatActivity() {
                         // Result screen (not a silent save): two
                         // clear boxes (JPEG + WebP) + full-screen
                         // Preview + Save.
-                        val format = ImageCompressor.formatOf(input)
+                        // 2026-12-06 (audit I-H1): the output file
+                        // is ALWAYS a JPEG (".jpg", JPEG-encoded) —
+                        // the format field must say JPEG, not the
+                        // INPUT format. For a PNG/TIFF/BMP/AVIF/GIF
+                        // input the old value made showSmartResults
+                        // filter this real, valid result out, so the
+                        // user saw "No smaller JPG version" with no
+                        // Save button — and the preview labelled the
+                        // JPEG as "PNG"/"TIFF".
                         val saving = ((inputSize - result.length()) * 100 / inputSize).toInt()
                         // The WebP box only joins if it also
                         // reached the target — otherwise the JPEG
@@ -2142,7 +2390,7 @@ class ImageToolActivity : AppCompatActivity() {
                         val shown = mutableListOf(
                             ImageCompressor.LevelResult(
                                 "JPEG Target ${FileUtils.formatSize(targetBytes)}",
-                                format, 0, result, result.length(), saving
+                                ImageCompressor.Format.JPEG, 0, result, result.length(), saving
                             )
                         )
                         if (webpResult != null && webpResult.size <= targetBytes) {
@@ -2176,6 +2424,9 @@ class ImageToolActivity : AppCompatActivity() {
 
     /** Target too low: warn FIRST — the photo will look poor. */
     private fun showTooLowWarning(targetBytes: Long, minBytes: Long) {
+        // C-4 (2026-12-06): called from a worker thread's
+        // runOnUiThread — the user may have left by then.
+        if (!isAlive()) return
         setStatusText("That size is too low — the photo will look poor.")
         androidx.appcompat.app.AlertDialog.Builder(this)
             .setTitle("Very low target?")
@@ -2235,7 +2486,12 @@ class ImageToolActivity : AppCompatActivity() {
                         // 1) instead of a blank screen — the picker
                         // was hidden above, so re-render it.
                         renderStep()
-                        setStatusText("Already optimized — even the strongest settings couldn't shrink this image.")
+                        // 2026-12-06 (audit I-H6): "Already
+                        // optimized" overclaims — Quality tried only
+                        // the CHOSEN quality + a same-quality WebP
+                        // companion (pick 95% and 60% is never
+                        // tried). Name what was tried.
+                        setStatusText("No smaller version at this quality — try a lower quality or WebP.")
                     } else {
                         webpLazyResults = null
                         smartResults = allResults
@@ -2368,6 +2624,8 @@ class ImageToolActivity : AppCompatActivity() {
      *  side with a "×" between them, quick-pick chips for common
      *  exam sizes, and a teal Resize action. */
     private fun showCustomSizeDialog() {
+        // C-4 (2026-12-06): never post a dialog to a finished activity.
+        if (!isAlive()) return
         val density = resources.displayMetrics.density
         val dialog = Dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
@@ -2396,7 +2654,10 @@ class ImageToolActivity : AppCompatActivity() {
             setTextColor(getColor(R.color.hakunaa_text))
         }
         val hintText = TextView(this).apply {
-            text = "Enter the exact size you need — for exam forms."
+            // 2026-12-06 (audit I-M2): resize is FIT-INSIDE, not
+            // exact — one side may come out smaller. Say so here
+            // instead of promising the exact size.
+            text = "Enter the size to fit inside — the photo keeps its aspect ratio, so one side may come out smaller."
             textSize = 14f
             setTextColor(getColor(R.color.hakunaa_text_secondary))
             setPadding(0, (8 * density).toInt(), 0, (16 * density).toInt())
@@ -2545,10 +2806,11 @@ class ImageToolActivity : AppCompatActivity() {
                     // Warn when the target is bigger than the photo
                     // in both dimensions: resizeTo never upscales
                     // (v0.1.260), so it stays at its original size.
-                    // (inputW/H are the stored pixel bounds, which
-                    // may be swapped on EXIF-rotated photos — hence
-                    // the check in both orientations.)
-                    if ((w > inputW && h > inputH) || (w > inputH && h > inputW)) {
+                    // 2026-12-06 (audit I-M2): inputW/H are now the
+                    // EXIF-corrected dims, so the old two-orientation
+                    // check (for swapped stored bounds) simplifies
+                    // to one comparison.
+                    if (w > inputW && h > inputH) {
                         Toast.makeText(
                             this,
                             "Bigger than the photo — it will stay at its original size",
@@ -2596,6 +2858,9 @@ class ImageToolActivity : AppCompatActivity() {
                 val outFile = File(cacheDir, "hakunaa_resized_${System.currentTimeMillis()}.jpg")
                 val ok = ImageCompressor.resizeTo(input, outFile, w, h)
                 runOnUiThread {
+                    // C-4 (2026-12-06): worker thread finished after
+                    // the user left — no preview dialog on a dead activity.
+                    if (!isAlive()) return@runOnUiThread
                     if (ok && outFile.exists()) {
                         val after = outFile.length()
                         val fmt = ImageCompressor.formatOf(outFile)
@@ -2642,19 +2907,29 @@ class ImageToolActivity : AppCompatActivity() {
     }
 
     /** Save one finished file to Pictures/Hakunaa and show its sizes. */
+    /** Save a single (non-Smart) result to Pictures.
+     *  2026-12-06 (LOW): the MediaStore write used to run on the
+     *  UI thread (called from the preview dialog's Save tap) — it
+     *  now runs on a worker thread; only the dialog/status comes
+     *  back to the UI thread. */
     private fun saveSingleResult(outFile: java.io.File) {
         val after = outFile.length()
-        val saved = MediaStoreSaver.save(
-            this, outFile, MediaStoreSaver.Kind.IMAGE, outFile.name,
-            ImageCompressor.formatOf(outFile).mime
-        )
-        if (saved != null) {
-            setStatusText("")
-            SavedDialog.show(this, outFile, saved, ImageCompressor.formatOf(outFile), inputFile)
-        } else {
-            setStatusText("Done, but couldn't save to Pictures — please try again")
-        }
-        setResultText("${FileUtils.formatSize(inputSize)} → ${FileUtils.formatSize(after)} (${FileUtils.savedPercent(inputSize, after)})")
+        Thread {
+            val saved = MediaStoreSaver.save(
+                this, outFile, MediaStoreSaver.Kind.IMAGE, outFile.name,
+                ImageCompressor.formatOf(outFile).mime
+            )
+            runOnUiThread {
+                if (!isAlive()) return@runOnUiThread
+                if (saved != null) {
+                    setStatusText("")
+                    SavedDialog.show(this, outFile, saved, ImageCompressor.formatOf(outFile), inputFile)
+                } else {
+                    setStatusText("Done, but couldn't save to Pictures — please try again")
+                }
+                setResultText("${FileUtils.formatSize(inputSize)} → ${FileUtils.formatSize(after)} (${FileUtils.savedPercent(inputSize, after)})")
+            }
+        }.start()
     }
 
     /** The professional save confirmation — the shared dialog
@@ -3005,6 +3280,8 @@ class ImageToolActivity : AppCompatActivity() {
     /** Open the full-screen Preview + Compare dialog for ONE
      *  result (v0.1.121 redesign, v0.1.122: per-result button). */
     private fun openFullPreviewFor(result: ImageCompressor.LevelResult) {
+        // C-4 (2026-12-06): never post a dialog to a finished activity.
+        if (!isAlive()) return
         val input = inputFile ?: return
         FullPreviewDialog(
             this, input, result, inputSize,
@@ -3639,7 +3916,10 @@ class ImageToolActivity : AppCompatActivity() {
 
         if (smartDisplayed.isEmpty()) {
             container.addView(TextView(this).apply {
-                text = "No smaller JPG version for this photo — try Better Compress with WebP."
+                // 2026-12-06 (audit I-H6): the old text claimed
+                // no smaller JPG exists — Smart never tried WebP
+                // for a JPEG input except via Better Compress.
+                text = "No smaller version at these settings — try Better Compress with WebP."
                 textSize = 14f
                 setTextColor(getColor(R.color.hakunaa_text_secondary))
                 setPadding(16, 16, 16, 8)
@@ -3875,6 +4155,7 @@ class ImageToolActivity : AppCompatActivity() {
         Thread {
             try {
                 val removed = mutableListOf<String>()
+                var orientationKept = false
                 for ((label, value) in metadataBefore) {
                     // v0.1.260 (audit L-I3): Orientation "Normal"
                     // (EXIF 1) is nothing to remove — it is not
@@ -3883,7 +4164,19 @@ class ImageToolActivity : AppCompatActivity() {
                     if (value != "Not present" && label in listOf(
                             "Date taken", "Camera", "Location", "ISO", "Orientation"
                         )
-                    ) removed.add(label)
+                    ) {
+                        // 2026-12-06 (audit I-M1): the strip
+                        // DELIBERATELY keeps the orientation tag
+                        // (a minimal EXIF segment) so the photo
+                        // still displays upright — it is NOT
+                        // removed, so it must not be listed as
+                        // removed. Record that it was kept instead.
+                        if (label == "Orientation") {
+                            orientationKept = true
+                            continue
+                        }
+                        removed.add(label)
+                    }
                 }
                 // Save with the ACTUAL format's extension (a WebP
                 // input stays a WebP file, not a misnamed .jpg).
@@ -3893,6 +4186,7 @@ class ImageToolActivity : AppCompatActivity() {
                 runOnUiThread {
                     if (ok && out.exists()) {
                         metadataRemovedList = removed
+                        metadataOrientationKept = orientationKept
                         // NO auto-save (user 2026-11-30): the cleaned
                         // file waits in cache until the user taps
                         // Save on the Before/After screen. The
@@ -3960,21 +4254,43 @@ class ImageToolActivity : AppCompatActivity() {
             }
             container.addView(note)
         }
+        // 2026-12-06 (audit I-M1): the strip keeps the orientation
+        // tag on purpose — say so, instead of claiming it was
+        // removed (the old After screen printed
+        // "✓ Orientation removed" for every rotated photo).
+        if (metadataOrientationKept) {
+            val kept = TextView(this).apply {
+                text = "Orientation kept so the photo still displays upright"
+                textSize = 13f
+                setTextColor(getColor(R.color.hakunaa_text_secondary))
+                setPadding(0, (8 * density).toInt(), 0, 0)
+            }
+            container.addView(kept)
+        }
     }
 
+    /** Save a Smart / Quality / HD / Target result to Pictures.
+     *  2026-12-06 (LOW): the MediaStore write used to run on the
+     *  UI thread — it now runs on a worker thread; only the
+     *  dialog/status comes back to the UI thread. */
     private fun saveSmartResult(r: ImageCompressor.LevelResult) {
-        val saved = MediaStoreSaver.save(
-            this, r.file, MediaStoreSaver.Kind.IMAGE, r.file.name,
-            ImageCompressor.formatOf(r.file).mime
-        )
-        if (saved != null) {
-            // Professional Saved popup on EVERY save (v0.1.124) —
-            // not just Convert.
-            setStatusText("")
-            SavedDialog.show(this, r.file, saved, ImageCompressor.formatOf(r.file), inputFile)
-        } else {
-            setStatusText("Done, but couldn't save to Pictures — please try again")
-        }
-        setResultText("${FileUtils.formatSize(inputSize)} → ${FileUtils.formatSize(r.size)} (${r.savingPercent}% smaller)")
+        Thread {
+            val saved = MediaStoreSaver.save(
+                this, r.file, MediaStoreSaver.Kind.IMAGE, r.file.name,
+                ImageCompressor.formatOf(r.file).mime
+            )
+            runOnUiThread {
+                if (!isAlive()) return@runOnUiThread
+                if (saved != null) {
+                    // Professional Saved popup on EVERY save (v0.1.124) —
+                    // not just Convert.
+                    setStatusText("")
+                    SavedDialog.show(this, r.file, saved, ImageCompressor.formatOf(r.file), inputFile)
+                } else {
+                    setStatusText("Done, but couldn't save to Pictures — please try again")
+                }
+                setResultText("${FileUtils.formatSize(inputSize)} → ${FileUtils.formatSize(r.size)} (${r.savingPercent}% smaller)")
+            }
+        }.start()
     }
 }

@@ -36,6 +36,11 @@ class CropView @JvmOverloads constructor(
     /** Corners in bitmap coordinates: TL, TR, BR, BL. */
     private val corners = FloatArray(8)
     private var hasCorners = false
+    /** S-M6: called when the user drags a corner / edge
+     *  handle or pans the frame (CropActivity marks the
+     *  corners as the user's then — a rotate must transform
+     *  them instead of re-detecting). */
+    var onUserAdjustedCorners: (() -> Unit)? = null
     /** Locked aspect ratio (width / height) — corners stay a
      *  rectangle of this ratio (Fit to social media, DP). Null = free. */
     var aspectRatio: Float? = null
@@ -379,6 +384,8 @@ class CropView @JvmOverloads constructor(
                     }
                     lastPanX = bx
                     lastPanY = by
+                    // S-M6: the user moved the frame.
+                    onUserAdjustedCorners?.invoke()
                     invalidate()
                     return true
                 }
@@ -399,6 +406,8 @@ class CropView @JvmOverloads constructor(
                     corners[j * 2] = (corners[j * 2] + dx).coerceIn(0f, bmp.width.toFloat())
                     corners[j * 2 + 1] = (corners[j * 2 + 1] + dy).coerceIn(0f, bmp.height.toFloat())
                 }
+                // S-M6: the user moved a corner / edge.
+                onUserAdjustedCorners?.invoke()
                 invalidate()
                 return true
             }

@@ -49,7 +49,7 @@ import java.util.Locale
  * NO View button — left is a small SQUARE thumbnail (real video frame
  * / image via loadThumbnail, coloured type square for audio / PDF),
  * right end is a 3-dot menu (⋮) with Open, Share, Download, Save As.
- * Download saves a copy to Downloads/Hakunaa; Save As opens the
+ * Download saves a copy to Download/Hakunaa; Save As opens the
  * system picker (user picks where + what name).
  *
  * Home → Files. Design A — Google Files style (user picked A "with
@@ -130,7 +130,12 @@ class FilesActivity : AppCompatActivity() {
             } catch (_: Throwable) {
                 false
             }
-            runOnUiThread { toast(if (ok) "Saved" else "Save failed") }
+            // 2026-12-06 (W-M2): refresh after a successful Save As,
+            // so a copy saved into a Hakunaa folder shows at once.
+            runOnUiThread {
+                toast(if (ok) "Saved" else "Save failed")
+                if (ok) refreshFilesTab()
+            }
         }.start()
     }
 
@@ -300,6 +305,15 @@ class FilesActivity : AppCompatActivity() {
         pendingSaveAsUri?.let { outState.putString("pending_save_as_uri", it.toString()) }
     }
 
+    // 2026-12-06 (W-M2): there was no onResume at all — returning
+    // to an already-open Files screen from another tool (save a
+    // result, press Back) showed a stale list until the user
+    // switched tabs or reopened Files. Refresh the shown tab.
+    override fun onResume() {
+        super.onResume()
+        if (showingCache) refreshCacheTab() else refreshFilesTab()
+    }
+
     private fun tabButton(text: String, selected: Boolean, onClick: () -> Unit): TextView {
         return TextView(this).apply {
             this.text = text
@@ -443,7 +457,10 @@ class FilesActivity : AppCompatActivity() {
         while (filesBox.childCount > 1) filesBox.removeViewAt(1)
         val filtered = savedFiles.filter { f ->
             when (filesFilter) {
-                "PDF" -> f.mime == "application/pdf"
+                // 2026-12-06: crash-log .txt files (text/plain, in
+                // Download/Hakunaa) count as documents too — they
+                // used to appear only under the All chip.
+                "PDF" -> f.mime == "application/pdf" || f.mime == "text/plain"
                 "Video" -> f.mime.startsWith("video/")
                 "Image" -> f.mime.startsWith("image/")
                 "Audio" -> f.mime.startsWith("audio/")
@@ -932,29 +949,46 @@ class FilesActivity : AppCompatActivity() {
         }
     }
 
-    /** "Download" = save a copy into the Downloads folder. */
+    /** "Download" = save a copy into the Downloads folder.
+     *  2026-12-06 (W-H1): the MediaStoreSaver.save call ran inside
+     *  runOnUiThread — copying a whole (hundreds of MB) video on
+     *  the UI thread froze the screen and risked ANR. The temp
+     *  copy was already backgrounded; the save now is too, and
+     *  only the toast + refresh come back to the UI thread.
+     *  2026-12-06 (W-H3): any MIME containing "*" is treated as
+     *  unknown and derived from the extension — the old guard
+     *  only excluded "* / *", so CacheManager's "video/ *" /
+     *  "image/ *" / "audio/ *" were stored literally as the
+     *  Downloads row's MIME_TYPE. 2026-12-06 (W-M2): refresh
+     *  after a successful Download. Folder name in the toast
+     *  corrected: the real path is Download/Hakunaa, not
+     *  Downloads/Hakunaa. */
     private fun downloadFile(f: SavedFile) {
         Thread {
             val tmp = uriToTempFile(f.uri, f.name)
+            if (tmp == null) {
+                runOnUiThread { toast("Download failed") }
+                return@Thread
+            }
+            // v0.1.260 (audit H19/H21): pass the file's REAL mime
+            // type — Kind.LOG defaults to "text/plain", so a
+            // downloaded video was stored as text: it never showed
+            // under the Video chip and opened in a text viewer.
+            // Fall back to the extension when MediaStore has no mime.
+            val mime = f.mime.takeIf { it.isNotBlank() && !it.contains("*") }
+                ?: android.webkit.MimeTypeMap.getSingleton()
+                    .getMimeTypeFromExtension(f.name.substringAfterLast(".", "").lowercase())
+            val saved = MediaStoreSaver.save(
+                this, tmp, MediaStoreSaver.Kind.LOG, f.name, mime
+            )
+            try { tmp.delete() } catch (_: Throwable) { }
             runOnUiThread {
-                if (tmp == null) {
+                if (saved != null) {
+                    toast("Downloaded to Download/Hakunaa")
+                    refreshFilesTab()
+                } else {
                     toast("Download failed")
-                    return@runOnUiThread
                 }
-                // v0.1.260 (audit H19/H21): pass the file's REAL mime
-                // type — Kind.LOG defaults to "text/plain", so a
-                // downloaded video was stored as text: it never showed
-                // under the Video chip and opened in a text viewer.
-                // Fall back to the extension when MediaStore has no mime.
-                val mime = f.mime.takeIf { it != "*/*" && it.isNotBlank() }
-                    ?: android.webkit.MimeTypeMap.getSingleton()
-                        .getMimeTypeFromExtension(f.name.substringAfterLast(".", "").lowercase())
-                val saved = MediaStoreSaver.save(
-                    this, tmp, MediaStoreSaver.Kind.LOG, f.name, mime
-                )
-                try { tmp.delete() } catch (_: Throwable) { }
-                if (saved != null) toast("Downloaded to Downloads/Hakunaa")
-                else toast("Download failed")
             }
         }.start()
     }
@@ -968,8 +1002,12 @@ class FilesActivity : AppCompatActivity() {
     private fun uriToTempFile(uri: Uri, name: String): File? {
         return try {
             val tmp = File(cacheDir, "dl_${System.currentTimeMillis()}_$name")
-            contentResolver.openInputStream(uri)?.use { input ->
-                tmp.outputStream().use { output -> input.copyTo(output) }
+            // 2026-12-06: openInputStream() can return null — the old
+            // code then returned the (never created) File anyway, a
+            // phantom the later save failed on. Null stream = null.
+            val input = contentResolver.openInputStream(uri) ?: return null
+            input.use { inputStream ->
+                tmp.outputStream().use { output -> inputStream.copyTo(output) }
             }
             tmp
         } catch (_: Throwable) {
@@ -1343,13 +1381,24 @@ class FilesActivity : AppCompatActivity() {
             .show()
     }
 
+    /** Exact MIME for a cache file (2026-12-06, W-H3): MimeTypeMap
+     *  first — CacheManager.mimeFor returns class wildcards
+     *  ("video/ *", "image/ *") which are fine for a chip filter
+     *  but malformed as a stored MIME or a share/view type, and
+     *  exact-MIME consumers can fail to recognise the file. */
+    private fun exactMimeFor(file: File): String {
+        val ext = file.name.substringAfterLast(".", "").lowercase()
+        return android.webkit.MimeTypeMap.getSingleton()
+            .getMimeTypeFromExtension(ext) ?: CacheManager.mimeFor(file)
+    }
+
     private fun shareCacheFile(file: File) {
         try {
             val uri = FileProvider.getUriForFile(
                 this, "${packageName}.fileprovider", file
             )
             val intent = Intent(Intent.ACTION_SEND).apply {
-                type = CacheManager.mimeFor(file)
+                type = exactMimeFor(file)
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
@@ -1371,16 +1420,29 @@ class FilesActivity : AppCompatActivity() {
     }
 
     private fun restoreFile(entry: CacheManager.CacheFile) {
-        val (kind, displayName) = CacheManager.restoreTarget(entry.file)
-        val uri = MediaStoreSaver.save(this, entry.file, kind, displayName)
-        if (uri != null) {
-            try { entry.file.delete() } catch (_: Throwable) { }
-            toast("Restored to Files")
-            refreshCacheTab()
-            refreshFilesTab()
-        } else {
-            toast("Restore failed — please try again")
-        }
+        // 2026-12-06 (W-H1): MediaStoreSaver.save copies the whole
+        // file — on the MAIN thread a large video froze the UI and
+        // risked ANR (same fix as downloadFile above and WhatsApp
+        // saveResult). The save runs on a background thread now;
+        // only the toast + refresh come back to the UI thread.
+        Thread {
+            val (kind, displayName) = CacheManager.restoreTarget(entry.file)
+            val uri = MediaStoreSaver.save(this, entry.file, kind, displayName)
+            runOnUiThread {
+                if (uri != null) {
+                    try { entry.file.delete() } catch (_: Throwable) { }
+                    // 2026-12-06: the Restore toast named no folder;
+                    // it now names the real one (Movies/Hakunaa,
+                    // Pictures/Hakunaa, Documents/Hakunaa or
+                    // Music/Hakunaa, per kind).
+                    toast("Restored to ${kind.folder}")
+                    refreshCacheTab()
+                    refreshFilesTab()
+                } else {
+                    toast("Restore failed — please try again")
+                }
+            }
+        }.start()
     }
 
     private fun viewFile(file: File) {
@@ -1389,7 +1451,9 @@ class FilesActivity : AppCompatActivity() {
                 this, "${packageName}.fileprovider", file
             )
             val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, CacheManager.mimeFor(file))
+                // 2026-12-06 (W-H3): exact MIME, not the "video/*"
+                // class wildcard from mimeFor.
+                setDataAndType(uri, exactMimeFor(file))
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             // v0.1.257 (user 2026-12-03 20:27 IST: "Cache la video

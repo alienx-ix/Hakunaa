@@ -24,6 +24,7 @@ import com.tom_roush.pdfbox.rendering.PDFRenderer
 import com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import com.hakunaa.app.core.FileUtils
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -64,7 +65,10 @@ object PdfTools {
         }
     }
 
-    /** Split [input] into one PDF per page in [outputDir]. Returns the created files. */
+    /** Split [input] into one PDF per page in [outputDir]. Returns the created files.
+     *  (P-M11): a failure part-way returns the parts converted so far instead of
+     *  deleting them all — a 100-page split failing on page 99 yields 99 files,
+     *  and the caller warns about the missing pages. */
     fun split(input: File, outputDir: File): List<File> {
         val created = mutableListOf<File>()
         try {
@@ -82,13 +86,10 @@ object PdfTools {
                 }
             }
         } catch (_: Throwable) {
-            // A failed split must not leave invisible part files
-            // behind (v0.1.260, audit M-P9): delete every part
-            // already written — they are unusable on their own.
-            for (f in created) {
-                try { f.delete() } catch (_: Throwable) { }
-            }
-            return emptyList()
+            // (P-M11): keep the parts converted so far — deleting
+            // them all made one bad page cost the whole split.
+            // The caller warns that the split is partial.
+            return created
         }
         return created
     }
@@ -275,11 +276,14 @@ object PdfTools {
      * back a bigger file.
      * Returns a Pair: (images replaced, settings note). The note is
      * "" if the standard settings won, or names the stronger
-     * settings used. Returns (-1, "") on failure, and (0, "already")
-     * if even the strongest settings could not shrink it (in that
-     * case NO output file is left behind).
+     * settings used. Returns (0, "already") if even the strongest
+     * settings could not shrink it (in that case NO output file is
+     * left behind). Returns NULL when the best result could not be
+     * moved to [output] (P-M3) — a success-shaped result with no
+     * file at [output] is a lie; callers must treat null as a
+     * failed save, not as "already as small as it gets".
      */
-    fun compressSmartBest(input: File, output: File): Pair<Int, String> {
+    fun compressSmartBest(input: File, output: File): Pair<Int, String>? {
         val inputSize = input.length()
         val attempts = listOf(
             Triple(150, 0.82f, ""),
@@ -356,6 +360,14 @@ object PdfTools {
             bestReplaced < 0 -> {
                 try { output.delete() } catch (_: Throwable) { }
                 Pair(0, "already")
+            }
+            keptCandidate != null -> {
+                // (P-M3): the smallest result exists, but rename +
+                // copy both failed — there is NO file at [output].
+                // Report failure (null), never a success-shaped
+                // Pair. A partial copy at [output] must not linger.
+                try { output.delete() } catch (_: Throwable) { }
+                null
             }
             else -> Pair(bestReplaced, bestNote)
         }
@@ -627,8 +639,27 @@ object PdfTools {
         }
     }
 
-    /** One image per page, fit to an A4 page. Returns true on success. */
-    fun imageToPdf(imageFile: File, output: File): Boolean {
+    /** Result of building a PDF from images (P-M4): [ok] plus the
+     *  file names that could not be decoded and were skipped, so
+     *  the caller can say "N pages skipped" instead of silently
+     *  handing back a shorter PDF. */
+    data class ImagePdfResult(val ok: Boolean, val skipped: List<String>)
+
+    /** Flatten a bitmap with alpha onto white (P-M7): JPEG has no
+     *  alpha channel, so a transparent PNG encoded straight to
+     *  JPEG gets a black background. White matches a printed page.
+     *  Returns the original bitmap unchanged when it has no alpha. */
+    private fun flattenOnWhite(bitmap: Bitmap): Bitmap {
+        if (!bitmap.hasAlpha()) return bitmap
+        val out = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(out)
+        canvas.drawColor(android.graphics.Color.WHITE)
+        canvas.drawBitmap(bitmap, 0f, 0f, null)
+        return out
+    }
+
+    /** One image per page, fit to an A4 page. */
+    fun imageToPdf(imageFile: File, output: File): ImagePdfResult {
         return imageToPdf(listOf(imageFile), output)
     }
 
@@ -637,7 +668,7 @@ object PdfTools {
      * scaled to fit with a small margin. Used by the scanner, which
      * combines several scanned photos into a single PDF.
      */
-    fun imageToPdf(imageFiles: List<File>, output: File): Boolean {
+    fun imageToPdf(imageFiles: List<File>, output: File): ImagePdfResult {
         return imageToPdf(imageFiles, output, PDRectangle.A4)
     }
 
@@ -648,48 +679,66 @@ object PdfTools {
      * multi-page screen. Same lossless engine as the A4 version —
      * one page per image, scaled to fit with a small margin.
      */
-    fun imageToPdf(imageFiles: List<File>, output: File, pageRect: PDRectangle): Boolean {
+    fun imageToPdf(imageFiles: List<File>, output: File, pageRect: PDRectangle): ImagePdfResult {
+        // (I-H3): decode EXIF-aware — a portrait photo's pixels
+        // are stored landscape with a rotation tag, and the raw
+        // decode embedded them sideways. (P-M7): no flattening
+        // here — LosslessFactory keeps the alpha channel, so a
+        // transparent PNG stays transparent instead of going black.
+        val skipped = mutableListOf<String>()
         return try {
             PDDocument().use { doc ->
                 var added = 0
                 for (imageFile in imageFiles) {
-                    // (L-S6): one undecodable page must not
-                    // fail the whole export — skip it and
-                    // keep the remaining pages.
-                    val bitmap = BitmapFactory.decodeFile(imageFile.absolutePath) ?: continue
                     try {
-                        val page = PDPage(pageRect)
-                        doc.addPage(page)
-                        val image = LosslessFactory.createFromImage(doc, bitmap)
-                        PDPageContentStream(doc, page).use { content ->
-                            val pageWidth = page.mediaBox.width
-                            val pageHeight = page.mediaBox.height
-                            val scale = minOf(
-                                pageWidth / bitmap.width.toFloat(),
-                                pageHeight / bitmap.height.toFloat()
-                            ) * 0.95f
-                            val width = bitmap.width * scale
-                            val height = bitmap.height * scale
-                            val x = (pageWidth - width) / 2f
-                            val y = (pageHeight - height) / 2f
-                            content.drawImage(image, x, y, width, height)
+                        // (L-S6): one undecodable page must not
+                        // fail the whole export — skip it and
+                        // keep the remaining pages.
+                        val bitmap = FileUtils.decodeBitmapWithExif(imageFile.absolutePath)
+                        if (bitmap == null) {
+                            skipped.add(imageFile.name)
+                            continue
                         }
-                    } finally {
-                        // (v0.1.260, audit L-P6): recycle even when
-                        // the image factory throws — the old code
-                        // only recycled after a successful draw.
-                        try { bitmap.recycle() } catch (_: Throwable) { }
+                        try {
+                            val page = PDPage(pageRect)
+                            doc.addPage(page)
+                            val image = LosslessFactory.createFromImage(doc, bitmap)
+                            PDPageContentStream(doc, page).use { content ->
+                                val pageWidth = page.mediaBox.width
+                                val pageHeight = page.mediaBox.height
+                                val scale = minOf(
+                                    pageWidth / bitmap.width.toFloat(),
+                                    pageHeight / bitmap.height.toFloat()
+                                ) * 0.95f
+                                val width = bitmap.width * scale
+                                val height = bitmap.height * scale
+                                val x = (pageWidth - width) / 2f
+                                val y = (pageHeight - height) / 2f
+                                content.drawImage(image, x, y, width, height)
+                            }
+                        } finally {
+                            // (v0.1.260, audit L-P6): recycle even when
+                            // the image factory throws — the old code
+                            // only recycled after a successful draw.
+                            try { bitmap.recycle() } catch (_: Throwable) { }
+                        }
+                        added++
+                    } catch (_: Throwable) {
+                        // (I-M8): one THROWING page (not just an
+                        // undecodable one) must not fail the whole
+                        // export either — skip it and keep going.
+                        skipped.add(imageFile.name)
+                        continue
                     }
-                    added++
                 }
                 // (L-S6): only fail when NO page could be
                 // added at all — never save an empty PDF.
-                if (added == 0) return false
+                if (added == 0) return ImagePdfResult(false, skipped)
                 doc.save(output)
             }
-            true
+            ImagePdfResult(true, skipped)
         } catch (_: Throwable) {
-            false
+            ImagePdfResult(false, skipped)
         }
     }
 
@@ -710,7 +759,7 @@ object PdfTools {
      * [imageToPdfOriginal] and [imageToPdfExtreme].
      */
     fun imageToPdfOptimized(imageFiles: List<File>, output: File): Boolean {
-        return imageToPdfQuality(imageFiles, output, 2000, 0.8f)
+        return imageToPdfQuality(imageFiles, output, 2000, 0.8f).ok
     }
 
     /**
@@ -720,7 +769,7 @@ object PdfTools {
      * roughly 4–8 MB instead of 22 MB (lossless PNG).
      */
     fun imageToPdfOriginal(imageFiles: List<File>, output: File): Boolean {
-        return imageToPdfQuality(imageFiles, output, Int.MAX_VALUE, 0.95f)
+        return imageToPdfQuality(imageFiles, output, Int.MAX_VALUE, 0.95f).ok
     }
 
     /**
@@ -729,7 +778,7 @@ object PdfTools {
      * slow connections. A 2-page scan is a few hundred KB.
      */
     fun imageToPdfExtreme(imageFiles: List<File>, output: File): Boolean {
-        return imageToPdfQuality(imageFiles, output, 1200, 0.6f)
+        return imageToPdfQuality(imageFiles, output, 1200, 0.6f).ok
     }
 
     /** Shared engine for the three export tiers. [maxSidePx] is
@@ -740,7 +789,7 @@ object PdfTools {
         output: File,
         maxSidePx: Int,
         jpegQuality: Float
-    ): Boolean {
+    ): ImagePdfResult {
         return imageToPdfQuality(imageFiles, output, maxSidePx, jpegQuality, PDRectangle.A4)
     }
 
@@ -754,56 +803,86 @@ object PdfTools {
         maxSidePx: Int,
         jpegQuality: Float,
         pageRect: PDRectangle
-    ): Boolean {
+    ): ImagePdfResult {
+        // (I-H3): decode EXIF-aware — a portrait photo's pixels
+        // are stored landscape with a rotation tag, and the raw
+        // decode embedded them sideways while the thumbs showed
+        // them upright. The decode cap also downsamples at decode
+        // time instead of full-res-then-downscale.
+        val skipped = mutableListOf<String>()
         return try {
             PDDocument().use { doc ->
                 var added = 0
                 for (imageFile in imageFiles) {
-                    // (L-S6): one undecodable page must not
-                    // fail the whole tier — skip it and keep
-                    // the remaining pages.
-                    val original = BitmapFactory.decodeFile(imageFile.absolutePath) ?: continue
                     try {
-                        val bitmap = downscaleForPrint(original, maxSidePx)
+                        // (L-S6): one undecodable page must not
+                        // fail the whole tier — skip it and keep
+                        // the remaining pages.
+                        val original = FileUtils.decodeBitmapWithExif(
+                            imageFile.absolutePath,
+                            if (maxSidePx == Int.MAX_VALUE) 0 else maxSidePx
+                        )
+                        if (original == null) {
+                            skipped.add(imageFile.name)
+                            continue
+                        }
                         try {
-                            val page = PDPage(pageRect)
-                            doc.addPage(page)
-                            val image = JPEGFactory.createFromImage(doc, bitmap, jpegQuality)
-                            PDPageContentStream(doc, page).use { content ->
-                                val pageWidth = page.mediaBox.width
-                                val pageHeight = page.mediaBox.height
-                                val scale = minOf(
-                                    pageWidth / bitmap.width.toFloat(),
-                                    pageHeight / bitmap.height.toFloat()
-                                ) * 0.95f
-                                val width = bitmap.width * scale
-                                val height = bitmap.height * scale
-                                val x = (pageWidth - width) / 2f
-                                val y = (pageHeight - height) / 2f
-                                content.drawImage(image, x, y, width, height)
+                            val bitmap = downscaleForPrint(original, maxSidePx)
+                            // (P-M7): JPEG has no alpha — flatten a
+                            // transparent image onto white first, or
+                            // the transparent areas come out black.
+                            val flat = flattenOnWhite(bitmap)
+                            try {
+                                val page = PDPage(pageRect)
+                                doc.addPage(page)
+                                val image = JPEGFactory.createFromImage(doc, flat, jpegQuality)
+                                PDPageContentStream(doc, page).use { content ->
+                                    val pageWidth = page.mediaBox.width
+                                    val pageHeight = page.mediaBox.height
+                                    val scale = minOf(
+                                        pageWidth / bitmap.width.toFloat(),
+                                        pageHeight / bitmap.height.toFloat()
+                                    ) * 0.95f
+                                    val width = bitmap.width * scale
+                                    val height = bitmap.height * scale
+                                    val x = (pageWidth - width) / 2f
+                                    val y = (pageHeight - height) / 2f
+                                    content.drawImage(image, x, y, width, height)
+                                }
+                            } finally {
+                                // (v0.1.260, audit L-P6): recycle the
+                                // downscaled / flattened copies even
+                                // when the factory throws; the
+                                // original is recycled by the outer
+                                // finally below.
+                                if (flat !== bitmap) {
+                                    try { flat.recycle() } catch (_: Throwable) { }
+                                }
+                                if (bitmap !== original) {
+                                    try { bitmap.recycle() } catch (_: Throwable) { }
+                                }
                             }
                         } finally {
-                            // (v0.1.260, audit L-P6): recycle the
-                            // downscaled copy even when the factory
-                            // throws; the original is recycled by
-                            // the outer finally below.
-                            if (bitmap !== original) {
-                                try { bitmap.recycle() } catch (_: Throwable) { }
-                            }
+                            try { original.recycle() } catch (_: Throwable) { }
                         }
-                    } finally {
-                        try { original.recycle() } catch (_: Throwable) { }
+                        added++
+                    } catch (_: Throwable) {
+                        // (I-M8): one THROWING page (e.g. the JPEG
+                        // factory OOMing on a huge page) must not
+                        // fail the whole tier — skip it and keep
+                        // the remaining pages.
+                        skipped.add(imageFile.name)
+                        continue
                     }
-                    added++
                 }
                 // (L-S6): only fail when NO page could be
                 // added at all — never save an empty PDF.
-                if (added == 0) return false
+                if (added == 0) return ImagePdfResult(false, skipped)
                 doc.save(output)
             }
-            true
+            ImagePdfResult(true, skipped)
         } catch (_: Throwable) {
-            false
+            ImagePdfResult(false, skipped)
         }
     }
 
@@ -882,7 +961,9 @@ object PdfTools {
     /**
      * Watermark: stamp [text] diagonally across every page, in
      * semi-transparent light grey, so the content stays readable
-     * underneath. Returns true on success.
+     * underneath. Returns the number of pages actually stamped
+     * (P-M8) — 0 on failure. The old Boolean let the UI claim
+     * "Watermark on N pages" for pages whose stamp had thrown.
      */
     /**
      * Watermark (v0.1.153, Fix #28 — options version).
@@ -905,7 +986,7 @@ object PdfTools {
     fun watermark(
         input: File, output: File, text: String,
         opts: WatermarkOptions = WatermarkOptions()
-    ): Boolean {
+    ): Int {
         return try {
             var stamped = 0
             PDDocument.load(input).use { doc ->
@@ -993,9 +1074,12 @@ object PdfTools {
                 }
                 if (stamped > 0) doc.save(output)
             }
-            stamped > 0 && output.exists() && output.length() > 0
+            // (P-M8): the real count — 0 unless a stamped file
+            // actually exists, so the UI never claims pages that
+            // were never stamped.
+            if (stamped > 0 && output.exists() && output.length() > 0) stamped else 0
         } catch (_: Throwable) {
-            false
+            0
         }
     }
 
@@ -1165,9 +1249,12 @@ object PdfTools {
     /**
      * Extract Images: save every embedded image to [outputDir] as
      * PNG or JPEG (matching its stored format). Returns the created
-     * files. Also walks nested Form XObjects.
+     * files. Also walks nested Form XObjects. Returns NULL when the
+     * PDF itself could not be read (P-M12) — a corrupt/locked file
+     * is not "no images found"; a genuinely image-free PDF returns
+     * an empty list.
      */
-    fun extractImages(input: File, outputDir: File): List<File> {
+    fun extractImages(input: File, outputDir: File): List<File>? {
         val created = mutableListOf<File>()
         // Identity keys of images already extracted (v0.1.260,
         // audit M-P12): a logo repeated on every page is one
@@ -1183,7 +1270,7 @@ object PdfTools {
                 }
             }
         } catch (_: Throwable) {
-            return emptyList()
+            return null
         }
         return created
     }
@@ -1325,11 +1412,6 @@ object PdfTools {
     }
 
     /**
-     * Extract TXT: pull all text out of the PDF. Returns the text,
-     * or null on failure. The caller saves it as a .txt file.
-     */
-
-    /**
      * True if [input] is a password-locked PDF (v0.1.260, audit
      * L-P10): loading it without a password throws
      * InvalidPasswordException. A corrupt or unreadable file
@@ -1355,7 +1437,12 @@ object PdfTools {
             PDDocument.load(input).use { doc ->
                 val permission = AccessPermission()
                 val policy = StandardProtectionPolicy(password, password, permission)
-                policy.encryptionKeyLength = 128
+                // (P-M5): 256-bit selects AES-256 in PDFBox 2.x.
+                // 128-bit is RC4-128, not AES — the feature is
+                // described as AES, so use the AES key length.
+                // Phone-verify: open the protected file in an
+                // external viewer with the password.
+                policy.encryptionKeyLength = 256
                 doc.protect(policy)
                 doc.save(output)
             }
@@ -1515,9 +1602,63 @@ object PdfTools {
     /**
      * Sign PDF: draw the [signaturePng] (transparent PNG from the
      * signature pad) onto page [pageIndex] (0-based) at (x, y)
-     * PDF points from the bottom-left corner, sized w x h points.
-     * Returns true on success.
+     * DISPLAYED points from the bottom-left corner of the page as
+     * the user sees it, sized w x h displayed points. The Sign UI
+     * works in displayed points (pageInfo's swapped W/H), so the
+     * stamp is converted to PDF coords + counter-rotated exactly
+     * like pageNumbers (P-H4) — on a 90°/270° page the old code
+     * stamped at raw PDF points and landed in the wrong place,
+     * rotated. Returns true on success.
      */
+    /** Stamp [img] onto [page] at the DISPLAYED rect (x from
+     *  left, y from bottom, w/h in displayed points — the coords
+     *  the Sign UI works in). Converts display -> PDF coords the
+     *  same way pageNumbers does, and counter-rotates the image
+     *  about the rect centre so it lands upright on rotated pages
+     *  (P-H4). For an unrotated page this is exactly drawImage at
+     *  (x, y, w, h), so existing behaviour is unchanged there. */
+    private fun stampImageAtDisplayRect(
+        doc: PDDocument, page: PDPage, img: PDImageXObject,
+        dispW: Float, dispH: Float, x: Float, yBottom: Float, w: Float, h: Float
+    ) {
+        val crop = page.cropBox
+        val rot = ((page.rotation % 360) + 360) % 360
+        // Display rect corners as (dx from left, dy from top).
+        val dx0 = x
+        val dx1 = x + w
+        val dyTop0 = dispH - (yBottom + h) // top edge
+        val dyTop1 = dispH - yBottom       // bottom edge
+        // Corner -> PDF point, pageNumbers' mapping.
+        fun toPdf(dx: Float, dy: Float): Pair<Float, Float> = when (rot) {
+            90 -> Pair(crop.lowerLeftX + (dispH - dy), crop.lowerLeftY + dx)
+            180 -> Pair(crop.lowerLeftX + (dispW - dx), crop.lowerLeftY + dy)
+            270 -> Pair(crop.lowerLeftX + dy, crop.lowerLeftY + (dispW - dx))
+            else -> Pair(crop.lowerLeftX + dx, crop.lowerLeftY + (dispH - dy))
+        }
+        val (ax, ay) = toPdf(dx0, dyTop0)
+        val (bx, by) = toPdf(dx1, dyTop1)
+        val pdfX = minOf(ax, bx)
+        val pdfY = minOf(ay, by)
+        val pdfW = kotlin.math.abs(bx - ax)
+        val pdfH = kotlin.math.abs(by - ay)
+        val cx = pdfX + pdfW / 2f
+        val cy = pdfY + pdfH / 2f
+        PDPageContentStream(
+            doc, page,
+            PDPageContentStream.AppendMode.APPEND, true, true
+        ).use { cs ->
+            cs.saveGraphicsState()
+            cs.transform(Matrix.getTranslateInstance(cx, cy))
+            // Counter-rotate, exactly like pageNumbers' text
+            // matrix (-rot): the viewer adds the page rotation on
+            // top, so the stamp lands upright at the wanted rect.
+            cs.transform(Matrix.getRotateInstance(Math.toRadians((-rot).toDouble()), 0f, 0f))
+            cs.transform(Matrix.getTranslateInstance(-w / 2f, -h / 2f))
+            cs.drawImage(img, 0f, 0f, w, h)
+            cs.restoreGraphicsState()
+        }
+    }
+
     fun signPdf(
         input: File, output: File, signaturePng: File,
         pageIndex: Int, x: Float, y: Float, w: Float, h: Float
@@ -1529,12 +1670,13 @@ object PdfTools {
                 PDDocument.load(input).use { doc ->
                     val page = doc.getPage(pageIndex)
                     val img = LosslessFactory.createFromImage(doc, bitmap)
-                    PDPageContentStream(
-                        doc, page,
-                        PDPageContentStream.AppendMode.APPEND, true, true
-                    ).use { cs ->
-                        cs.drawImage(img, x, y, w, h)
-                    }
+                    // (P-H4): (x, y, w, h) are DISPLAYED points —
+                    // convert + counter-rotate, like pageNumbers.
+                    val box = page.mediaBox
+                    val rot = ((page.rotation % 360) + 360) % 360
+                    val dispW = if (rot == 90 || rot == 270) box.height else box.width
+                    val dispH = if (rot == 90 || rot == 270) box.width else box.height
+                    stampImageAtDisplayRect(doc, page, img, dispW, dispH, x, y, w, h)
                     doc.save(output)
                 }
                 true
@@ -1550,8 +1692,9 @@ object PdfTools {
         }
     }
 
-    /** One placed signature for [signMultiple]: [x]/[y] are PDF
-     * points from the bottom-left corner of [page]. */
+    /** One placed signature for [signMultiple]: [x]/[y] are
+     * DISPLAYED points from the bottom-left corner of [page] as
+     * the user sees it (same convention as [signPdf]). */
     data class SignPlacement(
         val bitmap: Bitmap,
         val page: Int,
@@ -1569,18 +1712,22 @@ object PdfTools {
      * Returns true on success.
      */
     fun signMultiple(input: File, output: File, placements: List<SignPlacement>): Boolean {
+        // (LOW): an empty placement list stamps nothing — that is
+        // a failure, not a success. Callers already guard this.
+        if (placements.isEmpty()) return false
         return try {
             PDDocument.load(input).use { doc ->
                 for (p in placements) {
                     if (p.page !in 0 until doc.numberOfPages) continue
                     val page = doc.getPage(p.page)
                     val img = LosslessFactory.createFromImage(doc, p.bitmap)
-                    PDPageContentStream(
-                        doc, page,
-                        PDPageContentStream.AppendMode.APPEND, true, true
-                    ).use { cs ->
-                        cs.drawImage(img, p.x, p.y, p.w, p.h)
-                    }
+                    // (P-H4): placements are DISPLAYED points —
+                    // convert + counter-rotate, like pageNumbers.
+                    val box = page.mediaBox
+                    val rot = ((page.rotation % 360) + 360) % 360
+                    val dispW = if (rot == 90 || rot == 270) box.height else box.width
+                    val dispH = if (rot == 90 || rot == 270) box.width else box.height
+                    stampImageAtDisplayRect(doc, page, img, dispW, dispH, p.x, p.y, p.w, p.h)
                 }
                 doc.save(output)
             }
@@ -1633,6 +1780,48 @@ object PdfTools {
      */
     fun renderFirstPageThumb(input: File, maxWidthPx: Int): Bitmap? {
         return renderPageThumb(input, 0, maxWidthPx)
+    }
+
+    /**
+     * Render EVERY page's thumbnail from ONE document load (P-M2):
+     * the Sign strip used to call renderPageThumb per page — one
+     * full PDDocument.load per page, 50+ parses for a 50-page PDF.
+     * [onThumb] runs on the caller's (worker) thread, in page
+     * order; [isCancelled] is checked before each page so the
+     * caller can stop early when its screen is gone. The bitmaps
+     * are the caller's to track and recycle.
+     */
+    fun renderPageThumbs(
+        input: File, maxWidthPx: Int,
+        isCancelled: () -> Boolean,
+        onThumb: (Int, Bitmap?) -> Unit
+    ) {
+        try {
+            PDDocument.load(input).use { doc ->
+                val renderer = PDFRenderer(doc)
+                for (i in 0 until doc.numberOfPages) {
+                    if (isCancelled()) return
+                    val bmp = try {
+                        val page = doc.getPage(i)
+                        val box = page.mediaBox
+                        val rot = ((page.rotation % 360) + 360) % 360
+                        val pageW = if (rot == 90 || rot == 270) box.height else box.width
+                        if (pageW <= 0) {
+                            null
+                        } else {
+                            val dpi = (72f * maxWidthPx / pageW).coerceIn(36f, 150f)
+                            renderer.renderImageWithDPI(i, dpi)
+                        }
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    onThumb(i, bmp)
+                }
+            }
+        } catch (_: Throwable) {
+            // Load failed — the caller already shows its screen
+            // without thumbnails.
+        }
     }
 
     /** One page reference for rebuildPages: [file], 0-based [page],

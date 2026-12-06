@@ -42,6 +42,11 @@ object SavedDialog {
         // PDF tools pass R.color.hakunaa_blue.
         accentRes: Int = R.color.hakunaa_teal
     ) {
+        // C-4 (2026-12-06): never post a dialog to a finished
+        // activity — the callers are worker threads with no
+        // cancellation (BadTokenException). Same isAlive check
+        // as WhatsAppOptimizeActivity, here on the passed activity.
+        if (activity.isDestroyed || activity.isFinishing) return
         val density = activity.resources.displayMetrics.density
         val dialog = Dialog(activity)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
@@ -157,7 +162,12 @@ object SavedDialog {
         val openBtn = actionButton("Open", false)
         val shareBtn = actionButton("Share", false)
         val doneBtn = actionButton("Done", true)
+        // 2026-12-06 (LOW): one action only — a double-tap on
+        // Open / Share used to fire two intents.
+        var actionFired = false
         openBtn.setOnClickListener {
+            if (actionFired) return@setOnClickListener
+            actionFired = true
             try {
                 val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
                     setDataAndType(savedUri, format.mime)
@@ -170,6 +180,8 @@ object SavedDialog {
             dialog.dismiss()
         }
         shareBtn.setOnClickListener {
+            if (actionFired) return@setOnClickListener
+            actionFired = true
             try {
                 val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
                     type = format.mime

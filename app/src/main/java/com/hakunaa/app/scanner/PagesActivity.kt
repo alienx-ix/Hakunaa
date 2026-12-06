@@ -1,5 +1,6 @@
 package com.hakunaa.app.scanner
 
+import android.app.Dialog
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -12,6 +13,7 @@ import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.recyclerview.widget.GridLayoutManager
@@ -62,6 +64,14 @@ class PagesActivity : AppCompatActivity() {
     /** M-S6: one rotate at a time — a second tap while the
      *  first thread is still writing is ignored. */
     private var rotateInProgress = false
+    /** S-M1: the delete-confirmation dialog, kept so it is
+     *  never shown twice at once. */
+    private var deleteDialog: Dialog? = null
+    /** S-M10: true while a Save launch (Enhance or Export)
+     *  is in flight — a double-tap on Save used to open
+     *  Enhance twice. Cleared when the launched screen
+     *  returns. */
+    private var saveInFlight = false
 
     // The filters-at-the-end step: the Enhance screen for the
     // first page, with "Apply to all pages" already ticked, so
@@ -69,6 +79,8 @@ class PagesActivity : AppCompatActivity() {
     // Back from Enhance cancels the save — the pages stay.
     private val enhanceLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            // S-M10: the Save launch has returned.
+            saveInFlight = false
             if (result.resultCode == RESULT_OK) {
                 // M-S7: Enhance returns one file per page
                 // (EXTRA_ENHANCED_PATHS, matched to its source
@@ -118,6 +130,18 @@ class PagesActivity : AppCompatActivity() {
                 // now it stays on the pages screen with a toast.
                 if (replaced > 0) {
                     batchEnhanced = true
+                    // S-M8: a partial Enhance used to proceed to
+                    // Export silently, with a mix of enhanced
+                    // and raw pages. Say how many pages failed,
+                    // so the user knows some pages are unfiltered.
+                    if (replaced < pages.size) {
+                        val failed = pages.size - replaced
+                        Toast.makeText(
+                            this,
+                            "Enhanced $replaced of ${pages.size} pages — $failed page(s) kept the original",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                     openExport()
                 } else {
                     Toast.makeText(
@@ -135,6 +159,8 @@ class PagesActivity : AppCompatActivity() {
     // camera drops the pages too (v0.1.69, Batch Preview flow).
     private val exportLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            // S-M10: the Save launch has returned.
+            saveInFlight = false
             if (result.resultCode == RESULT_OK) {
                 val fileName = result.data?.getStringExtra(PdfExportActivity.EXTRA_FILE_NAME)
                     ?: "scan.pdf"
@@ -180,6 +206,19 @@ class PagesActivity : AppCompatActivity() {
             finish()
         }
 
+        // C-3 (2026-12-06): system Back / gesture Back used to
+        // finish with the default RESULT_CANCELED and NO intent,
+        // so the caller never synced — every delete / reorder
+        // made here silently reverted, and the resurrected list
+        // pointed at files already deleted on disk. System Back
+        // now returns exactly what the toolbar Back button does.
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                setResult(RESULT_CANCELED, pagesResultData())
+                finish()
+            }
+        })
+
         // M-S8: restore the page order / deletions after a
         // rotation (or a background kill) instead of rebuilding
         // from the intent extras and undoing the user's work.
@@ -204,28 +243,7 @@ class PagesActivity : AppCompatActivity() {
             pages,
             onOpen = { index -> openPreview(index) },
             onRotate = { index -> rotatePage(index) },
-            onDelete = { index ->
-                if (index in pages.indices) {
-                    try {
-                        // L-S7: clear this page's overlays here —
-                        // relying on the caller leaves stale overlays
-                        // behind if Pages is killed by the system.
-                        OverlayStore.remove(pages[index].absolutePath)
-                        pages[index].delete()
-                    } catch (_: Throwable) { }
-                    pages.removeAt(index)
-                    if (pages.isEmpty()) {
-                        Toast.makeText(this, "No pages left", Toast.LENGTH_SHORT).show()
-                        // No pages left — tell the caller the list
-                        // is empty, so it drops the batch too.
-                        setResult(RESULT_CANCELED, pagesResultData())
-                        finish()
-                    } else {
-                        adapter.notifyItemRemoved(index)
-                        updateTitle()
-                    }
-                }
-            }
+            onDelete = { index -> confirmDelete(index) }
         )
         val recycler = findViewById<RecyclerView>(R.id.pagesRecycler)
         recycler.layoutManager = GridLayoutManager(this, 2)
@@ -289,6 +307,62 @@ class PagesActivity : AppCompatActivity() {
         startActivity(intent)
     }
 
+    /** S-M1: delete asks FIRST. Deleting was immediate,
+     *  permanent and unconfirmed — one wrong tap lost a page
+     *  forever (and, with C-3, a delete the user did not mean
+     *  is unrecoverable). The target file is captured at
+     *  dialog time and re-resolved by identity at confirm
+     *  time, so a drag-reorder in between cannot delete the
+     *  wrong page. There is no undo — the dialog says so. */
+    private fun confirmDelete(index: Int) {
+        if (index !in pages.indices) return
+        if (deleteDialog?.isShowing == true) return
+        val target = pages[index]
+        val dialog = Dialog(this)
+        dialog.setContentView(R.layout.dialog_discard)
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        val width = (resources.displayMetrics.widthPixels * 0.85).toInt()
+        dialog.window?.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT)
+        dialog.findViewById<TextView>(R.id.tvDiscardTitle).text = "Delete this page?"
+        dialog.findViewById<TextView>(R.id.tvDiscardMessage).text =
+            "Page ${index + 1} will be permanently deleted. This can't be undone."
+        dialog.findViewById<TextView>(R.id.btnDiscardConfirm).text = "Delete"
+        dialog.findViewById<View>(R.id.btnDiscardCancel).setOnClickListener { dialog.dismiss() }
+        dialog.findViewById<View>(R.id.btnDiscardConfirm).setOnClickListener {
+            dialog.dismiss()
+            deletePage(target)
+        }
+        dialog.setCancelable(true)
+        dialog.setOnDismissListener { deleteDialog = null }
+        deleteDialog = dialog
+        dialog.show()
+    }
+
+    /** Delete [target] (resolved by file identity, not by a
+     *  possibly-stale index). */
+    private fun deletePage(target: File) {
+        val index = pages.indexOfFirst { it.absolutePath == target.absolutePath }
+        if (index < 0) return
+        try {
+            // L-S7: clear this page's overlays here —
+            // relying on the caller leaves stale overlays
+            // behind if Pages is killed by the system.
+            OverlayStore.remove(pages[index].absolutePath)
+            pages[index].delete()
+        } catch (_: Throwable) { }
+        pages.removeAt(index)
+        if (pages.isEmpty()) {
+            Toast.makeText(this, "No pages left", Toast.LENGTH_SHORT).show()
+            // No pages left — tell the caller the list
+            // is empty, so it drops the batch too.
+            setResult(RESULT_CANCELED, pagesResultData())
+            finish()
+        } else {
+            adapter.notifyItemRemoved(index)
+            updateTitle()
+        }
+    }
+
     /** M-S6: guarded, identity-based rotate. A second tap
      *  while one rotate is running is ignored; the target is
      *  re-resolved by file path at completion, so a
@@ -296,7 +370,12 @@ class PagesActivity : AppCompatActivity() {
      *  or refresh the wrong page. The rotated JPEG is written
      *  to a temp file and renamed over the original, so the
      *  adapter's thumbnail decode never reads a half-written
-     *  file (rename falls back to an in-place write). */
+     *  file. S-H7: a failed rename NEVER falls back to writing
+     *  directly into the original — that truncates it first,
+     *  so a compress failure mid-write corrupts / loses the
+     *  page. Instead the rename is retried, then tried via a
+     *  second temp file; if every rename fails the original
+     *  is left untouched and the rotate reports failure. */
     private fun rotatePage(index: Int) {
         if (rotateInProgress) {
             Toast.makeText(this, "Rotate already in progress", Toast.LENGTH_SHORT).show()
@@ -309,6 +388,10 @@ class PagesActivity : AppCompatActivity() {
         Thread {
             var ok = false
             try {
+                // Full-res decode is required here (unlike a
+                // preview path): the rotated file IS the page,
+                // so downsampling would permanently shrink it.
+                // An OOM is caught below → toast, original kept.
                 val bmp = BitmapFactory.decodeFile(targetPath)
                 if (bmp != null) {
                     val matrix = Matrix()
@@ -317,22 +400,41 @@ class PagesActivity : AppCompatActivity() {
                     val tmp = File(file.parentFile, ".rotate_${System.currentTimeMillis()}.jpg")
                     var wrote = false
                     try {
+                        var compressed = false
                         tmp.outputStream().use { stream ->
-                            rotated.compress(Bitmap.CompressFormat.JPEG, 95, stream)
+                            compressed = rotated.compress(Bitmap.CompressFormat.JPEG, 95, stream)
                         }
-                        wrote = tmp.renameTo(file)
-                        if (!wrote) tmp.delete()
+                        if (compressed && tmp.exists() && tmp.length() > 0) {
+                            wrote = tmp.renameTo(file)
+                            if (!wrote) {
+                                // Retry once, then via a second
+                                // temp file in the same directory.
+                                wrote = tmp.renameTo(file)
+                                if (!wrote) {
+                                    val tmp2 = File(
+                                        file.parentFile,
+                                        ".rotate2_${System.currentTimeMillis()}.jpg"
+                                    )
+                                    try {
+                                        tmp.copyTo(tmp2, overwrite = true)
+                                        wrote = tmp2.renameTo(file)
+                                        if (!wrote) tmp2.delete()
+                                    } catch (_: Throwable) {
+                                        try { tmp2.delete() } catch (_: Throwable) { }
+                                    }
+                                }
+                            }
+                        }
                     } catch (_: Throwable) {
-                        tmp.delete()
-                    }
-                    if (!wrote) {
-                        file.outputStream().use { stream ->
-                            rotated.compress(Bitmap.CompressFormat.JPEG, 95, stream)
-                        }
+                        wrote = false
+                    } finally {
+                        // The temp file is never left behind;
+                        // the ORIGINAL is never truncated.
+                        try { tmp.delete() } catch (_: Throwable) { }
                     }
                     bmp.recycle()
                     rotated.recycle()
-                    ok = true
+                    ok = wrote
                 }
             } catch (_: Throwable) {
                 ok = false
@@ -368,10 +470,14 @@ class PagesActivity : AppCompatActivity() {
      *  screen. A batch that already went through this step
      *  exports straight away. */
     private fun saveAsPdf() {
+        // S-M10: a double-tap used to launch Enhance twice.
+        // Cleared when the launched screen returns.
+        if (saveInFlight) return
         if (pages.isEmpty()) {
             Toast.makeText(this, "No pages to save", Toast.LENGTH_SHORT).show()
             return
         }
+        saveInFlight = true
         if (batchEnhance && !batchEnhanced) {
             val intent = Intent(this, EnhanceActivity::class.java)
             intent.putExtra(EnhanceActivity.EXTRA_IMAGE_PATH, pages[0].absolutePath)
@@ -380,6 +486,9 @@ class PagesActivity : AppCompatActivity() {
                 ArrayList(pages.map { it.absolutePath })
             )
             intent.putExtra(EnhanceActivity.EXTRA_APPLY_ALL_CHECKED, true)
+            // S-M4: the document name travels to Enhance, so
+            // a name from an earlier run is kept.
+            docName?.let { intent.putExtra(EnhanceActivity.EXTRA_DOC_NAME, it) }
             enhanceLauncher.launch(intent)
             return
         }

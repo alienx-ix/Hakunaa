@@ -8,6 +8,9 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -109,6 +112,21 @@ class PdfExportActivity : AppCompatActivity() {
     private var savedSizeBytes: Long = 0L
     /** RESULT_OK sent exactly once (popup dismiss / fallback). */
     private var resultSent = false
+    /** S-H1: a save in flight across a recreation (the screen
+     *  is portrait-locked, so this is a non-rotation recreation
+     *  — process death, locale change, multi-window). The old
+     *  instance's runOnUiThread callback is dropped, so the new
+     *  instance waits for the outcome instead: the save thread
+     *  writes a receipt (and the MediaStore row itself) that
+     *  this instance polls for, then adopts the saved file
+     *  without re-saving. */
+    private var saving = false
+    private var savingTier: Tier? = null
+    private var savingSize: Long = 0L
+    private val saveWaitHandler = Handler(Looper.getMainLooper())
+    private var saveWaitRunnable: Runnable? = null
+    private var saveWaitAttempts = 0
+
     /** Unique per-session export files (M-S5): two Export
      *  screens must never share filenames, so a backing-out
      *  build cannot delete or overwrite the new screen's
@@ -189,8 +207,22 @@ class PdfExportActivity : AppCompatActivity() {
         // Save Selected saves whichever tier is selected.
         findViewById<View>(R.id.btnBackExport).setOnClickListener { askDiscard() }
         findViewById<View>(R.id.btnSaveSelected).setOnClickListener {
-            val file = selectedTier?.let { built.toMap()[it] }
-            if (file != null) saveChosen(file)
+            val tier = selectedTier
+            val file = tier?.let { built.toMap()[it] }
+            if (tier != null && file != null) saveChosen(tier, file)
+        }
+        // S-H1: a save that was in flight when this instance
+        // was recreated — wait for its outcome (receipt /
+        // MediaStore row) instead of dropping it and letting
+        // the user save again into a second copy.
+        if (savedInstanceState?.getBoolean("saving", false) == true && savedUri == null) {
+            savingTier = savedInstanceState.getString("saving_tier")?.let {
+                try { Tier.valueOf(it) } catch (_: Throwable) { null }
+            }
+            savingSize = savedInstanceState.getLong("saving_size", 0L)
+            saving = true
+            finished = true
+            waitForSaveOutcome()
         }
         // A save that already succeeded before a rotation:
         // never rebuild, never re-save — just show the
@@ -219,6 +251,11 @@ class PdfExportActivity : AppCompatActivity() {
         savedUri?.let { outState.putString("saved_uri", it.toString()) }
         savedFileName?.let { outState.putString("saved_name", it) }
         outState.putLong("saved_size", savedSizeBytes)
+        // S-H1: a save in flight — the new instance waits for
+        // its outcome instead of dropping it.
+        outState.putBoolean("saving", saving)
+        savingTier?.let { outState.putString("saving_tier", it.name) }
+        outState.putLong("saving_size", savingSize)
     }
 
     private fun buildVariants(pages: List<File>) {
@@ -359,10 +396,16 @@ class PdfExportActivity : AppCompatActivity() {
         }
     }
 
-    private fun saveChosen(chosen: File) {
+    private fun saveChosen(tier: Tier, chosen: File) {
         // Prevent double taps saving twice.
-        if (finished) return
+        if (finished || saving) return
         finished = true
+        saving = true
+        savingTier = tier
+        savingSize = chosen.length()
+        // S-H1: drop any stale receipt from an earlier save —
+        // the receipt below must belong to THIS save only.
+        clearSaveReceipt()
         Thread {
             try {
                 val outName = "$safeName.pdf"
@@ -370,16 +413,34 @@ class PdfExportActivity : AppCompatActivity() {
                     this, chosen, MediaStoreSaver.Kind.DOCUMENT, outName
                 )
                 val size = chosen.length()
-                deleteTemps()
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    if (uri != null) {
+                if (uri != null) {
+                    // S-H1: record the outcome DURABLY before
+                    // touching the UI — a recreation between
+                    // here and the runOnUiThread post used to
+                    // drop the save entirely (and a retry then
+                    // made a second MediaStore copy).
+                    writeSaveReceipt(uri, outName, size)
+                    // S-H6: delete the temps only after a
+                    // SUCCESSFUL save — the old code deleted
+                    // them before checking the result, so a
+                    // failed save left the user with nothing
+                    // to retry with (the tier file was gone,
+                    // and `built` still listed it).
+                    deleteTemps()
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        saving = false
+                        clearSaveReceipt()
                         savedUri = uri
                         savedFileName = outName
                         savedSizeBytes = size
                         showSavedDialog()
-                    } else {
+                    }
+                } else {
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
                         finished = false
+                        saving = false
                         Toast.makeText(this, "Save failed — try again", Toast.LENGTH_SHORT).show()
                     }
                 }
@@ -387,10 +448,138 @@ class PdfExportActivity : AppCompatActivity() {
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     finished = false
+                    saving = false
                     Toast.makeText(this, "Save failed — try again", Toast.LENGTH_SHORT).show()
                 }
             }
         }.start()
+    }
+
+    /** S-H1: the save receipt — written by the save thread
+     *  the moment the MediaStore copy succeeds, read by a
+     *  recreated instance waiting for that save's outcome.
+     *  Only ever consulted when a restored bundle says a
+     *  save was in flight, so a stale receipt can never
+     *  affect a fresh export screen. */
+    private fun receiptPrefs() =
+        getSharedPreferences("pdf_export_receipt", MODE_PRIVATE)
+
+    private fun writeSaveReceipt(uri: Uri, name: String, size: Long) {
+        try {
+            receiptPrefs().edit()
+                .putString("uri", uri.toString())
+                .putString("name", name)
+                .putLong("size", size)
+                .commit()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun readSaveReceipt(): Triple<Uri, String, Long>? {
+        return try {
+            val prefs = receiptPrefs()
+            val uriString = prefs.getString("uri", null) ?: return null
+            val name = prefs.getString("name", null) ?: return null
+            Triple(Uri.parse(uriString), name, prefs.getLong("size", 0L))
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun clearSaveReceipt() {
+        try { receiptPrefs().edit().clear().commit() } catch (_: Throwable) { }
+    }
+
+    /** S-H1: find the completed MediaStore row for a save
+     *  (not pending — a row appears with IS_PENDING=1 at
+     *  insert time, before the copy finishes). Matched by
+     *  name + size, and only inside Documents/Hakunaa, so
+     *  an older same-name file is not mistaken for this
+     *  save. Null when no such row exists yet. */
+    private fun findSavedUri(displayName: String, sizeBytes: Long): Uri? {
+        return try {
+            val collection =
+                MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val projection = arrayOf(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.RELATIVE_PATH
+            )
+            val selection =
+                "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND " +
+                    "${MediaStore.MediaColumns.SIZE}=? AND " +
+                    "${MediaStore.MediaColumns.IS_PENDING}=0"
+            val args = arrayOf(displayName, sizeBytes.toString())
+            contentResolver.query(collection, projection, selection, args, null)?.use { cursor ->
+                val idIndex = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
+                val pathIndex = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                while (cursor.moveToNext()) {
+                    val relPath = if (pathIndex >= 0) cursor.getString(pathIndex) ?: "" else ""
+                    if (relPath.startsWith(MediaStoreSaver.Kind.DOCUMENT.folder)) {
+                        val id = cursor.getLong(idIndex)
+                        return Uri.withAppendedPath(collection, id.toString())
+                    }
+                }
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** S-H1: wait for a save that was in flight across a
+     *  recreation. The Save button stays disabled and Back /
+     *  Discard stay blocked until the outcome lands — the
+     *  user can neither re-save into a second copy nor
+     *  discard a save that already succeeded. If the old
+     *  save never lands (process died, or it failed), the
+     *  screen unblocks after ~10 s and the user retries
+     *  with the tier file still intact (see S-H6). */
+    private fun waitForSaveOutcome() {
+        saveWaitAttempts = 0
+        findViewById<View>(R.id.btnSaveSelected).isEnabled = false
+        Toast.makeText(this, "Finishing save — please wait", Toast.LENGTH_SHORT).show()
+        val check = object : Runnable {
+            override fun run() {
+                if (isFinishing || isDestroyed) return
+                val receipt = readSaveReceipt()
+                if (receipt != null) {
+                    adoptSaved(receipt.first, receipt.second, receipt.third)
+                    return
+                }
+                val found = findSavedUri("$safeName.pdf", savingSize)
+                if (found != null) {
+                    adoptSaved(found, "$safeName.pdf", savingSize)
+                    return
+                }
+                saveWaitAttempts++
+                if (saveWaitAttempts >= 20) {
+                    saving = false
+                    finished = false
+                    findViewById<View>(R.id.btnSaveSelected).isEnabled = true
+                    savingTier?.let { tier ->
+                        if (built.toMap()[tier] != null) selectTier(tier)
+                    }
+                    Toast.makeText(this@PdfExportActivity, "Save didn't finish — try again", Toast.LENGTH_SHORT).show()
+                    return
+                }
+                saveWaitHandler.postDelayed(this, 500)
+            }
+        }
+        saveWaitRunnable = check
+        saveWaitHandler.post(check)
+    }
+
+    /** S-H1: adopt a save whose outcome was found after a
+     *  recreation — show the confirmation popup for it, the
+     *  same as the owning instance would have. */
+    private fun adoptSaved(uri: Uri, name: String, size: Long) {
+        saving = false
+        clearSaveReceipt()
+        savedUri = uri
+        savedFileName = name
+        savedSizeBytes = size
+        findViewById<View>(R.id.btnSaveSelected).isEnabled = true
+        showSavedDialog()
     }
 
     /**
@@ -515,10 +704,15 @@ class PdfExportActivity : AppCompatActivity() {
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 startActivity(intent)
+                // LOW: dismiss (which finishes the screen)
+                // only when the viewer actually launched — the
+                // old code dismissed first, so a phone with no
+                // PDF viewer closed the export screen with
+                // only a toast, and the user lost the dialog.
+                dialog.dismiss()
             } catch (_: Throwable) {
                 Toast.makeText(this, "No app can open PDF files", Toast.LENGTH_SHORT).show()
             }
-            dialog.dismiss()
         }
         doneBtn.setOnClickListener { dialog.dismiss() }
         buttons.addView(viewBtn)
@@ -579,6 +773,13 @@ class PdfExportActivity : AppCompatActivity() {
      * Cancel just closes this dialog and stays on export.
      */
     private fun askDiscard() {
+        // LOW: Discard during a save used to be silently
+        // ignored (discardAndFinish returns early when
+        // `finished` is true) — say why instead.
+        if (saving) {
+            Toast.makeText(this, "Saving — please wait", Toast.LENGTH_SHORT).show()
+            return
+        }
         if (discardDialog?.isShowing == true) return
         val dialog = Dialog(this)
         dialog.setContentView(R.layout.dialog_discard)
@@ -618,6 +819,11 @@ class PdfExportActivity : AppCompatActivity() {
         // M-S5: stop the build thread (it checks this flag
         // between tiers) before deleting anything.
         buildCancelled = true
+        // S-H1: stop the save-outcome wait — the receipt (not
+        // the callback) is what a recreated instance reads,
+        // so nothing is lost by stopping the poll here.
+        saveWaitHandler.removeCallbacksAndMessages(null)
+        saveWaitRunnable = null
         super.onDestroy()
         // If the system killed the screen mid-build, the temps
         // are cache files and the OS clears them anyway.

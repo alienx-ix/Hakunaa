@@ -84,10 +84,19 @@ class HakunaaApp : Application() {
 
         private fun writeCrashLog(app: Context, thread: Thread, error: Throwable, detail: String) {
             val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())
+            // 2026-12-06 (L-F1): the version was hardcoded as
+            // "App 0.1.5" while the app is 0.1.273 — every crash
+            // report mislabelled the version. Read it from
+            // PackageManager, as MainActivity already does.
+            val version = try {
+                app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "?"
+            } catch (_: Throwable) {
+                "?"
+            }
             val report = buildString {
                 appendLine("Hakunaa crash report — $stamp")
                 appendLine("Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), ${Build.MANUFACTURER} ${Build.MODEL}")
-                appendLine("App 0.1.5, thread: ${thread.name}")
+                appendLine("App $version, thread: ${thread.name}")
                 appendLine()
                 append(detail)
             }

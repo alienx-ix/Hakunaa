@@ -119,7 +119,7 @@ class DpAdjustView @JvmOverloads constructor(
         this.circle = circle
         this.background = background
         bgColor = color
-        blurredBg = null
+        setBlurredBg(null)
         reframeLargest()
         invalidate()
     }
@@ -127,7 +127,40 @@ class DpAdjustView @JvmOverloads constructor(
     fun setBackgroundChoice(background: ImageCompressor.DpBackground, color: Int) {
         this.background = background
         bgColor = color
-        blurredBg = null
+        setBlurredBg(null)
+        // 2026-12-06 (audit I-M3): the blur is built off the
+        // draw path now (see buildBlurredBg) — rebuild it here
+        // when Blur is picked, instead of allocating inside
+        // onDraw.
+        if (background == ImageCompressor.DpBackground.BLUR) post { buildBlurredBg() }
+        invalidate()
+    }
+
+    /** Replace [blurredBg], recycling the old bitmap first.
+     *  2026-12-06 (audit I-M3): the old code nulled it without
+     *  recycling — every outer-area tap and size change leaked
+     *  one screen-sized bitmap. */
+    private fun setBlurredBg(bmp: Bitmap?) {
+        val old = blurredBg
+        blurredBg = bmp
+        if (old != null && old !== bmp) {
+            try { old.recycle() } catch (_: Throwable) { }
+        }
+    }
+
+    /** Crop frame as fractions (0..1) of the bitmap, for
+     *  save/restore across process death. */
+    fun getFrameFractions(): FloatArray =
+        floatArrayOf(frameF.left, frameF.top, frameF.right, frameF.bottom)
+
+    /** Restore a frame saved with [getFrameFractions]. */
+    fun setFrameFractions(f: FloatArray) {
+        if (f.size != 4) return
+        frameF.set(
+            f[0].coerceIn(0f, 1f), f[1].coerceIn(0f, 1f),
+            f[2].coerceIn(0f, 1f), f[3].coerceIn(0f, 1f)
+        )
+        if (frameF.width() <= 0f || frameF.height() <= 0f) reframeLargest()
         invalidate()
     }
 
@@ -163,7 +196,17 @@ class DpAdjustView @JvmOverloads constructor(
         super.onSizeChanged(w, h, oldw, oldh)
         // The frame is stored in bitmap fractions, so it survives
         // size changes (rotation keeps the same crop).
-        blurredBg = null
+        // 2026-12-06 (audit I-M3): recycle the old blur instead
+        // of leaking it, and rebuild it off the draw path.
+        setBlurredBg(null)
+        if (background == ImageCompressor.DpBackground.BLUR) post { buildBlurredBg() }
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        // 2026-12-06 (audit I-M3): the blur bitmap was never
+        // recycled anywhere — drop it when the view goes away.
+        setBlurredBg(null)
     }
 
     // v0.1.135 (Batch 19): NO square onMeasure anymore — the
@@ -177,13 +220,35 @@ class DpAdjustView @JvmOverloads constructor(
     // default onMeasure (MATCH_PARENT in the activity) is all
     // this view needs.
 
-    private fun ensureBlurredBg() {
+    /** Build the blurred background OFF the draw path
+     *  (2026-12-06, audit I-M3): allocating a full-screen bitmap
+     *  inside onDraw leaked one per tap/size change and risked
+     *  an OOM inside draw. Called from setBackgroundChoice /
+     *  onSizeChanged via post{}; onDraw only ever reads the
+     *  finished bitmap (and falls back to grey until it exists).
+     *  A no-op when Blur is not picked, the view has no size yet,
+     *  or a blur already exists. */
+    private fun buildBlurredBg() {
         val bmp = bitmap ?: return
+        if (background != ImageCompressor.DpBackground.BLUR) return
         if (blurredBg != null || width <= 0 || height <= 0) return
-        val smallH = (32f * height / width).toInt().coerceAtLeast(1)
-        val small = Bitmap.createScaledBitmap(bmp, 32, smallH, true)
-        blurredBg = Bitmap.createScaledBitmap(small, width, height, true)
-        small.recycle()
+        try {
+            val smallH = (32f * height / width).toInt().coerceAtLeast(1)
+            val small = Bitmap.createScaledBitmap(bmp, 32, smallH, true)
+            val built = Bitmap.createScaledBitmap(small, width, height, true)
+            small.recycle()
+            setBlurredBg(built)
+            invalidate()
+        } catch (_: Throwable) {
+            // No blur — the draw falls back to grey, as before.
+        }
+    }
+
+    private fun ensureBlurredBg() {
+        // Kept for the draw path's fallback: if no blur exists
+        // yet, schedule a build off the draw path and let this
+        // frame draw grey. Never allocates during draw.
+        if (blurredBg == null) post { buildBlurredBg() }
     }
 
     private fun drawCheckerboard(canvas: Canvas, bounds: RectF) {

@@ -15,6 +15,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import com.hakunaa.app.R
+import com.hakunaa.app.core.CacheManager
 import com.hakunaa.app.core.FileUtils
 import com.hakunaa.app.core.MediaStoreSaver
 import java.io.File
@@ -67,6 +68,24 @@ class ImageEditActivity : AppCompatActivity() {
     private var baseFile: File? = null
     private var selectedTool = 1 // Brightness by default (index into tools).
     private var rotation = 0f
+    /** True while a Save is running (2026-12-06, audit I-H8:
+     *  a double-tap used to start two save threads). */
+    private var saving = false
+    /** True while an Auto enhance is running (2026-12-06, LOW:
+     *  a second tap used to delete oldBase while the first run
+     *  still referenced it, so the next Save failed). */
+    private var autoRunning = false
+    /** Saved state waiting to be applied once the bitmap loads
+     *  (2026-12-06, audit I-M4 — the load is async). */
+    private var pendingRestore: Bundle? = null
+    /** Bitmaps retired by applyAuto while a preview thread may
+     *  still hold them (2026-12-06, LOW): they are recycled only
+     *  once no preview thread is in flight — recycling one
+     *  mid-flight used to drop the preview silently (or crash
+     *  the draw). Guarded by [previewLock]. */
+    private val previewLock = Any()
+    private var previewInFlight = 0
+    private val pendingRecycle = mutableListOf<Bitmap>()
     // v0.1.200 instant preview: debounce + latest-only guard + the
     // currently displayed preview bitmap (recycled on replace).
     private val previewHandler = Handler(Looper.getMainLooper())
@@ -77,6 +96,7 @@ class ImageEditActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_image_edit)
+        pendingRestore = savedInstanceState
 
         StatusBar.setup(this, true)
         findViewById<com.google.android.material.appbar.MaterialToolbar>(R.id.toolbar)
@@ -90,12 +110,52 @@ class ImageEditActivity : AppCompatActivity() {
         }
         Thread {
             try {
-                val file = FileUtils.copyUriToCache(this, Uri.parse(uriString), "input_image")
+                // 2026-12-06 (audit I-H7): copyUriToCache now
+                // returns null when the source cannot be read —
+                // never adopt a stale "input_image" from a previous
+                // pick. (I-H10) TIFF cannot be decoded here at all
+                // and HEIC needs the FFmpeg decode below.
+                var file = FileUtils.copyUriToCache(this, Uri.parse(uriString), "input_image")
+                if (file == null || !file.exists() || file.length() == 0L) {
+                    runOnUiThread {
+                        Toast.makeText(this, "Could not read this image", Toast.LENGTH_SHORT).show()
+                        finish()
+                    }
+                    return@Thread
+                }
+                if (ImageCompressor.formatOf(file) == ImageCompressor.Format.TIFF) {
+                    runOnUiThread {
+                        Toast.makeText(this, "This format can't be opened here", Toast.LENGTH_SHORT).show()
+                        finish()
+                    }
+                    return@Thread
+                }
+                if (ImageCompressor.formatOf(file) == ImageCompressor.Format.HEIC) {
+                    val png = File(cacheDir, "hakunaa_heic_${System.currentTimeMillis()}.png")
+                    if (ImageCompressor.decodeHeicToPng(file, png)) {
+                        try { file.delete() } catch (_: Throwable) { }
+                        file = png
+                    } else {
+                        runOnUiThread {
+                            Toast.makeText(this, "This format can't be opened here", Toast.LENGTH_SHORT).show()
+                            finish()
+                        }
+                        return@Thread
+                    }
+                }
                 // v0.1.260 (audit H10): the preview is display-only
                 // (edits are applied to the FILE, not this bitmap) —
                 // decode capped at 2048px, not full-res. EXIF-aware
                 // too, so a portrait photo shows upright.
                 val bmp = FileUtils.decodeBitmapWithExif(file.absolutePath, 2048)
+                // Best effort: keep the source URI readable if the
+                // activity is recreated (e.g. process death).
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        Uri.parse(uriString),
+                        android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                } catch (_: Throwable) { }
                 runOnUiThread {
                     if (bmp == null) {
                         Toast.makeText(this, "Couldn't open the image", Toast.LENGTH_SHORT).show()
@@ -104,8 +164,16 @@ class ImageEditActivity : AppCompatActivity() {
                     }
                     inputFile = file
                     baseFile = file
+                    // v0.1.270 (C5): register the adopted input
+                    // in-use so cleanExpired cannot delete it
+                    // mid-session; dropped again in onDestroy.
+                    try { CacheManager.markInUse(file) } catch (_: Throwable) { }
                     bitmap = bmp
                     findViewById<ImageView>(R.id.ivPreview).setImageBitmap(bmp)
+                    // 2026-12-06 (audit I-M4): restore the slider
+                    // values, selected tool and rotation lost on
+                    // process death.
+                    restoreEditState()
                 }
             } catch (_: Throwable) {
                 runOnUiThread {
@@ -226,9 +294,72 @@ class ImageEditActivity : AppCompatActivity() {
         return p
     }
 
+    /** Queue [bmp] for recycling once no preview thread is in
+     *  flight (see pendingRecycle). Recycles immediately when
+     *  nothing is in flight. Called on the main thread. */
+    private fun retireBitmap(bmp: Bitmap?) {
+        if (bmp == null) return
+        synchronized(previewLock) {
+            if (previewInFlight == 0) {
+                try { bmp.recycle() } catch (_: Throwable) { }
+            } else {
+                pendingRecycle.add(bmp)
+            }
+        }
+    }
+
+    /** Recycle every retired bitmap, once no preview thread is
+     *  in flight. Called when a preview thread finishes. */
+    private fun recycleRetired() {
+        val toRecycle: List<Bitmap>
+        synchronized(previewLock) {
+            if (previewInFlight != 0) return
+            toRecycle = pendingRecycle.toList()
+            pendingRecycle.clear()
+        }
+        for (b in toRecycle) {
+            try { b.recycle() } catch (_: Throwable) { }
+        }
+    }
+
+    /** 2026-12-06 (audit I-M4): restore the slider values, the
+     *  selected tool and the rotation saved in
+     *  onSaveInstanceState. A no-op on a fresh launch. */
+    private fun restoreEditState() {
+        val saved = pendingRestore ?: return
+        pendingRestore = null
+        val values = saved.getIntArray("tool_values")
+        if (values != null) {
+            for (i in tools.indices) {
+                if (i < values.size) tools[i].value = values[i]
+            }
+        }
+        selectedTool = saved.getInt("selected_tool", 1).coerceIn(0, tools.size - 1)
+        rotation = saved.getFloat("rotation", 0f)
+        selectTool(selectedTool)
+        updatePreview()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        // 2026-12-06 (audit I-M4): all 14 slider values, the
+        // selected tool and the rotation are small state — save
+        // them so process death does not lose the user's edits.
+        // The image itself is re-derived from the intent extra.
+        outState.putIntArray("tool_values", tools.map { it.value }.toIntArray())
+        outState.putInt("selected_tool", selectedTool)
+        outState.putFloat("rotation", rotation)
+    }
+
     /** Auto: run the one-tap auto enhance, then reset the sliders. */
     private fun applyAuto() {
-        val input = baseFile ?: return
+        // 2026-12-06 (LOW): one Auto at a time — a second tap
+        // used to delete oldBase while the first run still
+        // referenced it, so the next Save failed. Also blocked
+        // while a Save is running (Save reads baseFile).
+        if (autoRunning || saving) return
+        autoRunning = true
+        val input = baseFile ?: run { autoRunning = false; return }
         val status = findViewById<TextView>(R.id.tvStatus)
         status.text = "Auto enhancing…"
         Thread {
@@ -236,6 +367,7 @@ class ImageEditActivity : AppCompatActivity() {
                 val out = File(cacheDir, "edit_auto_${System.currentTimeMillis()}.jpg")
                 val ok = ImageCompressor.autoEnhance(input, out)
                 runOnUiThread {
+                    autoRunning = false
                     if (ok && out.exists()) {
                         // v0.1.260 (audit H10): preview only — decode
                         // capped at 2048px, not full-res.
@@ -250,13 +382,18 @@ class ImageEditActivity : AppCompatActivity() {
                             // preview thread can draw from the bitmap
                             // being recycled (its stale post is
                             // dropped by the gen check anyway).
+                            // 2026-12-06 (LOW): the old bitmap is
+                            // RETIRED, not recycled outright — a
+                            // preview thread that already captured it
+                            // may still be reading its pixels; it is
+                            // recycled once that thread finishes.
                             pendingPreview?.let { previewHandler.removeCallbacks(it) }
                             previewGen++
                             val oldBitmap = bitmap
                             val oldBase = baseFile
                             baseFile = out
                             bitmap = bmp
-                            oldBitmap?.let { try { it.recycle() } catch (_: Throwable) { } }
+                            retireBitmap(oldBitmap)
                             if (oldBase != null && oldBase != inputFile) {
                                 try { oldBase.delete() } catch (_: Throwable) { }
                             }
@@ -274,7 +411,7 @@ class ImageEditActivity : AppCompatActivity() {
                     }
                 }
             } catch (_: Throwable) {
-                runOnUiThread { status.text = "Auto failed — try again" }
+                runOnUiThread { autoRunning = false; status.text = "Auto failed — try again" }
             }
         }.start()
     }
@@ -296,6 +433,11 @@ class ImageEditActivity : AppCompatActivity() {
             val bmp = bitmap ?: return@Runnable
             val params = buildParams()
             val rot = rotation
+            // 2026-12-06 (LOW): counted on the MAIN thread, before
+            // the worker starts — applyAuto's retire (also main
+            // thread) sees the count and defers recycling the
+            // bitmap this thread is about to read.
+            synchronized(previewLock) { previewInFlight++ }
             Thread {
                 try {
                     var preview = Bitmap.createScaledBitmap(
@@ -323,6 +465,9 @@ class ImageEditActivity : AppCompatActivity() {
                         }
                     }
                 } catch (_: Throwable) {
+                } finally {
+                    synchronized(previewLock) { previewInFlight-- }
+                    recycleRetired()
                 }
             }.start()
         }
@@ -331,7 +476,13 @@ class ImageEditActivity : AppCompatActivity() {
     }
 
     private fun save() {
+        // 2026-12-06 (audit I-H8): one Save at a time — a
+        // double-tap used to start two save threads and publish
+        // the same result twice. Also blocked while Auto is
+        // running (Auto replaces baseFile mid-save otherwise).
+        if (saving || autoRunning) return
         val input = baseFile ?: return
+        saving = true
         val params = buildParams()
         val status = findViewById<TextView>(R.id.tvStatus)
         status.text = "Saving…"
@@ -349,6 +500,7 @@ class ImageEditActivity : AppCompatActivity() {
                     try { working.delete() } catch (_: Throwable) { }
                 }
                 runOnUiThread {
+                    saving = false
                     if (ok) {
                         val saved = MediaStoreSaver.save(
                             this, out, MediaStoreSaver.Kind.IMAGE, out.name,
@@ -361,15 +513,28 @@ class ImageEditActivity : AppCompatActivity() {
                     }
                 }
             } catch (_: Throwable) {
-                runOnUiThread { status.text = "Save failed — try again" }
+                runOnUiThread { saving = false; status.text = "Save failed — try again" }
             }
         }.start()
     }
 
     override fun onDestroy() {
         pendingPreview?.let { previewHandler.removeCallbacks(it) }
+        // v0.1.270 (C5): drop the in-use registration on a real
+        // finish — but NOT on a configuration change, where the
+        // new instance is created first and has already re-marked
+        // the file (same pattern as WhatsAppOptimizeActivity).
+        if (!isChangingConfigurations) {
+            inputFile?.let { try { CacheManager.unmarkInUse(it) } catch (_: Throwable) { } }
+        }
         displayedPreview?.recycle()
         bitmap?.recycle()
+        synchronized(previewLock) {
+            for (b in pendingRecycle) {
+                try { b.recycle() } catch (_: Throwable) { }
+            }
+            pendingRecycle.clear()
+        }
         super.onDestroy()
     }
 }

@@ -120,7 +120,11 @@ object ImageCompressor {
             val scale = maxDimension.toFloat() / largest.toFloat()
             val targetW = (options.outWidth * scale).toInt().coerceAtLeast(1)
             val targetH = (options.outHeight * scale).toInt().coerceAtLeast(1)
-            val bitmap = BitmapFactory.decodeFile(input.absolutePath)
+            // 2026-12-06 (audit I-M9): EXIF-aware decode — the
+            // raw decode saved a portrait photo sideways in the
+            // WhatsApp flow (its only caller). Only the decode
+            // changes; the scale, JPEG 90 and format are untouched.
+            val bitmap = FileUtils.decodeBitmapWithExif(input.absolutePath)
                 ?: return false
             val scaled = Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
             FileOutputStream(output).use { out ->
@@ -377,8 +381,18 @@ object ImageCompressor {
             var srcFile = input
             val srcFormat = formatOf(input)
             if (srcFormat != Format.JPEG && srcFormat != Format.PNG) {
-                val bitmap = BitmapFactory.decodeFile(input.absolutePath)
+                val raw = BitmapFactory.decodeFile(input.absolutePath)
                     ?: return false
+                // 2026-12-06 (audit I-H11): the temp PNG was written
+                // from the raw pixels — a portrait photo converted
+                // to AVIF came out sideways. Apply the EXIF
+                // orientation first (decode-only; the temp PNG is
+                // lossless, so this changes orientation, not quality).
+                val bitmap = applyExifRotation(raw, input.absolutePath)
+                if (bitmap == null) {
+                    try { raw.recycle() } catch (_: Throwable) { }
+                    return false
+                }
                 temp = File(
                     input.parent,
                     "hakunaa_avif_${System.currentTimeMillis()}.png"
@@ -667,21 +681,11 @@ object ImageCompressor {
     /** Rotate [bitmap] by the EXIF orientation of [path] (0/90/180/270).
      * Returns the same bitmap when no rotation is needed; recycles the
      * input when a new rotated bitmap is created. Returns null only if
-     * the rotation itself fails. */
+     * the rotation itself fails.
+     * 2026-12-06 (audit I-H11): the full orientation — mirrored
+     *  orientations 2, 4, 5, 7 are applied too, not just rotation. */
     private fun applyExifRotation(bitmap: Bitmap, path: String): Bitmap? {
-        val degrees = FileUtils.exifRotationDegrees(path)
-        if (degrees == 0f) return bitmap
-        return try {
-            val matrix = Matrix()
-            matrix.postRotate(degrees)
-            val rotated = Bitmap.createBitmap(
-                bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true
-            )
-            bitmap.recycle()
-            rotated
-        } catch (_: Throwable) {
-            null
-        }
+        return FileUtils.applyExifOrientation(bitmap, path)
     }
 
     /**
@@ -765,7 +769,12 @@ object ImageCompressor {
         saturation: Float
     ): Boolean {
         return try {
-            val bitmap = BitmapFactory.decodeFile(input.absolutePath) ?: return false
+            // 2026-12-06 (audit I-M7): EXIF-aware decode — the
+            // raw decode saved flat/low-contrast photos sideways
+            // (autoEnhance's flat-image fallback calls this).
+            // Only the decode changes; the adjustments, JPEG 90
+            // and format are untouched.
+            val bitmap = FileUtils.decodeBitmapWithExif(input.absolutePath) ?: return false
             val result = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(result)
             val paint = Paint()
@@ -980,7 +989,12 @@ object ImageCompressor {
      */
     fun crop(input: File, output: File, left: Int, top: Int, right: Int, bottom: Int): Boolean {
         return try {
-            val bitmap = BitmapFactory.decodeFile(input.absolutePath) ?: return false
+            // 2026-12-06 (audit I-H2): EXIF-aware decode — the
+            // raw decode saved a portrait photo's crop sideways
+            // (the crop rect comes from the EXIF-corrected
+            // preview). Only the decode changes; the rect math,
+            // JPEG 92 and format are untouched.
+            val bitmap = FileUtils.decodeBitmapWithExif(input.absolutePath) ?: return false
             val w = (right - left).coerceIn(1, bitmap.width)
             val h = (bottom - top).coerceIn(1, bitmap.height)
             val l = left.coerceIn(0, bitmap.width - 1)
@@ -1730,21 +1744,120 @@ object ImageCompressor {
      * all removed; the output stays smaller than the original. */
     fun stripMetadata(input: File, output: File): Boolean {
         return try {
-            val bytes = input.readBytes()
-            val cleaned: ByteArray? = when {
-                isJpegBytes(bytes) -> stripJpegMetadata(bytes)
-                isPngBytes(bytes) -> stripPngMetadata(bytes)
-                isWebPBytes(bytes) -> stripWebPMetadata(bytes)
-                else -> null
+            // 2026-12-06 (audit I-M6): stream the segment/chunk
+            // walk instead of readBytes() — the old version held
+            // the whole file in memory TWICE (input bytes +
+            // output copy), so a large photo reliably OOMed this
+            // tool. The walk below copies segment by segment with
+            // an 8 KB buffer and only ever holds one segment head
+            // (≤ 64 KB) in memory. Behaviour is unchanged: JPEG
+            // drops APP1 (EXIF + XMP), PNG drops eXIf / tEXt /
+            // iTXt / zTXt, WebP drops the EXIF chunk (and clears
+            // the VP8X EXIF flag) — and the orientation tag alone
+            // is still kept as a minimal segment, exactly as
+            // before. A malformed file falls back to the re-encode
+            // below, as before.
+            val head = ByteArray(16)
+            java.io.BufferedInputStream(java.io.FileInputStream(input), 8192).use { inp ->
+                var read = 0
+                while (read < 16) {
+                    val r = inp.read(head, read, 16 - read)
+                    if (r < 0) break
+                    read += r
+                }
             }
-            if (cleaned != null) {
-                output.writeBytes(cleaned)
-                true
-            } else {
-                stripMetadataReencode(input, output)
+            val streamedOk = when {
+                isJpegBytes(head) || isPngBytes(head) -> {
+                    var ok = false
+                    java.io.BufferedInputStream(java.io.FileInputStream(input), 8192).use { inp ->
+                        FileOutputStream(output).use { out ->
+                            ok = if (isJpegBytes(head)) stripJpegStream(inp, out)
+                            else stripPngStream(inp, out)
+                        }
+                    }
+                    ok
+                }
+                isWebPBytes(head) -> {
+                    // Two passes over the file (see stripWebPFile):
+                    // the VP8X chunk comes before EXIF, so the
+                    // flag decision needs a pre-scan.
+                    stripWebPFile(input, output)
+                }
+                else -> false
             }
+            if (streamedOk) return true
+            try { output.delete() } catch (_: Throwable) { }
+            stripMetadataReencode(input, output)
         } catch (_: Throwable) {
             false
+        }
+    }
+
+    /** Read exactly [buf.size] bytes, or false on EOF / error. */
+    private fun readFully(inp: java.io.InputStream, buf: ByteArray): Boolean {
+        var read = 0
+        while (read < buf.size) {
+            val r = try { inp.read(buf, read, buf.size - read) } catch (_: Throwable) { -1 }
+            if (r < 0) return false
+            read += r
+        }
+        return true
+    }
+
+    /** Read up to [buf.size] bytes; returns the count read
+     *  (0 = clean EOF). Used where EOF at a chunk boundary is a
+     *  normal end of file (WebP), not an error. */
+    private fun readUpTo(inp: java.io.InputStream, buf: ByteArray): Int {
+        var read = 0
+        while (read < buf.size) {
+            val r = try { inp.read(buf, read, buf.size - read) } catch (_: Throwable) { -1 }
+            if (r < 0) break
+            read += r
+        }
+        return read
+    }
+
+    /** Copy exactly [n] bytes from [inp] to [out] (8 KB buffer),
+     *  or false on EOF / error. */
+    private fun copyN(inp: java.io.InputStream, out: OutputStream, n: Long): Boolean {
+        var left = n
+        val buf = ByteArray(8192)
+        while (left > 0) {
+            val want = minOf(left, buf.size.toLong()).toInt()
+            val r = try { inp.read(buf, 0, want) } catch (_: Throwable) { -1 }
+            if (r < 0) return false
+            try { out.write(buf, 0, r) } catch (_: Throwable) { return false }
+            left -= r
+        }
+        return true
+    }
+
+    /** Skip exactly [n] bytes, or false on EOF / error. */
+    private fun skipN(inp: java.io.InputStream, n: Long): Boolean {
+        var left = n
+        val buf = ByteArray(8192)
+        while (left > 0) {
+            val skipped = try { inp.skip(left) } catch (_: Throwable) { 0L }
+            if (skipped > 0) {
+                left -= skipped
+                continue
+            }
+            // skip() may return 0 — read + drop instead.
+            val want = minOf(left, buf.size.toLong()).toInt()
+            val r = try { inp.read(buf, 0, want) } catch (_: Throwable) { -1 }
+            if (r < 0) return false
+            left -= r
+        }
+        return true
+    }
+
+    /** Copy the rest of [inp] to [out] (SOS scan data / EOI tail). */
+    private fun copyRest(inp: java.io.InputStream, out: OutputStream) {
+        val buf = ByteArray(8192)
+        while (true) {
+            val r = try { inp.read(buf) } catch (_: Throwable) { -1 }
+            if (r < 0) return
+            try { out.write(buf, 0, r) } catch (_: Throwable) { return }
         }
     }
 
@@ -1909,58 +2022,80 @@ object ImageCompressor {
     }
 
     /** JPEG: copy every segment verbatim except APP1 (EXIF + XMP).
-     *  Returns null when the file is malformed (caller falls back).
-     *  The scan data after SOS is copied as-is, never parsed. */
-    private fun stripJpegMetadata(bytes: ByteArray): ByteArray? {
-        val out = ByteArrayOutputStream(bytes.size)
-        out.write(bytes, 0, 2) // SOI
-        var pos = 2
+     *  Returns false when the file is malformed (caller falls back).
+     *  The scan data after SOS is copied as-is, never parsed.
+     *  Streaming (2026-12-06, audit I-M6): only one segment head
+     *  (≤ 64 KB — the JPEG length field caps a segment at 65533
+     *  bytes) is ever in memory. */
+    private fun stripJpegStream(inp: java.io.InputStream, out: OutputStream): Boolean {
+        val soi = ByteArray(2)
+        if (!readFully(inp, soi)) return false
+        if (soi[0] != 0xFF.toByte() || soi[1] != 0xD8.toByte()) return false
+        out.write(soi)
         var wroteOrientation = false
-        while (pos + 1 < bytes.size) {
-            if (bytes[pos] != 0xFF.toByte()) return null
-            val marker = bytes[pos + 1].toInt() and 0xFF
+        while (true) {
+            val markerHead = ByteArray(2)
+            if (!readFully(inp, markerHead)) return false
+            if (markerHead[0] != 0xFF.toByte()) return false
+            val marker = markerHead[1].toInt() and 0xFF
             if (marker == 0xD9) { // EOI — copy the rest and finish.
-                out.write(bytes, pos, bytes.size - pos)
-                return out.toByteArray()
+                out.write(markerHead)
+                copyRest(inp, out)
+                return true
             }
             if (marker == 0xDA) { // SOS — scan data follows; copy it all.
-                out.write(bytes, pos, bytes.size - pos)
-                return out.toByteArray()
+                out.write(markerHead)
+                copyRest(inp, out)
+                return true
             }
             if (marker == 0x01 || marker in 0xD0..0xD7) {
                 // Standalone markers have no length field.
-                out.write(bytes, pos, 2)
-                pos += 2
+                out.write(markerHead)
                 continue
             }
-            if (pos + 3 >= bytes.size) return null
-            val len = ((bytes[pos + 2].toInt() and 0xFF) shl 8) or
-                (bytes[pos + 3].toInt() and 0xFF)
-            if (len < 2 || pos + 2 + len > bytes.size) return null
-            val isExif = marker == 0xE1 && len >= 8 &&
-                bytes[pos + 4] == 'E'.code.toByte() &&
-                bytes[pos + 5] == 'x'.code.toByte() &&
-                bytes[pos + 6] == 'i'.code.toByte() &&
-                bytes[pos + 7] == 'f'.code.toByte()
-            val isXmp = marker == 0xE1 && len >= 33 &&
-                startsWithAscii(bytes, pos + 4, "http://ns.adobe.com/xap/1.0/")
-            if (isExif) {
-                // v0.1.260 (audit H11): keep ONLY the orientation tag
-                // (minimal segment) so a rotated photo still displays
-                // upright — drop the segment entirely only when the
-                // photo is already upright (orientation 1 / absent).
-                // TIFF starts after marker + length + "Exif\0\0".
-                val orientation = tiffOrientationAt(bytes, pos + 10, len - 8)
-                if (orientation != null && orientation != 1 && !wroteOrientation) {
-                    out.write(minimalExifJpegSegment(orientation))
-                    wroteOrientation = true
+            val lenBytes = ByteArray(2)
+            if (!readFully(inp, lenBytes)) return false
+            val len = ((lenBytes[0].toInt() and 0xFF) shl 8) or
+                (lenBytes[1].toInt() and 0xFF)
+            if (len < 2) return false
+            val dataLen = len - 2
+            if (marker == 0xE1) {
+                // APP1 (EXIF or XMP): the whole segment fits in
+                // memory (≤ 65533 bytes by the length field).
+                val seg = ByteArray(dataLen)
+                if (!readFully(inp, seg)) return false
+                val isExif = dataLen >= 6 &&
+                    seg[0] == 'E'.code.toByte() &&
+                    seg[1] == 'x'.code.toByte() &&
+                    seg[2] == 'i'.code.toByte() &&
+                    seg[3] == 'f'.code.toByte() &&
+                    seg[4] == 0.toByte() && seg[5] == 0.toByte()
+                val isXmp = dataLen >= 29 &&
+                    startsWithAscii(seg, 0, "http://ns.adobe.com/xap/1.0/")
+                if (isExif) {
+                    // v0.1.260 (audit H11): keep ONLY the orientation
+                    // tag (minimal segment) so a rotated photo still
+                    // displays upright — drop the segment entirely
+                    // only when the photo is already upright
+                    // (orientation 1 / absent). TIFF starts after
+                    // "Exif\0\0".
+                    val orientation = tiffOrientationAt(seg, 6, dataLen - 6)
+                    if (orientation != null && orientation != 1 && !wroteOrientation) {
+                        out.write(minimalExifJpegSegment(orientation))
+                        wroteOrientation = true
+                    }
+                } else if (!isXmp) {
+                    out.write(markerHead)
+                    out.write(lenBytes)
+                    out.write(seg)
                 }
-            } else if (!isXmp) {
-                out.write(bytes, pos, 2 + len)
+                // (XMP is dropped.)
+            } else {
+                out.write(markerHead)
+                out.write(lenBytes)
+                if (!copyN(inp, out, dataLen.toLong())) return false
             }
-            pos += 2 + len
         }
-        return null
     }
 
     private fun startsWithAscii(bytes: ByteArray, pos: Int, prefix: String): Boolean {
@@ -1972,121 +2107,196 @@ object ImageCompressor {
     }
 
     /** PNG: copy every chunk verbatim except the metadata chunks
-     *  (eXIf / tEXt / iTXt / zTXt). Returns null when malformed. */
-    private fun stripPngMetadata(bytes: ByteArray): ByteArray? {
-        val out = ByteArrayOutputStream(bytes.size)
-        out.write(bytes, 0, 8) // PNG signature
-        var pos = 8
+     *  (eXIf / tEXt / iTXt / zTXt). Returns false when malformed.
+     *  Streaming (2026-12-06, audit I-M6): chunk data is copied
+     *  in 8 KB blocks; only an eXIf head (≤ 64 KB, enough to find
+     *  the orientation tag) is ever held in memory. */
+    private fun stripPngStream(inp: java.io.InputStream, out: OutputStream): Boolean {
+        val sig = ByteArray(8)
+        if (!readFully(inp, sig)) return false
+        out.write(sig)
         var wroteOrientation = false
-        while (pos + 8 <= bytes.size) {
-            val len = ((bytes[pos].toInt() and 0xFF) shl 24) or
-                ((bytes[pos + 1].toInt() and 0xFF) shl 16) or
-                ((bytes[pos + 2].toInt() and 0xFF) shl 8) or
-                (bytes[pos + 3].toInt() and 0xFF)
-            val type = String(bytes, pos + 4, 4, Charsets.US_ASCII)
-            val total = 8 + len + 4
-            if (len < 0 || pos + total > bytes.size) return null
+        while (true) {
+            val header = ByteArray(8)
+            if (!readFully(inp, header)) return false
+            val len = ((header[0].toLong() and 0xFF) shl 24) or
+                ((header[1].toLong() and 0xFF) shl 16) or
+                ((header[2].toLong() and 0xFF) shl 8) or
+                (header[3].toLong() and 0xFF)
+            val type = String(header, 4, 4, Charsets.US_ASCII)
+            if (len < 0) return false
             if (type == "eXIf") {
-                // v0.1.260 (audit H11): keep ONLY the orientation tag
-                // (minimal chunk) so a rotated photo still displays
-                // upright — drop the chunk entirely only when the
-                // photo is already upright (orientation 1 / absent).
-                val orientation = tiffOrientationAt(bytes, pos + 8, len)
+                // v0.1.260 (audit H11): keep ONLY the orientation
+                // tag (minimal chunk) so a rotated photo still
+                // displays upright — drop the chunk entirely only
+                // when the photo is already upright (orientation
+                // 1 / absent). Read only a head for the parse;
+                // skip the rest of the chunk + CRC.
+                val headLen = minOf(len, 65536L).toInt()
+                val head = ByteArray(headLen)
+                if (!readFully(inp, head)) return false
+                if (!skipN(inp, len - headLen)) return false
+                val crc = ByteArray(4)
+                if (!readFully(inp, crc)) return false
+                val orientation = tiffOrientationAt(head, 0, headLen)
                 if (orientation != null && orientation != 1 && !wroteOrientation) {
                     out.write(minimalExifPngChunk(orientation))
                     wroteOrientation = true
                 }
-            } else if (type !in setOf("tEXt", "iTXt", "zTXt")) {
-                out.write(bytes, pos, total)
+            } else if (type in setOf("tEXt", "iTXt", "zTXt")) {
+                if (!skipN(inp, len)) return false
+                val crc = ByteArray(4)
+                if (!readFully(inp, crc)) return false
+            } else {
+                out.write(header)
+                if (!copyN(inp, out, len)) return false
+                val crc = ByteArray(4)
+                if (!readFully(inp, crc)) return false
+                out.write(crc)
             }
-            pos += total
-            if (type == "IEND") return out.toByteArray()
+            if (type == "IEND") return true
         }
-        return null
     }
 
-    /** Orientation (1–8) from the WebP EXIF chunk, or null. Used as a
-     *  pre-scan: the VP8X chunk comes before EXIF, so the flag decision
-     *  needs the answer before the main loop reaches EXIF. */
-    private fun webpExifOrientation(bytes: ByteArray): Int? {
-        var pos = 12
-        while (pos + 8 <= bytes.size) {
-            val type = String(bytes, pos, 4, Charsets.US_ASCII)
-            val size = (bytes[pos + 4].toInt() and 0xFF) or
-                ((bytes[pos + 5].toInt() and 0xFF) shl 8) or
-                ((bytes[pos + 6].toInt() and 0xFF) shl 16) or
-                ((bytes[pos + 7].toInt() and 0xFF) shl 24)
-            val total = 8 + size + (size % 2)
-            if (size < 0 || pos + total > bytes.size) return null
-            if (type == "EXIF") {
-                return tiffOrientationAt(bytes, pos + 8, size)
+    /** Pre-scan a WebP file (chunk headers only): does an EXIF
+     *  chunk exist, and what orientation does it hold?
+     *  Returns (exists, orientation-or-null). The main pass needs
+     *  the answer before it reaches VP8X, which comes first. */
+    private fun webpExifPreScan(input: File): Pair<Boolean, Int?> {
+        return try {
+            java.io.BufferedInputStream(java.io.FileInputStream(input), 8192).use { inp ->
+                val riff = ByteArray(12)
+                if (!readFully(inp, riff)) return false to null
+                while (true) {
+                    val header = ByteArray(8)
+                    val got = readUpTo(inp, header)
+                    if (got == 0) return false to null // clean EOF, no EXIF
+                    if (got < 8) return false to null // truncated
+                    val type = String(header, 0, 4, Charsets.US_ASCII)
+                    val size = (header[4].toLong() and 0xFF) or
+                        ((header[5].toLong() and 0xFF) shl 8) or
+                        ((header[6].toLong() and 0xFF) shl 16) or
+                        ((header[7].toLong() and 0xFF) shl 24)
+                    if (size < 0) return false to null
+                    if (type == "EXIF") {
+                        val headLen = minOf(size, 65536L).toInt()
+                        val head = ByteArray(headLen)
+                        if (!readFully(inp, head)) return false to null
+                        return true to tiffOrientationAt(head, 0, headLen)
+                    }
+                    if (!skipN(inp, size + (size % 2))) return false to null
+                }
             }
-            pos += total
+            // Unreachable in practice — the scan loop only exits via
+            // return — but the use-lambda's type is Unit, so the try
+            // needs an explicit Pair value here.
+            false to null
+        } catch (_: Throwable) {
+            false to null
         }
-        return null
     }
 
     /** WebP: copy every RIFF chunk verbatim except EXIF, and clear
-     *  the VP8X EXIF-present flag so the file stays consistent.
-     *  Returns the input unchanged (same size) when no EXIF chunk
-     *  exists. Returns null when malformed. */
-    private fun stripWebPMetadata(bytes: ByteArray): ByteArray? {
-        // v0.1.260 (audit H11): keep ONLY the orientation tag when the
-        // photo is rotated — the VP8X flag then stays set, since an
-        // EXIF chunk still exists (just minimal).
-        val keepOrientation = webpExifOrientation(bytes)?.takeIf { it != 1 }
-        val out = ByteArrayOutputStream(bytes.size)
-        out.write(bytes, 0, 12) // RIFF header
-        var pos = 12
-        var removedExif = false
-        var wroteOrientation = false
-        while (pos + 8 <= bytes.size) {
-            val type = String(bytes, pos, 4, Charsets.US_ASCII)
-            val size = (bytes[pos + 4].toInt() and 0xFF) or
-                ((bytes[pos + 5].toInt() and 0xFF) shl 8) or
-                ((bytes[pos + 6].toInt() and 0xFF) shl 16) or
-                ((bytes[pos + 7].toInt() and 0xFF) shl 24)
-            val total = 8 + size + (size % 2)
-            if (size < 0 || pos + total > bytes.size) return null
-            if (type == "EXIF") {
-                if (keepOrientation != null && !wroteOrientation) {
-                    // Minimal EXIF chunk (26-byte TIFF, even — no pad).
-                    val data = minimalTiffOrientation(keepOrientation)
-                    out.write("EXIF".toByteArray(Charsets.US_ASCII))
-                    out.write(data.size and 0xFF)
-                    out.write((data.size shr 8) and 0xFF)
-                    out.write((data.size shr 16) and 0xFF)
-                    out.write((data.size shr 24) and 0xFF)
-                    out.write(data)
-                    wroteOrientation = true
-                } else if (!wroteOrientation) {
-                    removedExif = true
+     *  the VP8X EXIF-present flag when the EXIF chunk is really
+     *  gone, so the file stays consistent. Returns false when
+     *  malformed (caller falls back). Streaming (2026-12-06,
+     *  audit I-M6): chunk data is copied in 8 KB blocks; only an
+     *  EXIF head (≤ 64 KB) is ever held in memory. The RIFF size
+     *  field is patched at the end when an EXIF chunk was dropped
+     *  or replaced (the output is then shorter than the input). */
+    private fun stripWebPFile(input: File, output: File): Boolean {
+        // v0.1.260 (audit H11): keep ONLY the orientation tag when
+        // the photo is rotated — the VP8X flag then stays set, since
+        // an EXIF chunk still exists (just minimal).
+        val (exifExists, orientation) = webpExifPreScan(input)
+        val keepOrientation = orientation?.takeIf { it != 1 }
+        return try {
+            var written = 0L
+            var exifTouched = false
+            FileOutputStream(output).use { out ->
+                java.io.BufferedInputStream(java.io.FileInputStream(input), 8192).use { inp ->
+                    val riff = ByteArray(12)
+                    if (!readFully(inp, riff)) return false
+                    out.write(riff)
+                    written = 12L
+                    var wroteOrientation = false
+                    while (true) {
+                        val header = ByteArray(8)
+                        val got = readUpTo(inp, header)
+                        if (got == 0) break // clean EOF — normal end
+                        if (got < 8) return false // truncated header
+                        val type = String(header, 0, 4, Charsets.US_ASCII)
+                        val size = (header[4].toLong() and 0xFF) or
+                            ((header[5].toLong() and 0xFF) shl 8) or
+                            ((header[6].toLong() and 0xFF) shl 16) or
+                            ((header[7].toLong() and 0xFF) shl 24)
+                        if (size < 0) return false
+                        val pad = (size % 2).toInt()
+                        if (type == "EXIF") {
+                            exifTouched = true
+                            val headLen = minOf(size, 65536L).toInt()
+                            val head = ByteArray(headLen)
+                            if (!readFully(inp, head)) return false
+                            if (!skipN(inp, size - headLen + pad)) return false
+                            if (keepOrientation != null && !wroteOrientation) {
+                                // Minimal EXIF chunk (26-byte TIFF, even — no pad).
+                                val data = minimalTiffOrientation(keepOrientation)
+                                out.write("EXIF".toByteArray(Charsets.US_ASCII))
+                                out.write(data.size and 0xFF)
+                                out.write((data.size shr 8) and 0xFF)
+                                out.write((data.size shr 16) and 0xFF)
+                                out.write((data.size shr 24) and 0xFF)
+                                out.write(data)
+                                written += 8 + data.size
+                                wroteOrientation = true
+                            }
+                            // (A duplicate EXIF chunk after one was kept is dropped.)
+                        } else if (type == "VP8X" && size >= 10) {
+                            // The VP8X flags byte (first data byte)
+                            // says whether an EXIF chunk exists —
+                            // clear its EXIF bit only when the EXIF
+                            // chunk is really gone (an EXIF chunk
+                            // exists and no orientation is being
+                            // kept). No EXIF chunk at all means the
+                            // copy is byte-identical here, so the
+                            // flag is left alone.
+                            val first = ByteArray(10)
+                            if (!readFully(inp, first)) return false
+                            out.write(header)
+                            val flags = if (!exifExists || keepOrientation != null) {
+                                first[0].toInt() and 0xFF
+                            } else {
+                                (first[0].toInt() and 0xFF) and 0xF7
+                            }
+                            out.write(flags)
+                            out.write(first, 1, 9)
+                            written += 8 + 10
+                            if (!copyN(inp, out, size - 10 + pad)) return false
+                            written += size - 10 + pad
+                        } else {
+                            out.write(header)
+                            written += 8
+                            if (!copyN(inp, out, size + pad)) return false
+                            written += size + pad
+                        }
+                    }
                 }
-                // (a duplicate EXIF chunk after one was kept is dropped)
-            } else if (type == "VP8X" && size >= 10) {
-                out.write(bytes, pos, 8)
-                // Clear the EXIF-present flag (bit 3 of byte 0) only
-                // when the EXIF chunk is really gone.
-                val flags = if (keepOrientation != null) {
-                    bytes[pos + 8].toInt() and 0xFF
-                } else {
-                    (bytes[pos + 8].toInt() and 0xFF) and 0xF7
-                }
-                out.write(flags)
-                out.write(bytes, pos + 9, total - 9)
-            } else {
-                out.write(bytes, pos, total)
             }
-            pos += total
+            if (exifTouched) {
+                // Fix the RIFF size field (file size - 8,
+                // little-endian) now the final length is known.
+                val riffSize = (written - 8).toInt()
+                java.io.RandomAccessFile(output, "rw").use { raf ->
+                    raf.seek(4)
+                    raf.write(riffSize and 0xFF)
+                    raf.write((riffSize shr 8) and 0xFF)
+                    raf.write((riffSize shr 16) and 0xFF)
+                    raf.write((riffSize shr 24) and 0xFF)
+                }
+            }
+            true
+        } catch (_: Throwable) {
+            false
         }
-        if (!removedExif && !wroteOrientation) return bytes.copyOf()
-        val result = out.toByteArray()
-        // Fix the RIFF size field (file size - 8, little-endian).
-        val riffSize = result.size - 8
-        result[4] = (riffSize and 0xFF).toByte()
-        result[5] = ((riffSize shr 8) and 0xFF).toByte()
-        result[6] = ((riffSize shr 16) and 0xFF).toByte()
-        result[7] = ((riffSize shr 24) and 0xFF).toByte()
-        return result
     }
 }

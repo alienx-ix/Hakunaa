@@ -7,14 +7,35 @@ import android.provider.OpenableColumns
 import java.io.File
 
 object FileUtils {
-    fun copyUriToCache(context: Context, uri: Uri, name: String): File {
+    /** Copy [uri] into the app cache as [name].
+     *  2026-12-06 (audit I-H7): returns NULL when the source
+     *  cannot be opened (null stream) or 0 bytes are copied —
+     *  the old code returned the File anyway, so a stale
+     *  previous image at the same fixed name ("input_image")
+     *  was silently loaded as if it were the picked one. The
+     *  destination is deleted first, so no stale file survives
+     *  a failed copy. Every caller must null-check. */
+    fun copyUriToCache(context: Context, uri: Uri, name: String): File? {
         val out = File(context.cacheDir, name)
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            // v0.1.198 Fix 4: 256 KB buffer (was the 8 KB default)
-            // — a whole-file copy of a video is far faster.
-            out.outputStream().use { input.copyTo(it, 256 * 1024) }
+        try { out.delete() } catch (_: Throwable) { }
+        val stream = try {
+            context.contentResolver.openInputStream(uri)
+        } catch (_: Throwable) {
+            null
+        } ?: return null
+        return try {
+            stream.use { input ->
+                out.outputStream().use { input.copyTo(it, 256 * 1024) }
+            }
+            if (out.exists() && out.length() > 0) out
+            else {
+                try { out.delete() } catch (_: Throwable) { }
+                null
+            }
+        } catch (_: Throwable) {
+            try { out.delete() } catch (_: Throwable) { }
+            null
         }
-        return out
     }
 
     fun fileName(resolver: ContentResolver, uri: Uri): String {
@@ -52,12 +73,13 @@ object FileUtils {
         return "%.0f%% smaller".format(saved)
     }
 
-    /** Decode a JPEG file with its EXIF orientation applied
+    /** Decode a bitmap with its EXIF orientation applied
      *  (v0.1.66). BitmapFactory.decodeFile ignores EXIF, so a
      *  photo the camera saved as landscape pixels with a 90°
      *  EXIF tag displays as a small wide band instead of the
      *  full portrait image the user saw in the preview. This
-     *  rotates the bitmap to its true upright orientation.
+     *  rotates (and mirrors, 2026-12-06 audit I-H11) the
+     *  bitmap to its true upright orientation.
      *  Returns null when the file cannot be decoded. */
     /** EXIF orientation of [path] as a rotation in degrees (0/90/180/270). */
     fun exifRotationDegrees(path: String): Float {
@@ -92,6 +114,59 @@ object FileUtils {
             1
         }
     }
+
+    /** Full EXIF orientation matrix (mirror + rotate) for [path],
+     *  or null when the orientation is 1 (normal) / unreadable.
+     *  2026-12-06 (audit I-H11): the old decode paths only
+     *  rotated (90/180/270) and ignored the mirrored
+     *  orientations 2, 4, 5, 7 — front-camera selfies on some
+     *  phones displayed flipped. The matrices follow the EXIF
+     *  spec (and mapRectForExif below): 2 = flip horizontal,
+     *  4 = flip vertical, 5 = transpose (swap axes), 7 =
+     *  transverse (anti-diagonal). Bitmap.createBitmap
+     *  normalises the negative offsets, so the mirrored
+     *  results land in positive coordinates. */
+    fun exifOrientationMatrix(path: String): android.graphics.Matrix? {
+        return when (exifOrientation(path)) {
+            2 -> android.graphics.Matrix().apply { postScale(-1f, 1f) }
+            3 -> android.graphics.Matrix().apply { postRotate(180f) }
+            4 -> android.graphics.Matrix().apply { postScale(1f, -1f) }
+            5 -> android.graphics.Matrix().apply { postRotate(90f); postScale(1f, -1f) }
+            6 -> android.graphics.Matrix().apply { postRotate(90f) }
+            7 -> android.graphics.Matrix().apply { postRotate(90f); postScale(-1f, 1f) }
+            8 -> android.graphics.Matrix().apply { postRotate(-90f) }
+            else -> null
+        }
+    }
+
+    /** Apply the full EXIF orientation (mirror + rotate, 1–8)
+     *  to [bitmap]. Returns the same bitmap when no transform
+     *  is needed; recycles the input when a new bitmap is
+     *  created. Returns null only if the transform fails. */
+    fun applyExifOrientation(bitmap: android.graphics.Bitmap, path: String): android.graphics.Bitmap? {
+        val matrix = exifOrientationMatrix(path) ?: return bitmap
+        return try {
+            val out = android.graphics.Bitmap.createBitmap(
+                bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true
+            )
+            bitmap.recycle()
+            out
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** True when the EXIF orientation swaps width/height (5–8:
+     *  the 90°/270° rotations and the two transposes). */
+    fun exifSwapsDimensions(path: String): Boolean =
+        exifOrientation(path) in 5..8
+
+    /** Stored (raw) pixel dims corrected for the EXIF
+     *  orientation — the dimensions the user actually sees.
+     *  A portrait photo stored as landscape pixels + EXIF 90°
+     *  reports (3024, 4032), not (4032, 3024). */
+    fun exifCorrectedDims(path: String, rawW: Int, rawH: Int): Pair<Int, Int> =
+        if (exifSwapsDimensions(path)) rawH to rawW else rawW to rawH
 
     /** Map a rect from a file's STORED (raw) pixel coordinates to the
      *  EXIF-corrected (displayed) coordinates, for the given EXIF
@@ -149,14 +224,9 @@ object FileUtils {
         } else {
             android.graphics.BitmapFactory.decodeFile(path) ?: return null
         }
-        val degrees = exifRotationDegrees(path)
-        if (degrees == 0f) return bmp
-        val matrix = android.graphics.Matrix()
-        matrix.postRotate(degrees)
-        val rotated = android.graphics.Bitmap.createBitmap(
-            bmp, 0, 0, bmp.width, bmp.height, matrix, true
-        )
-        bmp.recycle()
-        return rotated
+        // 2026-12-06 (audit I-H11): the full orientation —
+        // mirror (2, 4, 5, 7) as well as rotation — not just
+        // the 90/180/270 rotation the old code applied here.
+        return applyExifOrientation(bmp, path)
     }
 }

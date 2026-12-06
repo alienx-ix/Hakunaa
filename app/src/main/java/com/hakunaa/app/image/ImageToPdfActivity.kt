@@ -3,7 +3,6 @@ package com.hakunaa.app.image
 import android.app.Dialog
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
@@ -23,13 +22,13 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
-import androidx.exifinterface.media.ExifInterface
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.hakunaa.app.R
+import com.hakunaa.app.core.CacheManager
 import com.hakunaa.app.core.FileUtils
 import com.hakunaa.app.core.MediaStoreSaver
 import com.hakunaa.app.core.StatusBar
@@ -85,6 +84,11 @@ class ImageToPdfActivity : AppCompatActivity() {
     private var savingToast: Toast? = null
     private var creating = false
     private var saving = false
+    /** True when the user chose Leave in the leave dialog
+     *  (2026-12-06, audit LOW): the built variants are NOT
+     *  deleted on leave — they stay in Cache, as the dialog
+     *  promises ("Your unsaved work will be moved to Cache"). */
+    private var leavingToCache = false
     /** The 3 built sizes (Normal / Compress / Extreme), for cleanup after save. */
     private var builtVariants = listOf<File>()
     /** The size-step preview bitmap, tracked so it can be recycled
@@ -94,8 +98,10 @@ class ImageToPdfActivity : AppCompatActivity() {
 
     /** Delete the built size variants (best effort). Called when the
      *  user leaves the size step without saving, and from onDestroy
-     *  — the variants are intermediates, not saved results, so they
-     *  are deleted rather than moved to Cache. saveChosen() already
+     *  — the variants are intermediates, not saved results. EXCEPT
+     *  on Leave: the leave dialog promises the unsaved work is
+     *  moved to Cache, so onDestroy skips this when leavingToCache
+     *  is set (2026-12-06, audit LOW). saveChosen() already
      *  deletes the non-chosen variants; this covers the rest. */
     private fun cleanupBuiltVariants() {
         for (file in builtVariants) {
@@ -103,6 +109,25 @@ class ImageToPdfActivity : AppCompatActivity() {
         }
         builtVariants = emptyList()
         selectedSizeFile = null
+    }
+
+    /** Delete built size variants orphaned by a dead instance
+     *  (2026-12-06, audit I-M4): the new instance's builtVariants
+     *  is empty, so onDestroy cleanup never sees the old files.
+     *  Called on restore only when the size step is NOT being
+     *  re-shown — a restored size step re-adopts its variants
+     *  instead. */
+    private fun cleanupOrphanedVariants() {
+        val files = try {
+            cacheDir.listFiles { f ->
+                f.name.startsWith("hakunaa_pdf_") && f.name.endsWith(".pdf")
+            }.orEmpty()
+        } catch (_: Throwable) {
+            emptyArray<File>()
+        }
+        for (file in files) {
+            try { file.delete() } catch (_: Throwable) { }
+        }
     }
 
     /** Show a new size-step preview, recycling the previous bitmap. */
@@ -122,9 +147,19 @@ class ImageToPdfActivity : AppCompatActivity() {
     override fun onDestroy() {
         // v0.1.260 (audit M-I1): leaving without saving must not
         // orphan the built PDFs in cacheDir. Skipped while a save
-        // is in flight — the save thread still needs the file.
-        if (!saving) cleanupBuiltVariants()
+        // is in flight — the save thread still needs the file —
+        // and on Leave, where the variants stay in Cache by design
+        // (2026-12-06, audit LOW).
+        if (!saving && !leavingToCache) cleanupBuiltVariants()
         recycleSizePreview()
+        // 2026-12-06 (audit P-M6c/C5): drop the in-use marks on
+        // the page copies — but not on a config change, where the
+        // new instance re-marks them when it re-adds the pages.
+        if (!isChangingConfigurations) {
+            for (page in pages) {
+                try { CacheManager.unmarkInUse(page.file) } catch (_: Throwable) { }
+            }
+        }
         super.onDestroy()
     }
 
@@ -445,18 +480,88 @@ class ImageToPdfActivity : AppCompatActivity() {
 
         // Restore pages after rotation, else open the picker
         // straight away (the old flow picked immediately too).
+        // 2026-12-06 (audit I-M4): the size/orientation choice
+        // and the page selection come back too, and the size step
+        // is re-shown once the pages are back (addUris' callback)
+        // if its variant files still exist. Variants orphaned by
+        // the dead instance are deleted when the size step is not
+        // being restored.
+        pageSize = savedInstanceState?.getString("page_size") ?: pageSize
+        orientation = savedInstanceState?.getString("orientation") ?: orientation
+        paintChips()
         val restored = savedInstanceState?.getStringArrayList("page_uris")
+        val restoredSelection = savedInstanceState?.getStringArrayList("selected_uris")?.toSet()
+        val inSizeStep = savedInstanceState?.getBoolean("in_size_step", false) == true
+        val savedVariants = savedInstanceState?.getStringArrayList("built_variant_paths").orEmpty()
+        val savedSelectedPath = savedInstanceState?.getString("selected_size_path")
         if (!restored.isNullOrEmpty()) {
-            addUris(restored.map { Uri.parse(it) })
-        } else if (savedInstanceState == null) {
-            root.post { pickMultiple.launch("image/*") }
+            addUris(restored.map { Uri.parse(it) }, selection = restoredSelection) {
+                if (inSizeStep) restoreSizeStep(savedVariants, savedSelectedPath)
+            }
+        } else {
+            if (inSizeStep) restoreSizeStep(savedVariants, savedSelectedPath)
+            else if (savedInstanceState == null) {
+                root.post { pickMultiple.launch("image/*") }
+            }
         }
+        if (savedInstanceState != null && !inSizeStep) cleanupOrphanedVariants()
         refreshState()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putStringArrayList("page_uris", ArrayList(pages.map { it.uri.toString() }))
+        // 2026-12-06 (audit I-M4): the old save kept only the page
+        // list — selection, page size/orientation and the size step
+        // were all lost on process death.
+        outState.putStringArrayList(
+            "selected_uris",
+            ArrayList(pages.filter { it.selected }.map { it.uri.toString() })
+        )
+        outState.putString("page_size", pageSize)
+        outState.putString("orientation", orientation)
+        val inSizeStep = sizeStep.visibility == View.VISIBLE
+        outState.putBoolean("in_size_step", inSizeStep)
+        if (inSizeStep) {
+            outState.putStringArrayList(
+                "built_variant_paths",
+                ArrayList(builtVariants.map { file ->
+                    val name = when {
+                        file.name.contains("_normal_") -> "Normal"
+                        file.name.contains("_compress_") -> "Compress"
+                        else -> "Extreme"
+                    }
+                    "$name\u0001${file.absolutePath}"
+                })
+            )
+            selectedSizeFile?.let { outState.putString("selected_size_path", it.absolutePath) }
+        }
+    }
+
+    /** Re-show the size step after process death (2026-12-06,
+     *  audit I-M4): only when the pages are back AND the built
+     *  variant files still exist. Otherwise the variants are
+     *  orphans — delete them and stay on the pages step. */
+    private fun restoreSizeStep(savedVariants: List<String>, selectedPath: String?) {
+        if (pages.isEmpty()) {
+            for (entry in savedVariants) {
+                val path = entry.substringAfter("\u0001", "")
+                if (path.isNotEmpty()) {
+                    try { File(path).delete() } catch (_: Throwable) { }
+                }
+            }
+            return
+        }
+        val built = savedVariants.mapNotNull { entry ->
+            val parts = entry.split("\u0001")
+            if (parts.size != 2) return@mapNotNull null
+            val file = File(parts[1])
+            if (!file.exists() || file.length() == 0L) return@mapNotNull null
+            parts[0] to file
+        }
+        if (built.isEmpty()) return
+        builtVariants = built.map { it.second }
+        showSizeChooser(built, preselect = selectedPath?.let { File(it) })
     }
 
     /** One options row: a small label + selectable pills. */
@@ -533,67 +638,90 @@ class ImageToPdfActivity : AppCompatActivity() {
         }
     }
 
-    /** Add picked URIs as pages (skips ones already listed). */
-    private fun addUris(uris: List<Uri>) {
+    /** Add picked URIs as pages (skips ones already listed).
+     *  2026-12-06 (audit I-M5): a failed copy used to become a
+     *  phantom page — the PageItem was added even when the copy
+     *  failed (null / 0 bytes), then silently dropped from the
+     *  built PDF. Now each URI is checked (exists + non-empty),
+     *  failures are skipped and counted, and the toast names the
+     *  count. One throwing URI no longer discards the pages
+     *  already built — the partial adds are posted before any
+     *  failure message. [selection] restores the saved selection
+     *  after process death (null = all selected, the default);
+     *  [onDone] runs after the adds are posted. */
+    private fun addUris(
+        uris: List<Uri>,
+        selection: Set<String>? = null,
+        onDone: (() -> Unit)? = null
+    ) {
         val fresh = uris.filter { uri -> pages.none { it.uri == uri } }
-        if (fresh.isEmpty()) return
+        if (fresh.isEmpty()) {
+            onDone?.invoke()
+            return
+        }
         Toast.makeText(this, "Adding ${fresh.size} image(s)…", Toast.LENGTH_SHORT).show()
         Thread {
-            try {
-                val added = mutableListOf<PageItem>()
-                for ((i, uri) in fresh.withIndex()) {
+            val added = mutableListOf<PageItem>()
+            var failed = 0
+            for ((i, uri) in fresh.withIndex()) {
+                try {
+                    // Best effort: keep the URI readable if the
+                    // activity is recreated (e.g. process death).
+                    try {
+                        contentResolver.takePersistableUriPermission(
+                            uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    } catch (_: Throwable) { }
+                    // The source fix (2026-12-06, audit I-H7):
+                    // copyUriToCache returns null when the source
+                    // cannot be read — never adopt a stale file.
                     val file = FileUtils.copyUriToCache(
                         this, uri, "pdf_page_${System.currentTimeMillis()}_$i"
                     )
+                    if (file == null || !file.exists() || file.length() == 0L) {
+                        failed++
+                        continue
+                    }
                     val name = FileUtils.fileName(contentResolver, uri)
                     val size = FileUtils.fileSize(contentResolver, uri)
                     val thumb = decodeThumb(file)
-                    added.add(PageItem(uri, file, name, size, thumb))
+                    // P-M6(c)/C5: protect the page copy from
+                    // cleanExpired while the job is open.
+                    try { CacheManager.markInUse(file) } catch (_: Throwable) { }
+                    val item = PageItem(uri, file, name, size, thumb)
+                    if (selection != null) item.selected = selection.contains(uri.toString())
+                    added.add(item)
+                } catch (_: Throwable) {
+                    failed++
                 }
-                runOnUiThread {
+            }
+            runOnUiThread {
+                if (added.isNotEmpty()) {
                     val start = pages.size
                     pages.addAll(added)
                     adapter.notifyItemRangeInserted(start, added.size)
                     refreshState()
                 }
-            } catch (_: Throwable) {
-                runOnUiThread {
-                    Toast.makeText(this, "Couldn't add some images", Toast.LENGTH_SHORT).show()
+                if (failed > 0) {
+                    Toast.makeText(
+                        this,
+                        "Couldn't add $failed image${if (failed == 1) "" else "s"}",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
+                onDone?.invoke()
             }
         }.start()
     }
 
-    /** Small EXIF-aware thumbnail (~200px) for a page row. */
+    /** Small EXIF-aware thumbnail (~200px) for a page row.
+     *  2026-12-06 (audit I-H11): the old hand-rolled decode only
+     *  rotated (90/180/270) and ignored mirrored orientations
+     *  (2, 4, 5, 7) — front-camera selfies showed flipped. The
+     *  shared EXIF-aware decode handles mirrors too. */
     private fun decodeThumb(file: File): Bitmap? {
         return try {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(file.absolutePath, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-            var sample = 1
-            val longest = maxOf(bounds.outWidth, bounds.outHeight)
-            while (longest / sample > 200) sample *= 2
-            val options = BitmapFactory.Options().apply { inSampleSize = sample }
-            var bmp = BitmapFactory.decodeFile(file.absolutePath, options) ?: return null
-            val degrees = try {
-                when (ExifInterface(file.absolutePath).getAttributeInt(
-                    ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL
-                )) {
-                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-                    else -> 0f
-                }
-            } catch (_: Throwable) {
-                0f
-            }
-            if (degrees != 0f) {
-                val m = android.graphics.Matrix().apply { postRotate(degrees) }
-                val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
-                bmp.recycle()
-                bmp = rotated
-            }
-            bmp
+            FileUtils.decodeBitmapWithExif(file.absolutePath, 200)
         } catch (_: Throwable) {
             null
         }
@@ -667,14 +795,22 @@ class ImageToPdfActivity : AppCompatActivity() {
                     "Extreme" to File(cacheDir, "hakunaa_pdf_extreme_$stamp.pdf")
                 )
                 val done = mutableListOf<Pair<String, File>>()
+                // 2026-12-06 (audit I-M5): imageToPdfQuality now
+                // returns ImagePdfResult(ok, skipped) — a page that
+                // cannot be decoded is skipped inside the build,
+                // and the caller must say so instead of silently
+                // shipping a PDF missing a page.
+                val skipped = mutableListOf<String>()
                 for ((name, file) in variants) {
-                    val ok = when (name) {
+                    val result = when (name) {
                         "Normal" -> PdfTools.imageToPdfQuality(files, file, Int.MAX_VALUE, 0.95f, rect)
                         "Compress" -> PdfTools.imageToPdfQuality(files, file, 2000, 0.8f, rect)
                         else -> PdfTools.imageToPdfQuality(files, file, 1200, 0.6f, rect)
                     }
-                    if (ok && file.exists()) done.add(name to file)
+                    if (result.ok && file.exists()) done.add(name to file)
+                    skipped.addAll(result.skipped)
                 }
+                val skippedDistinct = skipped.distinct()
                 runOnUiThread {
                     creating = false
                     refreshState()
@@ -683,6 +819,14 @@ class ImageToPdfActivity : AppCompatActivity() {
                         return@runOnUiThread
                     }
                     builtVariants = done.map { it.second }
+                    if (skippedDistinct.isNotEmpty()) {
+                        val n = skippedDistinct.size
+                        Toast.makeText(
+                            this,
+                            "$n page${if (n == 1) "" else "s"} couldn't be added to the PDF",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                     showSizeChooser(done)
                 }
             } catch (_: Throwable) {
@@ -700,7 +844,7 @@ class ImageToPdfActivity : AppCompatActivity() {
      *  SELECTS it (checkmark + highlighted border, Normal
      *  selected by default) — only "Save Selected" saves. A
      *  preview of the first page sits at the top. */
-    private fun showSizeChooser(built: List<Pair<String, File>>) {
+    private fun showSizeChooser(built: List<Pair<String, File>>, preselect: File? = null) {
         val density = resources.displayMetrics.density
         val notes = mapOf(
             "Normal" to "Full quality — largest file",
@@ -709,7 +853,11 @@ class ImageToPdfActivity : AppCompatActivity() {
         )
         sizeStepList.removeAllViews()
         // Default selection: Normal (the first built size).
-        selectedSizeFile = built.firstOrNull()?.second
+        // 2026-12-06 (audit I-M4): on restore, the previously
+        // selected size wins when it is still one of the built
+        // variants.
+        selectedSizeFile = preselect?.takeIf { wanted -> built.any { it.second == wanted } }
+            ?: built.firstOrNull()?.second
         val rowViews = mutableListOf<LinearLayout>()
         fun paintSizeRows() {
             for ((index, row) in rowViews.withIndex()) {
@@ -908,9 +1056,16 @@ class ImageToPdfActivity : AppCompatActivity() {
      *  flow just toasted and closed the screen. */
     /** Leave confirmation (v0.1.155, Fix #41): the SAME
      * "Leave this tool?" dialog Image Tools shows — "!" in a teal
-     * circle, "Your work will be discarded.", Cancel (outline) /
-     * Leave (filled teal). Cancel stays; Leave runs [onLeave]. */
+     * circle, "Your unsaved work will be moved to Cache.", Cancel
+     * (outline) / Leave (filled teal). Cancel stays; Leave runs
+     * [onLeave]. (2026-12-06, audit LOW: the old wording said the
+     * work "will be discarded" and cleanupBuiltVariants deleted
+     * the unsaved tiers — now Leave keeps them in Cache, matching
+     * the global v0.1.257 rule and PdfToolsActivity's wording.) */
+    private fun isAlive(): Boolean = !isDestroyed && !isFinishing
+
     private fun attemptLeave(onLeave: () -> Unit) {
+        if (!isAlive()) return
         val density = resources.displayMetrics.density
         val dialog = Dialog(this)
         val outer = LinearLayout(this).apply {
@@ -968,7 +1123,7 @@ class ImageToPdfActivity : AppCompatActivity() {
         headerRow.addView(icon)
         headerRow.addView(title)
         val message = TextView(this).apply {
-            text = "Your work will be discarded."
+            text = "Your unsaved work will be moved to Cache."
             textSize = 14f
             setTextColor(getColor(R.color.hakunaa_text_secondary))
             setPadding(0, (12 * density).toInt(), 0, 0)
@@ -1009,6 +1164,9 @@ class ImageToPdfActivity : AppCompatActivity() {
         }
         val btnLeave = leavePill("Leave", true) {
             dialog.dismiss()
+            // 2026-12-06 (audit LOW): Leave keeps the built
+            // variants in Cache (onDestroy must not delete them).
+            leavingToCache = true
             onLeave()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -1032,6 +1190,7 @@ class ImageToPdfActivity : AppCompatActivity() {
     }
 
     private fun showSavedDialog(file: File, uri: Uri) {
+        if (!isAlive()) return
         val density = resources.displayMetrics.density
         val dialog = Dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
@@ -1329,7 +1488,11 @@ class ImageToPdfActivity : AppCompatActivity() {
             holder.remove.setOnClickListener {
                 val pos = holder.bindingAdapterPosition
                 if (pos == RecyclerView.NO_POSITION) return@setOnClickListener
-                pages.removeAt(pos).thumb?.recycle()
+                // 2026-12-06 (audit P-M6c/C5): a removed page no
+                // longer needs its in-use protection.
+                val removed = pages.removeAt(pos)
+                try { CacheManager.unmarkInUse(removed.file) } catch (_: Throwable) { }
+                removed.thumb?.recycle()
                 notifyItemRemoved(pos)
                 notifyDataSetChanged()
                 refreshState()

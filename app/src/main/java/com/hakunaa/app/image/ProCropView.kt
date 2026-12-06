@@ -41,6 +41,21 @@ class ProCropView @JvmOverloads constructor(
     private var original: Bitmap? = null
     private var rotated: Bitmap? = null
     private var rotationDeg = 0f
+    /** Downsampled copy of [original] (longest side ≤ 1600px)
+     *  that the rotation slider actually rotates — the live
+     *  view never needs full-res pixels.
+     *  2026-12-06 (audit I-H9): rotating the FULL-RES bitmap
+     *  on the UI thread per slider step (a 50 MP photo ≈ 200 MB
+     *  source + 200 MB rotated, briefly co-held) janked badly
+     *  and an OOM there was uncaught on the main thread. The
+     *  slider now rotates this small copy; full-res rotation
+     *  happens only at save, on the worker thread
+     *  ([getFullResRotatedBitmap]). Same bitmap as [original]
+     *  when the source is already small — no extra copy. */
+    private var displaySrc: Bitmap? = null
+
+    /** Longest side of the bitmap the slider rotates (px). */
+    private val DISPLAY_MAX_DIM = 1600
 
     /** Crop frame as fractions (0..1) of the rotated bitmap. Always a rectangle. */
     private val frameF = RectF(0.04f, 0.04f, 0.96f, 0.96f)
@@ -92,7 +107,22 @@ class ProCropView @JvmOverloads constructor(
     fun setBitmap(bmp: Bitmap) {
         releaseBitmaps()
         original = bmp
-        rotated = bmp
+        displaySrc = if (maxOf(bmp.width, bmp.height) > DISPLAY_MAX_DIM) {
+            val scale = DISPLAY_MAX_DIM.toFloat() / maxOf(bmp.width, bmp.height)
+            try {
+                Bitmap.createScaledBitmap(
+                    bmp,
+                    (bmp.width * scale).toInt().coerceAtLeast(1),
+                    (bmp.height * scale).toInt().coerceAtLeast(1),
+                    true
+                )
+            } catch (_: Throwable) {
+                bmp
+            }
+        } else {
+            bmp
+        }
+        rotated = displaySrc
         rotationDeg = 0f
         reframeLargest()
         notifyChanged()
@@ -142,17 +172,26 @@ class ProCropView @JvmOverloads constructor(
     fun getAspectRatio(): Float? = aspect
 
     fun setCropRotation(degrees: Float) {
-        val src = original ?: return
+        val src = displaySrc ?: return
         val deg = degrees.coerceIn(-45f, 45f)
         if (deg == rotationDeg) return
-        rotationDeg = deg
-        val oldRotated = rotated
-        rotated = if (deg == 0f) {
+        // 2026-12-06 (audit I-H9): the live rotation is the
+        // DOWNSAMPLED copy (see displaySrc) and is wrapped in
+        // try/catch — a failed rotate keeps the previous angle
+        // instead of crashing the UI thread with an OOM.
+        val newRotated = if (deg == 0f) {
             src
         } else {
-            val matrix = Matrix().apply { postRotate(deg) }
-            Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
+            try {
+                val matrix = Matrix().apply { postRotate(deg) }
+                Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
+            } catch (_: Throwable) {
+                return
+            }
         }
+        rotationDeg = deg
+        val oldRotated = rotated
+        rotated = newRotated
         if (oldRotated != null && oldRotated !== src && oldRotated !== rotated) {
             oldRotated.recycle()
         }
@@ -162,10 +201,47 @@ class ProCropView @JvmOverloads constructor(
 
     fun getCropRotation(): Float = rotationDeg
 
+    /** The rotated bitmap for the LIVE view (downsampled — see
+     *  displaySrc). Never use this for saving. */
     fun getRotatedBitmap(): Bitmap? = rotated
 
-    fun getSourceWidth(): Int = rotated?.width ?: 0
-    fun getSourceHeight(): Int = rotated?.height ?: 0
+    /** The rotated FULL-RES bitmap for saving (2026-12-06,
+     *  audit I-H9): rotates [original] on the CALLER's thread —
+     *  the activity calls this on its worker thread, never on
+     *  the UI thread. Returns the original when the rotation is
+     *  0, null when the rotation fails (OOM). The caller owns
+     *  the returned bitmap only when it is a new one. */
+    fun getFullResRotatedBitmap(): Bitmap? {
+        val src = original ?: return null
+        val deg = rotationDeg
+        if (deg == 0f) return src
+        return try {
+            val matrix = Matrix().apply { postRotate(deg) }
+            Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** Crop frame as fractions (0..1) of the bitmap, for
+     *  save/restore across process death. */
+    fun getFrameFractions(): FloatArray =
+        floatArrayOf(frameF.left, frameF.top, frameF.right, frameF.bottom)
+
+    /** Restore a frame saved with [getFrameFractions]. */
+    fun setFrameFractions(f: FloatArray) {
+        if (f.size != 4) return
+        frameF.set(
+            f[0].coerceIn(0f, 1f), f[1].coerceIn(0f, 1f),
+            f[2].coerceIn(0f, 1f), f[3].coerceIn(0f, 1f)
+        )
+        if (frameF.width() <= 0f || frameF.height() <= 0f) reframeLargest()
+        notifyChanged()
+        invalidate()
+    }
+
+    fun getSourceWidth(): Int = original?.width ?: 0
+    fun getSourceHeight(): Int = original?.height ?: 0
 
     /** Rotation back to 0 and the largest centred frame (keeps the aspect). */
     fun restore() {
@@ -175,13 +251,25 @@ class ProCropView @JvmOverloads constructor(
         invalidate()
     }
 
-    /** Crop rect in rotated-bitmap pixels, safely clamped inside the bitmap. */
+    /** Crop rect in FULL-RES ROTATED bitmap pixels (the pixels
+     *  of the temp file save() writes), safely clamped inside
+     *  them. The frame is stored as fractions of the ROTATED
+     *  bitmap, so the rect is scaled to the full-res rotated
+     *  bounding box (|w·cos|+|h·sin| × |w·sin|+|h·cos|) — never
+     *  to the display copy's pixels (2026-12-06, audit I-H9).
+     *  crop() clamps the rect into the temp file, so a ±1px
+     *  rounding difference in the bounding box is harmless. */
     fun getCropRectPx(): Rect {
-        val bmp = rotated ?: return Rect(0, 0, 0, 0)
-        val left = (frameF.left * bmp.width).toInt().coerceIn(0, bmp.width - 1)
-        val top = (frameF.top * bmp.height).toInt().coerceIn(0, bmp.height - 1)
-        val right = (frameF.right * bmp.width).toInt().coerceIn(left + 1, bmp.width)
-        val bottom = (frameF.bottom * bmp.height).toInt().coerceIn(top + 1, bmp.height)
+        val bmp = original ?: return Rect(0, 0, 0, 0)
+        val rad = Math.toRadians(rotationDeg.toDouble())
+        val cos = abs(kotlin.math.cos(rad)).toFloat()
+        val sin = abs(kotlin.math.sin(rad)).toFloat()
+        val rotW = (bmp.width * cos + bmp.height * sin).toInt().coerceAtLeast(1)
+        val rotH = (bmp.width * sin + bmp.height * cos).toInt().coerceAtLeast(1)
+        val left = (frameF.left * rotW).toInt().coerceIn(0, rotW - 1)
+        val top = (frameF.top * rotH).toInt().coerceIn(0, rotH - 1)
+        val right = (frameF.right * rotW).toInt().coerceIn(left + 1, rotW)
+        val bottom = (frameF.bottom * rotH).toInt().coerceIn(top + 1, rotH)
         return Rect(left, top, right, bottom)
     }
 
@@ -192,9 +280,12 @@ class ProCropView @JvmOverloads constructor(
     private fun releaseBitmaps() {
         val oldRotated = rotated
         val oldOriginal = original
+        val oldDisplay = displaySrc
         rotated = null
         original = null
-        if (oldRotated != null && oldRotated !== oldOriginal) oldRotated.recycle()
+        displaySrc = null
+        if (oldRotated != null && oldRotated !== oldOriginal && oldRotated !== oldDisplay) oldRotated.recycle()
+        if (oldDisplay != null && oldDisplay !== oldOriginal) oldDisplay.recycle()
         // The original bitmap is owned by the caller (the activity passes it
         // in); do not recycle it here — the activity recycles it on destroy.
     }

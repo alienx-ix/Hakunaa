@@ -98,6 +98,12 @@ class EnhanceActivity : AppCompatActivity() {
         // put in the wrong slot.
         const val EXTRA_ENHANCED_PATHS = "enhanced_paths"
         const val EXTRA_ENHANCED_SOURCE_PATHS = "enhanced_source_paths"
+        // The document name the caller already has (S-M4):
+        // Enhance used to invent a fresh "Hakunaa <date>"
+        // on every entry, so a name typed in an earlier run
+        // was lost on re-entry and the caller's name was
+        // overwritten on save.
+        const val EXTRA_DOC_NAME = "doc_name"
 
         // Rotation state keys (H17): the session saved in
         // onSaveInstanceState so a rotation loses nothing.
@@ -115,6 +121,9 @@ class EnhanceActivity : AppCompatActivity() {
         private const val KEY_DRAW_LOCKED = "draw_locked"
         private const val KEY_DRAW_COLOR = "draw_color"
         private const val KEY_DRAW_SIZE = "draw_size"
+        // S-M4: the typed document name, so a rotation /
+        // re-entry keeps it instead of inventing a fresh one.
+        private const val KEY_DOC_NAME = "doc_name"
     }
 
     private var bitmap: Bitmap? = null
@@ -126,6 +135,15 @@ class EnhanceActivity : AppCompatActivity() {
     // fast second tap must not be overwritten by the first
     // pass finishing late — only the latest pass may show.
     private var previewGeneration = 0
+    // S-M5: the same guard for the filter-strip thumbnails
+    // — a strip built for the old page must never overwrite
+    // the new page's strip after a fast swipe.
+    private var thumbGeneration = 0
+    // S-M9: true while a page load is decoding off-thread.
+    // A rotate must not start on a stale bitmap while the
+    // new page is still loading (it would write the old
+    // page's pixels into the new page's file).
+    private var loadInFlight = false
     private var pagePaths: List<String> = emptyList()
 
     // Batch pages, swipable (v0.1.58, CamScanner-style): every
@@ -362,7 +380,14 @@ class EnhanceActivity : AppCompatActivity() {
         }
 
         // Default document name, CamScanner style: "Hakunaa 11-12-2026 19.53".
-        val name = "Hakunaa " + SimpleDateFormat("dd-MM-yyyy HH.mm", Locale.getDefault()).format(Date())
+        // S-M4: keep a name that already exists — a name
+        // restored after a rotation, or the caller's name
+        // passed in — instead of inventing a fresh one on
+        // every entry (which lost a typed name on re-entry
+        // and overwrote the caller's name on save).
+        val name = savedInstanceState?.getString(KEY_DOC_NAME)
+            ?: intent.getStringExtra(EXTRA_DOC_NAME)
+            ?: "Hakunaa " + SimpleDateFormat("dd-MM-yyyy HH.mm", Locale.getDefault()).format(Date())
         findViewById<EditText>(R.id.etDocName).setText(name)
 
         pagePaths = intent.getStringArrayListExtra(EXTRA_PAGE_PATHS) ?: emptyList()
@@ -609,6 +634,11 @@ class EnhanceActivity : AppCompatActivity() {
         outState.putStringArrayList(KEY_DRAW_LOCKED, ArrayList(pageDrawLocked))
         outState.putInt(KEY_DRAW_COLOR, drawColorIndex)
         outState.putInt(KEY_DRAW_SIZE, drawSizeIndex)
+        // S-M4: the typed document name (see onCreate).
+        outState.putString(
+            KEY_DOC_NAME,
+            findViewById<EditText>(R.id.etDocName).text.toString()
+        )
         super.onSaveInstanceState(outState)
     }
 
@@ -649,15 +679,46 @@ class EnhanceActivity : AppCompatActivity() {
         drawSizeIndex = saved.getInt(KEY_DRAW_SIZE, drawSizeIndex)
     }
 
+    /** Decode [path] sampled down so its longest side is at
+     *  most [maxSide] px (S-H5). A Full Sensor capture is
+     *  ~4000 px — decoding it whole, then downsampling a
+     *  COPY for the preview, held 2–3 full-res bitmaps at
+     *  once and could OOM, losing the Enhance session. The
+     *  sampled decode allocates only the sampled bitmap.
+     *  Full-res is decoded only where a file is written back
+     *  (save()'s per-page step, rotateLeft()) — never here,
+     *  the preview path. Null when the file cannot be read. */
+    private fun decodeSampled(path: String, maxSide: Int): Bitmap? {
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            val max = maxOf(bounds.outWidth, bounds.outHeight)
+            while (max / sample > maxSide) sample *= 2
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeFile(path, opts)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     /** Load one page (by path) into the preview: decode it,
      *  restore that page's own filter, show the raw page at
      *  once, then swap in the filtered version when ready.
      *  Used for the first page, for a swipe to another page,
      *  and after a re-crop. */
     private fun loadPageBitmap(path: String, onReady: (() -> Unit)? = null) {
+        loadInFlight = true
         Thread {
             try {
-                val bmp = BitmapFactory.decodeFile(path)
+                // S-H5: sampled to 2048 px, not full-res —
+                // the preview needs 1200 and the strip 160,
+                // and the strokes / signatures / texts are all
+                // normalized, so nothing here needs full-res.
+                // save() decodes each page full-res from its
+                // file instead of using this bitmap.
+                val bmp = decodeSampled(path, 2048)
                 // Downsample off the UI thread (v0.1.78):
                 // scaling a full-res photo on the UI thread
                 // stalls it and the screen lags. The preview
@@ -671,9 +732,22 @@ class EnhanceActivity : AppCompatActivity() {
                     )
                 } else null
                 runOnUiThread {
+                    loadInFlight = false
                     if (bmp == null || preview == null || thumb == null) {
                         Toast.makeText(this, "Couldn't open the image", Toast.LENGTH_SHORT).show()
                         finish()
+                        return@runOnUiThread
+                    }
+                    // S-M9: a rotate owns this page right now —
+                    // do not swap a fresh bitmap under it (its
+                    // completion sets the bitmaps itself). The
+                    // slide still ends so the screen never
+                    // sticks mid-swipe.
+                    if (rotateInFlight) {
+                        bmp.recycle()
+                        preview.recycle()
+                        thumb.recycle()
+                        onReady?.invoke()
                         return@runOnUiThread
                     }
                     // M-S1: a rotate may still be reading the
@@ -709,6 +783,7 @@ class EnhanceActivity : AppCompatActivity() {
                 }
             } catch (_: Throwable) {
                 runOnUiThread {
+                    loadInFlight = false
                     Toast.makeText(this, "Couldn't open the image", Toast.LENGTH_SHORT).show()
                     finish()
                 }
@@ -788,6 +863,12 @@ class EnhanceActivity : AppCompatActivity() {
         // the save thread is filtering from — stay put
         // until the save finishes.
         if (isSaving) return
+        // S-M9: swiping mid-rotate would leave the rotated
+        // file without its rotated overlays (the rotate
+        // writes the file first, then rotates the overlay
+        // rects only for the page still showing) — stay put
+        // until the rotate finishes.
+        if (rotateInFlight) return
         if (allPages.isEmpty() || pageAnimating) return
         val next = index.coerceIn(0, allPages.size - 1)
         if (next == currentPageIndex) return
@@ -838,6 +919,14 @@ class EnhanceActivity : AppCompatActivity() {
             Toast.makeText(this, "Saving — please wait", Toast.LENGTH_SHORT).show()
             return
         }
+        // S-M9: a re-crop mid-rotate (or mid-swipe-load)
+        // would swap the page out from under the rotate
+        // thread, which writes the rotated pixels back to
+        // the page file it started with.
+        if (rotateInFlight || pageAnimating || loadInFlight) {
+            Toast.makeText(this, "Please wait", Toast.LENGTH_SHORT).show()
+            return
+        }
         val path = imagePath ?: return
         val intent = Intent(this, CropActivity::class.java)
         intent.putExtra(CropActivity.EXTRA_PHOTO_PATH, path)
@@ -846,6 +935,13 @@ class EnhanceActivity : AppCompatActivity() {
             ArrayList(allPages)
         )
         intent.putExtra(CropActivity.EXTRA_SKIP_ENHANCE, true)
+        // S-M4: the document name travels with the re-crop, so
+        // the Enhance screen the crop returns to keeps the
+        // name instead of inventing a fresh one.
+        intent.putExtra(
+            CropActivity.EXTRA_DOC_NAME,
+            findViewById<EditText>(R.id.etDocName).text.toString()
+        )
         cropLauncher.launch(intent)
     }
 
@@ -1014,39 +1110,61 @@ class EnhanceActivity : AppCompatActivity() {
         // filter strip shake together with the page.)
         val firstBuild = row.childCount != filters.size
         if (firstBuild) row.removeAllViews()
+        // S-M5: generation guard (like previewGeneration) —
+        // a strip built for the page the user just swiped
+        // away from must never overwrite the new page's
+        // strip. Stale results recycle their bitmap and stop.
+        val generation = ++thumbGeneration
         Thread {
-            for ((index, filter) in filters.withIndex()) {
-                try {
-                    val filtered = ImageEnhancer.apply(thumb, filter)
-                    runOnUiThread {
-                        if (firstBuild) {
-                            val item = layoutInflater.inflate(R.layout.item_filter, row, false)
-                            val image = item.findViewById<ImageView>(R.id.ivFilterThumb)
-                            val label = item.findViewById<TextView>(R.id.tvFilterLabel)
-                            image.setImageBitmap(filtered)
-                            label.text = filter.label
-                            item.tag = filter
-                            item.setOnClickListener {
-                                applyFilterToPreview(filter)
+            try {
+                for ((index, filter) in filters.withIndex()) {
+                    if (generation != thumbGeneration) break
+                    try {
+                        val filtered = ImageEnhancer.apply(thumb, filter)
+                        runOnUiThread {
+                            if (generation != thumbGeneration) {
+                                filtered.recycle()
+                                return@runOnUiThread
                             }
-                            // The tune icon on this thumbnail
-                            // (v0.1.96, thumbnail mode only):
-                            // tapping it opens the Adjust panel.
-                            item.findViewById<ImageView>(R.id.ivFilterAdjust)
-                                .setOnClickListener { toggleAdjustPanel() }
-                            row.addView(item)
-                        } else if (index < row.childCount) {
-                            // Update the existing thumbnail in place.
-                            row.getChildAt(index)
-                                .findViewById<ImageView>(R.id.ivFilterThumb)
-                                .setImageBitmap(filtered)
+                            if (firstBuild) {
+                                val item = layoutInflater.inflate(R.layout.item_filter, row, false)
+                                val image = item.findViewById<ImageView>(R.id.ivFilterThumb)
+                                val label = item.findViewById<TextView>(R.id.tvFilterLabel)
+                                image.setImageBitmap(filtered)
+                                label.text = filter.label
+                                item.tag = filter
+                                item.setOnClickListener {
+                                    applyFilterToPreview(filter)
+                                }
+                                // The tune icon on this thumbnail
+                                // (v0.1.96, thumbnail mode only):
+                                // tapping it opens the Adjust panel.
+                                item.findViewById<ImageView>(R.id.ivFilterAdjust)
+                                    .setOnClickListener { toggleAdjustPanel() }
+                                row.addView(item)
+                            } else if (index < row.childCount) {
+                                // Update the existing thumbnail in place.
+                                // S-M5: recycle the bitmap being
+                                // replaced instead of leaking one
+                                // 160px bitmap per swipe.
+                                val image = row.getChildAt(index)
+                                    .findViewById<ImageView>(R.id.ivFilterThumb)
+                                val old = (image.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                                if (old != null && old != filtered && !old.isRecycled) old.recycle()
+                                image.setImageBitmap(filtered)
+                            } else {
+                                filtered.recycle()
+                            }
                         }
+                    } catch (_: Throwable) {
                     }
-                } catch (_: Throwable) {
                 }
+            } finally {
+                thumb.recycle()
             }
-            thumb.recycle()
-            runOnUiThread { updateFilterSelection() }
+            runOnUiThread {
+                if (generation == thumbGeneration) updateFilterSelection()
+            }
         }.start()
     }
 
@@ -1071,8 +1189,7 @@ class EnhanceActivity : AppCompatActivity() {
     }
 
     private fun rotateLeft() {
-        val bmp = bitmap ?: return
-        val path = imagePath
+        val path = imagePath ?: return
         // M-S1: no rotate while a save is running (the save
         // thread is reading this bitmap), and no second
         // rotate on top of one already running.
@@ -1082,18 +1199,47 @@ class EnhanceActivity : AppCompatActivity() {
             }
             return
         }
+        // S-M9: no rotate while a page is still sliding in
+        // or loading — the in-memory bitmap still belongs to
+        // the OLD page, and rotating it would write the old
+        // page's pixels into the new page's file.
+        if (pageAnimating || loadInFlight) {
+            Toast.makeText(this, "Loading — please wait", Toast.LENGTH_SHORT).show()
+            return
+        }
         // Rotate + downsample off the UI thread (v0.1.78):
         // both touch every pixel of the full-res page and
         // stall the screen when done on the UI thread. The
         // result is applied only if this is still the page
-        // being shown (the user may have swiped meanwhile).
+        // being shown (the user may have swiped meanwhile —
+        // showPage is blocked during a rotate, so that
+        // should not happen; the check below still guards it).
         rotateInFlight = true
         Thread {
+            var rotated: Bitmap? = null
+            var preview: Bitmap? = null
+            var display: Bitmap? = null
             try {
+                // S-H5: the preview bitmap is sampled (2048),
+                // so it cannot be the rotate source — decode
+                // the page file full-res here, one bitmap at a
+                // time, for the write-back. The rotation is
+                // persisted to the file, so save() can decode
+                // the rotated page from its file later.
+                val src = BitmapFactory.decodeFile(path)
+                if (src == null) {
+                    runOnUiThread {
+                        rotateInFlight = false
+                        Toast.makeText(this, "Couldn't rotate", Toast.LENGTH_SHORT).show()
+                    }
+                    return@Thread
+                }
                 val matrix = Matrix()
                 matrix.postRotate(-90f)
-                val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
-                val preview = downsample(rotated, 1200)
+                rotated = Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
+                src.recycle()
+                preview = downsample(rotated, 1200)
+                display = downsample(rotated, 2048)
                 // Persist the rotation (v0.1.88): write the
                 // rotated bitmap back to this page's file, so
                 // the rotation is not lost when the user
@@ -1102,55 +1248,131 @@ class EnhanceActivity : AppCompatActivity() {
                 // not the old unrotated one. The filter is
                 // still applied once from this file, so nothing
                 // is double-filtered.
-                if (path != null) {
-                    try {
-                        java.io.File(path).outputStream().use { stream ->
-                            rotated.compress(Bitmap.CompressFormat.JPEG, 95, stream)
-                        }
-                    } catch (_: Throwable) {
+                // S-M14 + write-back safety: go through a temp
+                // file and rename — a failed compress (or a
+                // failed rename) must never truncate the
+                // original in place, and a failed write is
+                // reported instead of silently keeping the
+                // unrotated file.
+                var persisted = false
+                val tmp = File(cacheDir, "rotate_tmp_${System.currentTimeMillis()}.jpg")
+                try {
+                    var wrote = false
+                    tmp.outputStream().use { stream ->
+                        wrote = rotated.compress(Bitmap.CompressFormat.JPEG, 95, stream)
                     }
+                    if (wrote && tmp.exists() && tmp.length() > 0) {
+                        persisted = tmp.renameTo(File(path))
+                        if (!persisted) persisted = tmp.renameTo(File(path))
+                    }
+                    if (!persisted) {
+                        try { tmp.delete() } catch (_: Throwable) { }
+                    }
+                } catch (_: Throwable) {
+                    persisted = false
+                    try { tmp.delete() } catch (_: Throwable) { }
                 }
                 runOnUiThread {
                     rotateInFlight = false
-                    if (imagePath != path || bitmap !== bmp) {
-                        rotated.recycle()
-                        preview.recycle()
+                    val rot = rotated
+                    val prev = preview
+                    val disp = display
+                    if (rot == null || prev == null || disp == null) {
+                        prev?.recycle()
+                        if (disp != null && disp != rot) disp.recycle()
+                        rot?.recycle()
+                        Toast.makeText(this, "Rotate failed", Toast.LENGTH_SHORT).show()
                         return@runOnUiThread
                     }
-                    val oldW = bmp.width
-                    val oldH = bmp.height
-                    bitmap?.recycle()
-                    previewBitmap?.recycle()
-                    bitmap = rotated
-                    previewBitmap = preview
-                    findViewById<ImageView>(R.id.ivPage).setImageBitmap(previewBitmap)
-                    // The drawing + signature rotate with the
-                    // page (v0.1.82), so they stay where the
-                    // user put them.
-                    val drawView = findViewById<DrawView>(R.id.drawView)
-                    drawView.rotateStrokesCCW(oldW, oldH)
-                    drawView.setContentSize(rotated.width, rotated.height)
-                    if (path != null) {
-                        pageDrawings[path] = drawView.getStrokes().toMutableList()
+                    if (!persisted) {
+                        prev.recycle()
+                        if (disp != rot) disp.recycle()
+                        rot.recycle()
+                        Toast.makeText(this, "Rotate failed", Toast.LENGTH_SHORT).show()
+                        return@runOnUiThread
+                    }
+                    if (imagePath != path) {
+                        // The page changed mid-rotate (the
+                        // swipe / re-crop guards above should
+                        // prevent this): the file IS rotated, so
+                        // rotate this page's stored overlay
+                        // rects + strokes with it instead of
+                        // leaving them misaligned with the
+                        // rotated file (S-M9).
                         pageSignatures[path]?.forEach { sig ->
                             sig.rectNorm = DrawView.rotateRectCCW(sig.rectNorm)
                         }
                         pageTexts[path]?.forEach { txt ->
                             txt.rectNorm = DrawView.rotateRectCCW(txt.rectNorm)
                         }
-                        // Persist the rotated overlays now
-                        // (v0.1.88), so they stay aligned with
-                        // the rotated file even if the user
-                        // leaves without pressing tick.
+                        rotateStoredStrokesCCW(path, rot.width, rot.height)
                         writeOverlaysToStore(path)
+                        prev.recycle()
+                        if (disp != rot) disp.recycle()
+                        rot.recycle()
+                        return@runOnUiThread
                     }
+                    val oldW = bitmap?.width ?: rot.width
+                    val oldH = bitmap?.height ?: rot.height
+                    bitmap?.recycle()
+                    previewBitmap?.recycle()
+                    bitmap = disp
+                    previewBitmap = prev
+                    if (rot != disp && rot != prev) rot.recycle()
+                    findViewById<ImageView>(R.id.ivPage).setImageBitmap(previewBitmap)
+                    // The drawing + signature rotate with the
+                    // page (v0.1.82), so they stay where the
+                    // user put them.
+                    val drawView = findViewById<DrawView>(R.id.drawView)
+                    drawView.rotateStrokesCCW(oldW, oldH)
+                    drawView.setContentSize(disp.width, disp.height)
+                    pageDrawings[path] = drawView.getStrokes().toMutableList()
+                    pageSignatures[path]?.forEach { sig ->
+                        sig.rectNorm = DrawView.rotateRectCCW(sig.rectNorm)
+                    }
+                    pageTexts[path]?.forEach { txt ->
+                        txt.rectNorm = DrawView.rotateRectCCW(txt.rectNorm)
+                    }
+                    // Persist the rotated overlays now
+                    // (v0.1.88), so they stay aligned with
+                    // the rotated file even if the user
+                    // leaves without pressing tick.
+                    writeOverlaysToStore(path)
                     refreshOverlays()
                     applyFilterToPreview(selectedFilter)
                 }
             } catch (_: Throwable) {
-                rotateInFlight = false
+                runOnUiThread {
+                    rotateInFlight = false
+                    preview?.recycle()
+                    if (display != null && display != rotated) display.recycle()
+                    rotated?.recycle()
+                    Toast.makeText(this, "Rotate failed", Toast.LENGTH_SHORT).show()
+                }
             }
         }.start()
+    }
+
+    /** S-M9: rotate the STORED strokes of [path] 90 degrees
+     *  counter-clockwise (same math as
+     *  DrawView.rotateStrokesCCW, which only works on the
+     *  strokes the DrawView is showing). Used when a rotate
+     *  finishes after the page changed, so the stored
+     *  drawing stays aligned with the rotated file.
+     *  [newW]/[newH] are the rotated bitmap's dimensions. */
+    private fun rotateStoredStrokesCCW(path: String, newW: Int, newH: Int) {
+        if (newW <= 0 || newH <= 0) return
+        val stored = pageDrawings[path] ?: return
+        // CCW: (nx, ny) -> (ny, 1 - nx); the width re-bases
+        // from the old width to the new width (newH / newW
+        // is the old W / old H for a 90-degree rotation).
+        val ratio = newH.toFloat() / newW
+        pageDrawings[path] = stored.map { stroke ->
+            val pts = stroke.points.map {
+                android.graphics.PointF(it.y, 1f - it.x)
+            }.toMutableList()
+            DrawView.Stroke(pts, stroke.color, stroke.widthNorm * ratio)
+        }.toMutableList()
     }
 
     // ---------- Draw + Sign (v0.1.82) ----------
@@ -1998,10 +2220,19 @@ class EnhanceActivity : AppCompatActivity() {
             val file = File(
                 cacheDir, "overlay_${prefix}_${System.currentTimeMillis()}.png"
             )
+            // S-M14: check the compress result — a failed
+            // write used to return the path of an empty file,
+            // which the store then treated as a real overlay.
+            var wrote = false
             file.outputStream().use { stream ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
+                wrote = bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
             }
-            file.absolutePath
+            if (!wrote || !file.exists() || file.length() <= 0) {
+                try { file.delete() } catch (_: Throwable) { }
+                null
+            } else {
+                file.absolutePath
+            }
         } catch (_: Throwable) {
             null
         }
@@ -2091,8 +2322,27 @@ class EnhanceActivity : AppCompatActivity() {
     private fun save() {
         // M-S1: ignore a second tick while a save is running
         // — double-tapping used to run two full saves.
-        if (isSaving) return
-        val bmp = bitmap ?: return
+        // S-H2: also ignore a tick mid-rotate — the guard was
+        // one-sided (rotateLeft blocked during a save, but
+        // save did not block during a rotate), so a save
+        // tapped mid-rotate snapshotted the OLD unrotated
+        // bitmap, and the rotate's completion recycled that
+        // same bitmap under the save thread (use-after-recycle
+        // → native crash risk).
+        if (isSaving || rotateInFlight) {
+            Toast.makeText(
+                this,
+                if (isSaving) "Saving — please wait" else "Rotating — please wait",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+        // The page must have loaded — without its bitmap the
+        // overlays / filters have nothing to attach to.
+        if (bitmap == null) {
+            Toast.makeText(this, "Couldn't open the image", Toast.LENGTH_SHORT).show()
+            return
+        }
         val currentPath = imagePath
         // L-S7: read the document name on the UI thread
         // BEFORE the background thread starts — EditText is
@@ -2146,11 +2396,15 @@ class EnhanceActivity : AppCompatActivity() {
                     } else {
                         pageFilters[path] ?: ImageEnhancer.Filter.NO_SHADOW
                     }
-                    // The current page uses the in-memory
-                    // bitmap (it carries any rotation); the
-                    // other pages are decoded from their files.
-                    val pageBmp = if (path == currentPath) bmp
-                    else BitmapFactory.decodeFile(path)
+                    // S-H5: every page is decoded from its
+                    // file here, full-res, one at a time and
+                    // recycled right after — including the
+                    // current page. The in-memory bitmap is
+                    // only a 2048px preview (and the rotation
+                    // is already persisted to the file by
+                    // rotateLeft), so saving from it would
+                    // silently cap the saved page at 2048px.
+                    val pageBmp = BitmapFactory.decodeFile(path)
                     if (pageBmp == null) continue
                     try {
                         val filtered = ImageEnhancer.apply(pageBmp, pageFilter)
@@ -2216,14 +2470,31 @@ class EnhanceActivity : AppCompatActivity() {
                             cacheDir,
                             "scan_enhanced_${System.currentTimeMillis()}_$index.jpg"
                         )
-                        out.outputStream().use { stream ->
-                            // Near-lossless (95) — the PDF tiers
-                            // re-encode from this file, so it
-                            // must keep full quality.
-                            final.compress(Bitmap.CompressFormat.JPEG, 95, stream)
+                        // S-M14: Bitmap.compress() returns
+                        // false on failure — an unchecked
+                        // failure used to leave an empty /
+                        // partial file that callers accepted on
+                        // exists() alone, so a corrupt page
+                        // flowed into the PDF tiers. A failed
+                        // write is deleted and the page is left
+                        // out (it must never block the save).
+                        var wrote = false
+                        try {
+                            out.outputStream().use { stream ->
+                                // Near-lossless (95) — the PDF tiers
+                                // re-encode from this file, so it
+                                // must keep full quality.
+                                wrote = final.compress(Bitmap.CompressFormat.JPEG, 95, stream)
+                            }
+                        } catch (_: Throwable) {
+                            wrote = false
                         }
                         final.recycle()
-                        if (pageBmp != bmp) pageBmp.recycle()
+                        pageBmp.recycle()
+                        if (!wrote || !out.exists() || out.length() <= 0) {
+                            try { out.delete() } catch (_: Throwable) { }
+                            continue
+                        }
                         enhancedPaths.add(out.absolutePath)
                         // H16: the source the caller matches is
                         // the ORIGINAL raw path — a re-cropped
@@ -2235,7 +2506,11 @@ class EnhanceActivity : AppCompatActivity() {
                         sourcePaths.add(recropSources[path] ?: path)
                         if (path == currentPath) currentEnhanced = out.absolutePath
                     } catch (_: Throwable) {
-                        if (pageBmp != bmp) pageBmp.recycle()
+                        // S-H5: pageBmp is always a fresh
+                        // decode from the page's file now (never
+                        // the shared in-memory bitmap), so it is
+                        // always safe to recycle here.
+                        try { pageBmp.recycle() } catch (_: Throwable) { }
                     }
                 }
                 runOnUiThread {
@@ -2244,6 +2519,20 @@ class EnhanceActivity : AppCompatActivity() {
                     // recycle the bitmaps again.
                     isSaving = false
                     saveThread = null
+                    // S-H3: no page enhanced — return NO result
+                    // (RESULT_CANCELED) and stay here, so the
+                    // caller keeps the raw pages instead of
+                    // silently proceeding with zero enhanced
+                    // pages. The filters / overlays are intact,
+                    // so the user can retry.
+                    if (enhancedPaths.isEmpty()) {
+                        findViewById<ImageButton>(R.id.btnSave).isEnabled = true
+                        Toast.makeText(
+                            this, "Couldn't enhance any page — nothing saved",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        return@runOnUiThread
+                    }
                     val data = Intent()
                     data.putExtra(EXTRA_ENHANCED_PATH, currentEnhanced)
                     data.putStringArrayListExtra(EXTRA_ENHANCED_PATHS, enhancedPaths)

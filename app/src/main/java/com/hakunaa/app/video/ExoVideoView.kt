@@ -105,6 +105,11 @@ class ExoVideoView @JvmOverloads constructor(
 
     /** Seek to [ms] milliseconds (like VideoView.seekTo). Safe to call before ready. */
     fun seekTo(ms: Int) {
+        // 2026-12-06 audit: seekTo used to store pendingSeekMs
+        // without a player existing — the seek was only applied if
+        // the player happened to exist later. Ensure the player
+        // first, so the pending seek is always honoured on READY.
+        ensurePlayer()
         val p = player
         if (p == null || !prepared) {
             pendingSeekMs = ms.toLong()

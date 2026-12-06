@@ -98,6 +98,7 @@ class VideoToolsActivity : AppCompatActivity() {
     private var singleVideoCallback: ((Uri) -> Unit)? = null
     private val pickSingleVideo =
         registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+            pickerFlowActive = false
             if (uri != null) singleVideoCallback?.invoke(uri)
             singleVideoCallback = null
         }
@@ -108,6 +109,7 @@ class VideoToolsActivity : AppCompatActivity() {
     private var multiPickCallback: ((List<Uri>) -> Unit)? = null
     private val pickMultiVideos =
         registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+            pickerFlowActive = false
             val cb = multiPickCallback
             multiPickCallback = null
             if (uris.isNotEmpty()) cb?.invoke(uris)
@@ -117,6 +119,7 @@ class VideoToolsActivity : AppCompatActivity() {
     private var singleImageCallback: ((Uri) -> Unit)? = null
     private val pickSingleImage =
         registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+            pickerFlowActive = false
             if (uri != null) singleImageCallback?.invoke(uri)
             singleImageCallback = null
         }
@@ -209,6 +212,8 @@ class VideoToolsActivity : AppCompatActivity() {
         var overallFrac: Float = 0f, // v0.1.224: pct/100 for the current video (one encode, no ladder)
         var outFile: File? = null,
         var outSize: Long = -1L,
+        var effectiveCrf: Int = 0, // V-M4: the CRF this item really encoded at (max of quality + Smart CRF)
+        var saving: Boolean = false, // V-H2: a Save tap for this row is already running
         var alreadyOptimized: Boolean = false,
         var failReason: String = "",
         var saved: Boolean = false,
@@ -765,6 +770,9 @@ class VideoToolsActivity : AppCompatActivity() {
             // back inside the flow keeps the list.)
             Tool("Multi Compress", "Compress many at once", VideoIconView.Kind.MULTI,
                 "• Pick many videos at once\n• One quality for all of them\n• Compress all, save all") {
+                // Recycle the old queue's thumbnails before the
+                // queue is dropped (bitmaps are never reused).
+                recycleAllMultiThumbs()
                 synchronized(multiItems) { multiItems.clear() }
                 resetMultiDefaults()
                 pickMultiThen { showMultiListScreen() }
@@ -1122,8 +1130,9 @@ class VideoToolsActivity : AppCompatActivity() {
         // the menu (Crop even SAVED a discarded crop). Cancel both
         // engines + hide the single notification, and bump the run
         // generation so a just-finished encode's queued onDone
-        // cannot show a result or save (token checks in runAudio /
-        // runCut / runCrop / runCaptureFrame / runAttachCover).
+        // cannot show a result or save (token checks in every
+        // run* — Quick / Smart / Advanced / Convert / Rotate /
+        // Audio / Cut / Crop / Capture / Attach, 2026-12-06 audit).
         // Safe on success paths too: newToolOverlay calls this when
         // a result screen opens, but by then the encode is done,
         // so cancel is a no-op on a finished session and the
@@ -1133,6 +1142,7 @@ class VideoToolsActivity : AppCompatActivity() {
         // of waiting for the next progress tick (the item still
         // goes back to WAITING, see multiProcessItem).
         singleRunGeneration++
+        singleRunActive = false
         try { VideoCompressor.cancel() } catch (_: Throwable) { }
         try { VideoToolsEngine.cancel() } catch (_: Throwable) { }
         hideSingleCompressNotification()
@@ -1485,10 +1495,17 @@ class VideoToolsActivity : AppCompatActivity() {
                         runOnUiThread { toast("Could not read this video: ${t.message ?: "unknown error"}") }
                         inputFile = null
                     }
-                    probeInfo = inputFile?.let { VideoToolsEngine.probe(it.absolutePath) }
+                    probeInfo = inputFile?.takeIf { it.exists() && it.length() > 0 }
+                        ?.let { VideoToolsEngine.probe(it.absolutePath) }
                     runOnUiThread {
                         try { loading.dialog.dismiss() } catch (_: Throwable) { }
-                        if (inputFile != null) {
+                        // V-M9: copyUriToCache returns null when the
+                        // stream is null / 0 bytes were copied — a
+                        // 0-byte file must never open a tool screen
+                        // (it only fails later with a cryptic
+                        // FFmpeg error).
+                        val picked = inputFile
+                        if (picked != null && picked.exists() && picked.length() > 0) {
                             // v0.1.200: a new video invalidates the old
                             // Smart results. Without this, showSmartScreen
                             // re-displays the previous video's results
@@ -1499,6 +1516,8 @@ class VideoToolsActivity : AppCompatActivity() {
                             smartResults.clear()
                             smartSelected = -1
                             action()
+                        } else {
+                            toast("Could not read this video")
                         }
                     }
                 } catch (t: Throwable) {
@@ -1509,6 +1528,7 @@ class VideoToolsActivity : AppCompatActivity() {
                 }
             }.start()
         }
+        pickerFlowActive = true
         pickSingleVideo.launch("video/*")
     }
 
@@ -1690,6 +1710,49 @@ class VideoToolsActivity : AppCompatActivity() {
         return true
     }
 
+    /** V-M2: apply one progress tick to a dialog bar + % label.
+     *  p < 0 is the Engine's indeterminate signal (probe failed,
+     *  no duration) — show an indeterminate bar + "Working…"
+     *  instead of a bar frozen at 0%. */
+    private fun updateProgressViews(bar: LinearProgressIndicator, pct: TextView?, p: Int) {
+        if (p < 0) {
+            bar.isIndeterminate = true
+            pct?.text = "Working…"
+            return
+        }
+        bar.isIndeterminate = false
+        bar.progress = p
+        pct?.text = "$p%"
+    }
+
+    /** V-M4: the real CRF the Quick ladder used — compressBest's
+     *  note names it (" (used CRF 33, 720p…)") when it escalated;
+     *  "" means the user's own CRF won. */
+    private fun parseLadderCrf(note: String, fallback: Int): Int {
+        val m = Regex("used CRF (\\d+)").find(note)
+        return m?.groupValues?.getOrNull(1)?.toIntOrNull() ?: fallback
+    }
+
+    /** Recycle one Multi item's thumbnail (called when the item
+     *  leaves the queue, or the queue is dropped). A recycled
+     *  bitmap must never be reused, so thumb is nulled and
+     *  thumbFailed reset — a fresh thumb is made if the video is
+     *  picked again. Deliberately NOT called from
+     *  dismissToolOverlay: the queue survives an overlay dismiss
+     *  (re-entering the screen reuses the thumbs). */
+    private fun recycleMultiThumb(item: MultiItem) {
+        try {
+            item.thumb?.recycle()
+        } catch (_: Throwable) {
+        }
+        item.thumb = null
+        item.thumbFailed = false
+    }
+
+    private fun recycleAllMultiThumbs() {
+        for (item in multiSnapshot()) recycleMultiThumb(item)
+    }
+
     // ------------------------------------------------------------------
     // Professional Saved popup for videos (same design as the image
     // SavedDialog: green check, file name, location/size/format,
@@ -1704,7 +1767,10 @@ class VideoToolsActivity : AppCompatActivity() {
         formatLabel: String,
         mime: String,
         thumbBitmap: Bitmap? = null,
-        onDone: (() -> Unit)? = null
+        onDone: (() -> Unit)? = null,
+        // V-M5: the name the file was SAVED as (cleanSaveName) —
+        // the dialog used to show the internal temp filename.
+        displayName: String? = null
     ) {
         val dialog = Dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
@@ -1765,7 +1831,7 @@ class VideoToolsActivity : AppCompatActivity() {
         }
         if (thumbBitmap != null) thumb.setImageBitmap(thumbBitmap)
         val name = TextView(this).apply {
-            text = outFile.name
+            text = displayName ?: outFile.name
             textSize = 15f
             setTypeface(null, android.graphics.Typeface.BOLD)
             setTextColor(getColor(R.color.hakunaa_text))
@@ -1877,21 +1943,43 @@ class VideoToolsActivity : AppCompatActivity() {
         mime: String,
         kind: MediaStoreSaver.Kind = MediaStoreSaver.Kind.VIDEO,
         thumbBitmap: Bitmap? = null,
-        onDone: (() -> Unit)? = null
+        onDone: (() -> Unit)? = null,
+        // V-H4: invoked on the UI thread with the save outcome
+        // (true = saved, dialog shown) — Crop / Attach use it to
+        // set their status + done notification ONLY after the save
+        // actually succeeded, never before.
+        onSaveResult: ((Boolean) -> Unit)? = null
     ) {
-        val saved = MediaStoreSaver.save(this, outFile, kind, cleanSaveName(outFile), mime)
+        // V-H2: a double-tapped Save must not write two copies.
+        if (saveInFlight) return
+        saveInFlight = true
+        val displayName = cleanSaveName(outFile)
         val location = when (kind) {
             MediaStoreSaver.Kind.VIDEO -> "Movies/Hakunaa"
             MediaStoreSaver.Kind.AUDIO -> "Music/Hakunaa"
             MediaStoreSaver.Kind.IMAGE -> "Pictures/Hakunaa"
             else -> "Hakunaa"
         }
-        if (saved != null) {
-            showSavedVideoDialog(outFile, saved, location, formatLabel, mime, thumbBitmap, onDone)
-        } else {
-            toast("Done, but couldn't save — please try again")
-            onDone?.invoke()
-        }
+        // V-H6: MediaStoreSaver.save streams the WHOLE file — on
+        // the main thread a multi-hundred-MB result froze the UI
+        // (ANR risk). The copy runs on a background thread now;
+        // only the dialog / toast post back to the UI thread.
+        Thread {
+            val saved = try {
+                MediaStoreSaver.save(this, outFile, kind, displayName, mime)
+            } catch (_: Throwable) { null }
+            runOnUiThread {
+                saveInFlight = false
+                if (saved != null) {
+                    onSaveResult?.invoke(true)
+                    showSavedVideoDialog(outFile, saved, location, formatLabel, mime, thumbBitmap, onDone, displayName)
+                } else {
+                    onSaveResult?.invoke(false)
+                    toast("Done, but couldn't save — please try again")
+                    onDone?.invoke()
+                }
+            }
+        }.start()
     }
 
     override fun onDestroy() {
@@ -1905,6 +1993,12 @@ class VideoToolsActivity : AppCompatActivity() {
         }
         closeFullScreenPlayer()
         releaseAudioResultPlayer()
+        // V-H1: invalidate any onDone queued after the activity is
+        // gone, and drop the Multi thumbnails (bitmaps are never
+        // reused after destroy).
+        singleRunGeneration++
+        singleRunActive = false
+        recycleAllMultiThumbs()
         VideoCompressor.cancel()
         VideoToolsEngine.cancel()
         // v0.1.245: hide the single-compress notification so no
@@ -1916,6 +2010,12 @@ class VideoToolsActivity : AppCompatActivity() {
         if (multiWorkerAlive) {
             multiCancelled = true
             try { MultiCompressService.stop(this) } catch (_: Throwable) { }
+            if (multiNotifFallback) {
+                multiNotifFallback = false
+                try {
+                    (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(4101)
+                } catch (_: Throwable) { }
+            }
         }
         super.onDestroy()
     }
@@ -2571,11 +2671,16 @@ class VideoToolsActivity : AppCompatActivity() {
         resultBox: LinearLayout
     ) {
         optionsBox.addView(sectionLabel("QUALITY"))
+        // V-M4 (option C): the Options labels show NO CRF numbers
+        // any more (just High / Balanced / Low / Lowest) — the
+        // ladder can escalate past the picked CRF, so the number
+        // was a promise the result could not keep. The REAL CRF is
+        // shown on the result screen instead (showQuickResult).
         val qualities = listOf(
-            Triple("High", "CRF 23  •  20–40% smaller", 23),
-            Triple("Balanced", "CRF 28  •  40–60% smaller", 28),
-            Triple("Low", "CRF 33  •  60–75% smaller", 33),
-            Triple("Lowest", "CRF 38  •  75–90% smaller", 38)
+            Triple("High", "20–40% smaller", 23),
+            Triple("Balanced", "40–60% smaller", 28),
+            Triple("Low", "60–75% smaller", 33),
+            Triple("Lowest", "75–90% smaller", 38)
         )
         val rows = mutableListOf<LinearLayout>()
         for ((name, detail, crf) in qualities) {
@@ -2731,6 +2836,13 @@ class VideoToolsActivity : AppCompatActivity() {
     private fun runQuick(pv: ProgressViews, resultBox: LinearLayout) {
         val input = inputFile ?: return
         if (!engineGuard()) return
+        // V-H2: a double-tapped Compress must not start two ladders.
+        if (singleRunActive) return
+        singleRunActive = true
+        // V-H1: capture the run generation — if the user leaves
+        // mid-compress, onDone must do nothing (no result screen,
+        // no status write, no done notification).
+        val runGen = singleRunGeneration
         resultBox.removeAllViews()
         val out = File(cacheDir, "hakunaa_quick_${System.currentTimeMillis()}.mp4")
         // v0.1.248 (user 2026-12-02 19:13 IST): Cancel button in
@@ -2751,6 +2863,14 @@ class VideoToolsActivity : AppCompatActivity() {
         // 2026-12-02 18:47 IST: "Ella place layu Fix paniyachaa?"
         // — notification in ALL tools, not just Advanced + Smart).
         showSingleCompressNotification("Compressing video…")
+        // V-M2: probe failed — no duration, so no % is possible.
+        // VideoCompressor never sends the -1 signal, so the
+        // indeterminate state is set up front here.
+        val probeUnknown = (probeInfo?.durationMs ?: 0L) <= 0L
+        if (probeUnknown) {
+            loading.progress.isIndeterminate = true
+            loading.percent.text = "Working…"
+        }
         // compressBest: the existing ladder — tries the user's
         // settings first, escalates only if the result is not
         // smaller. Never hands back a bigger file.
@@ -2759,9 +2879,10 @@ class VideoToolsActivity : AppCompatActivity() {
             input.absolutePath, out.absolutePath, inputSize, quickCrf, quickCodec, quickRes,
             onProgress = { p ->
                 runOnUiThread {
-                    loading.progress.progress = p
-                    loading.percent.text = "$p%"
-                    SingleCompressService.updateProgress(p)
+                    if (!probeUnknown) {
+                        updateProgressViews(loading.progress, loading.percent, p)
+                        SingleCompressService.updateProgress(p)
+                    }
                 }
             },
             onDone = { ok, note ->
@@ -2771,13 +2892,25 @@ class VideoToolsActivity : AppCompatActivity() {
                     } catch (_: Throwable) {
                     }
                     hideSingleCompressNotification()
+                    singleRunActive = false
+                    // V-H1: the user left mid-compress — a stale
+                    // onDone must not show a result, write status,
+                    // or post a done notification. (Residual: the
+                    // Quick ladder lives inside VideoCompressor,
+                    // which is banned — if the user left BETWEEN
+                    // rungs, one extra rung may still encode
+                    // invisibly; this guard kills its result
+                    // screen, status writes and false notification.)
+                    if (runGen != singleRunGeneration) return@runOnUiThread
                     // v0.1.248: user-cancelled — back to the Quick
                     // screen, silently (a cancel is not a failure).
                     if (cancelled) return@runOnUiThread
                     if (ok) {
                         notifyEncodeDoneIfBackground("Compress complete", "Tap to view your result")
                         // No direct save — result screen first.
-                        showQuickResult(out)
+                        // V-M4 (option C): show the CRF the ladder
+                        // REALLY used, not the one the user picked.
+                        showQuickResult(out, parseLadderCrf(note, quickCrf))
                     } else {
                         pv.status.text = "Failed: $note"
                         toast("Compress failed: $note")
@@ -2791,7 +2924,7 @@ class VideoToolsActivity : AppCompatActivity() {
      * Small top preview + saved size + Play preview. Save saves
      * (then the professional Saved popup); Back returns to the
      * Quick options with the same video and settings. */
-    private fun showQuickResult(out: File) {
+    private fun showQuickResult(out: File, effectiveCrf: Int = -1) {
         val after = out.length()
         // (audit M-V1, H2 pattern): the ladder normally never hands
         // back a bigger file, but if one ever reaches this screen it
@@ -2863,7 +2996,7 @@ class VideoToolsActivity : AppCompatActivity() {
             ).apply { topMargin = dp(6) }
         }
         val detail = TextView(this).apply {
-            text = "CRF $quickCrf  •  ${quickCodec.name}  •  ${quickRes.label}"
+            text = "CRF ${if (effectiveCrf > 0) effectiveCrf else quickCrf}  •  ${quickCodec.name}  •  ${quickRes.label}"
             textSize = 13f
             setTextColor(getColor(R.color.hakunaa_text_secondary))
             gravity = Gravity.CENTER
@@ -2919,6 +3052,10 @@ class VideoToolsActivity : AppCompatActivity() {
         if (!engineGuard()) return
         if (smartRunning) return
         smartRunning = true
+        // V-H1: capture the run generation — if the user leaves
+        // mid-Smart, no further spec may start and no result screen
+        // or done notification may appear for the discarded run.
+        val runGen = singleRunGeneration
         smartResults.clear()
         smartSelected = -1
         resultBox.removeAllViews()
@@ -3094,7 +3231,18 @@ class VideoToolsActivity : AppCompatActivity() {
         // a compression — it is filtered out, never shown (user
         // 2026-11-28: a "2% larger" Smart result is poor).
         var anyTooBig = false
+        // V-M3: the last single-encode failure, surfaced in the
+        // empty-results status instead of being swallowed.
+        var lastSmartFailure = ""
         fun finalizeResults() {
+            // V-H1: the user left mid-Smart — no results screen, no
+            // done notification for a discarded run.
+            if (runGen != singleRunGeneration) {
+                smartRunning = false
+                try { smartDialog.dismiss() } catch (_: Throwable) { }
+                hideSingleCompressNotification()
+                return
+            }
             smartRunning = false
             // v0.1.245: dismiss the Smart popup + hide the
             // notification (every path — results, empty, or fail).
@@ -3131,8 +3279,11 @@ class VideoToolsActivity : AppCompatActivity() {
             )
             smartResults = all.take(4).toMutableList()
             if (smartResults.isEmpty()) {
-                pv.status.text = if (anyTooBig) "Already optimized — this video is already as small as it gets"
-                else "Failed — couldn't make any version"
+                pv.status.text = when {
+                    anyTooBig -> "Already optimized — this video is already as small as it gets"
+                    lastSmartFailure.isNotBlank() -> "Failed — couldn't make any version: ${lastSmartFailure.take(120)}"
+                    else -> "Failed — couldn't make any version"
+                }
                 return
             }
             notifyEncodeDoneIfBackground("Compress complete", "Tap to view your results")
@@ -3187,9 +3338,15 @@ class VideoToolsActivity : AppCompatActivity() {
             // v0.1.248: user cancelled via the Smart popup Cancel
             // button — stop the chain (no next version, no results).
             // The popup is already dismissed and the notification
-            // hidden by the Cancel button.
-            if (smartCancelled) {
+            // hidden by the Cancel button. V-H1: the same stop
+            // applies when the user LEFT (generation changed).
+            if (smartCancelled || runGen != singleRunGeneration) {
                 smartRunning = false
+                // The chain stops here, so finalizeResults never
+                // runs — dismiss the progress popup now, or it
+                // would sit over the menu with no run behind it.
+                try { smartDialog.dismiss() } catch (_: Throwable) { }
+                hideSingleCompressNotification()
                 return
             }
             if (index >= specs.size) {
@@ -3218,14 +3375,29 @@ class VideoToolsActivity : AppCompatActivity() {
             )
             VideoToolsEngine.runSession(
                 argv, durationMs,
-                { p -> runOnUiThread { pv.progress.progress = p; smartBar.progress = p; smartPct.text = "$p%"; SingleCompressService.updateProgress(p) } },
-                { ok, _ ->
+                { p ->
+                    runOnUiThread {
+                        // V-M2: -1 = probe failed, no duration.
+                        updateProgressViews(smartBar, smartPct, p)
+                        updateProgressViews(pv.progress, null, p)
+                        if (p >= 0) SingleCompressService.updateProgress(p)
+                    }
+                },
+                { ok, msg ->
                     runOnUiThread {
                         // v0.1.248: user cancelled — stop here (no
                         // partial result, no next version). runOne's
-                        // top check also guards the chain.
-                        if (smartCancelled) {
+                        // top check also guards the chain. V-H1: the
+                        // user leaving stops the chain the same way.
+                        if (smartCancelled || runGen != singleRunGeneration) {
                             smartRunning = false
+                            // Same as the runOne top check: the
+                            // chain stops here, so dismiss the
+                            // progress popup now (the Cancel button
+                            // already did this on its own path — the
+                            // dismiss/hide here are safe repeats).
+                            try { smartDialog.dismiss() } catch (_: Throwable) { }
+                            hideSingleCompressNotification()
                             return@runOnUiThread
                         }
                         if (ok && out.exists() && out.length() > 0) {
@@ -3241,6 +3413,8 @@ class VideoToolsActivity : AppCompatActivity() {
                                 }
                             }
                         } else {
+                            // V-M3: remember why this version failed.
+                            if (!ok) lastSmartFailure = msg
                             try {
                                 out.delete()
                             } catch (_: Throwable) {
@@ -4765,6 +4939,13 @@ class VideoToolsActivity : AppCompatActivity() {
     private fun runAdvanced(pv: ProgressViews, resultBox: LinearLayout) {
         val input = inputFile ?: return
         if (!engineGuard()) return
+        // V-H2: a double-tapped Compress must not start two encodes.
+        if (singleRunActive) return
+        singleRunActive = true
+        // V-H1: capture the run generation — if the user leaves
+        // mid-compress, onDone must do nothing (no result screen,
+        // no status write, no done notification).
+        val runGen = singleRunGeneration
         // v0.1.260 (audit H2): Optimize one-shot — when set, this run
         // uses CRF mode at the override CRF (38) instead of the user's
         // settings. Consumed here, so the next normal run uses the
@@ -4944,7 +5125,13 @@ class VideoToolsActivity : AppCompatActivity() {
         val out = File(cacheDir, "hakunaa_adv_${System.currentTimeMillis()}.$ext")
         VideoToolsEngine.advanced(
             input.absolutePath, out.absolutePath, opts, cacheDir,
-            { p -> runOnUiThread { progBar.progress = p; progPct.text = "$p%"; SingleCompressService.updateProgress(p) } },
+            { p ->
+                runOnUiThread {
+                    // V-M2: -1 = probe failed, no duration.
+                    updateProgressViews(progBar, progPct, p)
+                    if (p >= 0) SingleCompressService.updateProgress(p)
+                }
+            },
             { ok, msg ->
                 runOnUiThread {
                     // v0.1.246 CRASH FIX (user 2026-12-02 18:49 IST,
@@ -4961,6 +5148,11 @@ class VideoToolsActivity : AppCompatActivity() {
                     // v0.1.245: hide the notification in every path
                     // (success / failure / cancel).
                     hideSingleCompressNotification()
+                    singleRunActive = false
+                    // V-H1: the user left mid-compress — a stale
+                    // onDone must not show a result, write status,
+                    // or post a done notification.
+                    if (runGen != singleRunGeneration) return@runOnUiThread
                     // v0.1.236: user-cancelled — back to the Advanced
                     // screen, silently (a cancel is not a failure).
                     if (advCancelled) return@runOnUiThread
@@ -5000,7 +5192,10 @@ class VideoToolsActivity : AppCompatActivity() {
                         toast("Failed: $msg")
                     }
                 }
-            }
+            },
+            // V-H1: pass 2 must not start for a discarded run
+            // (user left / cancelled during pass 1).
+            { runGen != singleRunGeneration || advCancelled }
         )
     }
 
@@ -5253,6 +5448,12 @@ class VideoToolsActivity : AppCompatActivity() {
     private fun runConvert() {
         val input = inputFile ?: return
         if (!engineGuard()) return
+        // V-H2: a double-tapped Convert must not start two encodes.
+        if (singleRunActive) return
+        singleRunActive = true
+        // V-H1: capture the run generation — if the user leaves
+        // mid-convert, onDone must do nothing.
+        val runGen = singleRunGeneration
         val fmt = convertFormat
         val out = File(cacheDir, "hakunaa_convert_${System.currentTimeMillis()}.${fmt.extension}")
         // v0.1.199: Convert ONLY gets a Cancel button (user
@@ -5273,7 +5474,13 @@ class VideoToolsActivity : AppCompatActivity() {
         showSingleCompressNotification("Converting video…")
         VideoToolsEngine.convert12(
             input.absolutePath, out.absolutePath, fmt, convertRes,
-            { p -> runOnUiThread { loading.progress.progress = p; loading.percent.text = "$p%"; SingleCompressService.updateProgress(p) } },
+            { p ->
+                runOnUiThread {
+                    // V-M2: -1 = probe failed, no duration.
+                    updateProgressViews(loading.progress, loading.percent, p)
+                    if (p >= 0) SingleCompressService.updateProgress(p)
+                }
+            },
             { ok, msg ->
                 runOnUiThread {
                     try {
@@ -5281,6 +5488,11 @@ class VideoToolsActivity : AppCompatActivity() {
                     } catch (_: Throwable) {
                     }
                     hideSingleCompressNotification()
+                    singleRunActive = false
+                    // V-H1: the user left mid-convert — a stale
+                    // onDone must not show a result or post a done
+                    // notification.
+                    if (runGen != singleRunGeneration) return@runOnUiThread
                     // User-cancelled: back to the Convert screen,
                     // silently — a cancel is not a failure.
                     if (cancelled) return@runOnUiThread
@@ -5366,7 +5578,9 @@ class VideoToolsActivity : AppCompatActivity() {
             ).apply { topMargin = dp(6) }
         }
         val detail = TextView(this).apply {
-            text = "${fmt.label}  •  ${convertRes.label}"
+            // GIF ignores the picked resolution (the engine
+            // hardcodes fps=12,scale=480) — label the real 480p.
+            text = "${fmt.label}  •  ${if (fmt.isGif) "480p" else convertRes.label}"
             textSize = 13f
             setTextColor(getColor(R.color.hakunaa_text_secondary))
             gravity = Gravity.CENTER
@@ -5957,6 +6171,12 @@ class VideoToolsActivity : AppCompatActivity() {
             toast("Could not read this video's size")
             return
         }
+        // V-H2: a double-tapped Rotate must not start two encodes.
+        if (singleRunActive) return
+        singleRunActive = true
+        // V-H1: capture the run generation — if the user leaves
+        // mid-rotate, onDone must do nothing.
+        val runGen = singleRunGeneration
         val out = File(cacheDir, "hakunaa_rotate_${System.currentTimeMillis()}.mp4")
         val label = rotateTransformLabel()
         // v0.1.248 (user 2026-12-02 19:13 IST): Cancel button in
@@ -5976,6 +6196,14 @@ class VideoToolsActivity : AppCompatActivity() {
         // v0.1.245: notification during Rotate (user 2026-12-02
         // 18:47 IST: notification in ALL tools).
         showSingleCompressNotification("Rotating video…")
+        // V-M2: probe failed (no duration) — VideoCompressor never
+        // sends the -1 signal, so the indeterminate state is set
+        // up front here.
+        val probeUnknown = probe.durationMs <= 0L
+        if (probeUnknown) {
+            loading.progress.isIndeterminate = true
+            loading.percent.text = "Working…"
+        }
         val onDone: (Boolean, String) -> Unit = { ok, msg ->
             runOnUiThread {
                 try {
@@ -5983,6 +6211,10 @@ class VideoToolsActivity : AppCompatActivity() {
                 } catch (_: Throwable) {
                 }
                 hideSingleCompressNotification()
+                singleRunActive = false
+                // V-H1: the user left mid-rotate — a stale onDone
+                // must not show a result or post a done notification.
+                if (runGen != singleRunGeneration) return@runOnUiThread
                 // v0.1.248: user-cancelled — back to the Rotate
                 // screen, silently (a cancel is not a failure).
                 if (cancelled) return@runOnUiThread
@@ -6012,7 +6244,14 @@ class VideoToolsActivity : AppCompatActivity() {
         if (fixedMode != null) {
             VideoCompressor.rotate(
                 input.absolutePath, out.absolutePath, fixedMode,
-                { p -> runOnUiThread { loading.progress.progress = p; loading.percent.text = "$p%"; SingleCompressService.updateProgress(p) } },
+                { p ->
+                    runOnUiThread {
+                        if (!probeUnknown) {
+                            updateProgressViews(loading.progress, loading.percent, p)
+                            SingleCompressService.updateProgress(p)
+                        }
+                    }
+                },
                 onDone
             )
         } else {
@@ -6026,7 +6265,14 @@ class VideoToolsActivity : AppCompatActivity() {
                 panYFrac = 0f,
                 inputW = probe.width,
                 inputH = probe.height,
-                onProgress = { p -> runOnUiThread { loading.progress.progress = p; loading.percent.text = "$p%"; SingleCompressService.updateProgress(p) } },
+                onProgress = { p ->
+                    runOnUiThread {
+                        if (!probeUnknown) {
+                            updateProgressViews(loading.progress, loading.percent, p)
+                            SingleCompressService.updateProgress(p)
+                        }
+                    }
+                },
                 onDone = onDone
             )
         }
@@ -6155,6 +6401,9 @@ class VideoToolsActivity : AppCompatActivity() {
     private fun runAudio(pv: ProgressViews) {
         val input = inputFile ?: return
         if (!engineGuard()) return
+        // V-H2: a double-tapped Extract must not start two encodes.
+        if (singleRunActive) return
+        singleRunActive = true
         pv.progress.visibility = View.VISIBLE
         pv.progress.progress = 0
         pv.status.text = "Extracting ${audioFormat.label} audio…"
@@ -6170,9 +6419,16 @@ class VideoToolsActivity : AppCompatActivity() {
         val runGen = singleRunGeneration
         VideoToolsEngine.extractAudio(
             input.absolutePath, out.absolutePath, fmt,
-            { p -> runOnUiThread { pv.progress.progress = p; SingleCompressService.updateProgress(p) } },
+            { p ->
+                runOnUiThread {
+                    // V-M2: -1 = probe failed, no duration.
+                    updateProgressViews(pv.progress, null, p)
+                    if (p >= 0) SingleCompressService.updateProgress(p)
+                }
+            },
             { ok, msg ->
                 runOnUiThread {
+                    singleRunActive = false
                     if (runGen != singleRunGeneration) return@runOnUiThread
                     pv.progress.visibility = View.GONE
                     hideSingleCompressNotification()
@@ -6182,7 +6438,9 @@ class VideoToolsActivity : AppCompatActivity() {
                         notifyEncodeDoneIfBackground("Audio extracted", "Tap to view your result")
                         showAudioResult(out, fmt)
                     } else {
+                        // V-M3: a failure was status-line-only.
                         pv.status.text = "Failed: $msg"
+                        toast("Audio extract failed: $msg")
                     }
                 }
             }
@@ -6232,7 +6490,9 @@ class VideoToolsActivity : AppCompatActivity() {
                 .apply { marginStart = dp(12) }
         }
         val name = TextView(this).apply {
-            text = out.name
+            // V-M5: show the name the file WILL be saved as
+            // (cleanSaveName), not the internal temp filename.
+            text = cleanSaveName(out)
             textSize = 15f
             setTypeface(null, android.graphics.Typeface.BOLD)
             setTextColor(getColor(R.color.hakunaa_text))
@@ -6775,6 +7035,9 @@ class VideoToolsActivity : AppCompatActivity() {
     private fun runCut(pv: ProgressViews) {
         val input = inputFile ?: return
         if (!engineGuard()) return
+        // V-H2: a double-tapped Cut must not start two encodes.
+        if (singleRunActive) return
+        singleRunActive = true
         // v0.1.214: the status line is hidden in the Cutter until
         // cutting starts (the user does not want a "Ready" line) —
         // make it VISIBLE here so "Cutting clip..." / "Done" /
@@ -6783,6 +7046,11 @@ class VideoToolsActivity : AppCompatActivity() {
         pv.progress.visibility = View.VISIBLE
         pv.status.text = "Cutting clip ${formatClock(cutStartMs)} – ${formatClock(cutEndMs)}…"
         pv.result.text = ""
+        // V-H5: the Cutter had NO running notification and NO
+        // foreground service — a long cut started, then the user
+        // switched apps, could be killed mid-cut with no signal.
+        // Same protection as the other tools now.
+        showSingleCompressNotification("Cutting clip…")
         val out = File(cacheDir, "hakunaa_cut_${System.currentTimeMillis()}.mp4")
         val durationMs = probeInfo?.durationMs ?: 0L
         // v0.1.270 (C1): capture the run generation — if the user
@@ -6791,12 +7059,22 @@ class VideoToolsActivity : AppCompatActivity() {
         val runGen = singleRunGeneration
         VideoToolsEngine.cut(
             input.absolutePath, out.absolutePath, cutStartMs, cutEndMs, durationMs,
-            { p -> runOnUiThread { pv.progress.progress = p } },
+            { p ->
+                runOnUiThread {
+                    // V-M2: -1 = probe failed, no duration.
+                    updateProgressViews(pv.progress, null, p)
+                    if (p >= 0) SingleCompressService.updateProgress(p)
+                }
+            },
             { ok, msg ->
                 runOnUiThread {
+                    singleRunActive = false
+                    hideSingleCompressNotification()
                     if (runGen != singleRunGeneration) return@runOnUiThread
                     pv.progress.visibility = View.GONE
                     if (ok && out.exists() && out.length() > 0) {
+                        // V-H5: done notification, like Audio/Crop.
+                        notifyEncodeDoneIfBackground("Clip cut", "Tap to view your result")
                         // v0.1.260 (audit H3, user 2026-12-04 11:46 IST:
                         // "cutter la, auto save not allow... professional
                         // preview and save"): Cut used to save straight
@@ -6809,7 +7087,9 @@ class VideoToolsActivity : AppCompatActivity() {
                         pv.result.text = "Clip: ${FileUtils.formatSize(out.length())}"
                         showCutResult(out)
                     } else {
+                        // V-M3: a failure was status-line-only.
                         pv.status.text = "Failed: $msg"
+                        toast("Cut failed: $msg")
                     }
                 }
             }
@@ -7142,6 +7422,10 @@ class VideoToolsActivity : AppCompatActivity() {
                         val picked = FileUtils.copyUriToCache(
                             this, uri, "hakunaa_cover_pick_${System.currentTimeMillis()}.jpg"
                         )
+                        if (picked == null) {
+                            runOnUiThread { toast("Could not read that photo") }
+                            return@Thread
+                        }
                         val vw = probeInfo?.width ?: 0
                         val vh = probeInfo?.height ?: 0
                         val maxEdge = if (vw > 0 && vh > 0) Math.max(vw, vh) else 1080
@@ -7193,6 +7477,7 @@ class VideoToolsActivity : AppCompatActivity() {
                     }
                 }.start()
             }
+            pickerFlowActive = true
             pickSingleImage.launch("image/*")
         }
         // Source selection.
@@ -7213,6 +7498,9 @@ class VideoToolsActivity : AppCompatActivity() {
     private fun runCaptureFrame(pv: ProgressViews, framePreview: ImageView) {
         val input = inputFile ?: return
         if (!engineGuard()) return
+        // V-H2: a double-tapped Capture must not start two extracts.
+        if (singleRunActive) return
+        singleRunActive = true
         pv.status.text = "Capturing frame at ${formatClock(thumbFrameMs)}…"
         val frame = File(cacheDir, "hakunaa_frame_${System.currentTimeMillis()}.jpg")
         // v0.1.270 (C1): capture the run generation — if the user
@@ -7223,6 +7511,7 @@ class VideoToolsActivity : AppCompatActivity() {
             input.absolutePath, frame.absolutePath, thumbFrameMs
         ) { ok, msg ->
             runOnUiThread {
+                singleRunActive = false
                 if (runGen != singleRunGeneration) return@runOnUiThread
                 if (ok && frame.exists() && frame.length() > 0) {
                     thumbFrameFile = frame
@@ -7237,7 +7526,9 @@ class VideoToolsActivity : AppCompatActivity() {
                     }
                     pv.status.text = "Frame captured — tap Set as Cover & Save"
                 } else {
+                    // V-M3: a failure was status-line-only.
                     pv.status.text = "Failed: $msg"
+                    toast("Frame capture failed: $msg")
                 }
             }
         }
@@ -7253,7 +7544,13 @@ class VideoToolsActivity : AppCompatActivity() {
             return
         }
         if (!engineGuard()) return
+        // V-H2: a double-tapped Save must not start two encodes.
+        if (singleRunActive) return
+        singleRunActive = true
         pv.status.text = "Setting cover…"
+        // V-H5: Attach had NO running notification and NO
+        // foreground service — same protection as the other tools.
+        showSingleCompressNotification("Setting cover…")
         val out = File(cacheDir, "hakunaa_cover_${System.currentTimeMillis()}.mp4")
         // v0.1.270 (C1): capture the run generation — if the user
         // leaves mid-save, onDone must NOT save the discarded
@@ -7263,22 +7560,36 @@ class VideoToolsActivity : AppCompatActivity() {
             input.absolutePath, cover.absolutePath, out.absolutePath
         ) { ok, msg ->
             runOnUiThread {
+                singleRunActive = false
+                hideSingleCompressNotification()
                 if (runGen != singleRunGeneration) return@runOnUiThread
                 if (ok && out.exists() && out.length() > 0) {
-                    pv.status.text = "Done — saved to Movies/Hakunaa"
-                    // v0.1.199: the result line is GONE in the fixed
-                    // Thumbnail layout until a cover is set.
-                    pv.result.visibility = View.VISIBLE
-                    pv.result.text = "Cover set: ${FileUtils.formatSize(out.length())}"
                     var thumbBmp: Bitmap? = null
                     try {
                         thumbBmp = BitmapFactory.decodeFile(cover.absolutePath)
                         if (thumbBmp != null) overlayBitmaps.add(thumbBmp)
                     } catch (_: Throwable) {
                     }
-                    saveVideoAndShow(out, "Movies/Hakunaa", "MP4", "video/mp4", thumbBitmap = thumbBmp)
+                    // V-H4: the "saved" status + done notification
+                    // are set ONLY inside the save callback below —
+                    // saveVideoAndShow can still fail, and a
+                    // premature "Done — saved" would be false.
+                    saveVideoAndShow(out, "Movies/Hakunaa", "MP4", "video/mp4", thumbBitmap = thumbBmp) { savedOk ->
+                        if (savedOk) {
+                            pv.status.text = "Done — saved to Movies/Hakunaa"
+                            // v0.1.199: the result line is GONE in the fixed
+                            // Thumbnail layout until a cover is set.
+                            pv.result.visibility = View.VISIBLE
+                            pv.result.text = "Cover set: ${FileUtils.formatSize(out.length())}"
+                            notifyEncodeDoneIfBackground("Cover set", "Saved to Movies/Hakunaa")
+                        } else {
+                            pv.status.text = "Done, but couldn't save"
+                        }
+                    }
                 } else {
+                    // V-M3: a failure was status-line-only.
                     pv.status.text = "Failed: $msg"
+                    toast("Couldn't set cover: $msg")
                 }
             }
         }
@@ -7549,6 +7860,9 @@ class VideoToolsActivity : AppCompatActivity() {
     private fun runCrop(pv: ProgressViews) {
         val input = inputFile ?: return
         if (!engineGuard()) return
+        // V-H2: a double-tapped Crop must not start two encodes.
+        if (singleRunActive) return
+        singleRunActive = true
         val preset = cropPresets[cropPresetIdx]
         val p = probeInfo
         val w = p?.width ?: 0
@@ -7587,19 +7901,37 @@ class VideoToolsActivity : AppCompatActivity() {
         val runGen = singleRunGeneration
         VideoToolsEngine.crop(
             input.absolutePath, out.absolutePath, r[2], r[3], r[0], r[1],
-            { pr -> runOnUiThread { pv.progress.progress = pr; SingleCompressService.updateProgress(pr) } },
+            { pr ->
+                runOnUiThread {
+                    // V-M2: -1 = probe failed, no duration.
+                    updateProgressViews(pv.progress, null, pr)
+                    if (pr >= 0) SingleCompressService.updateProgress(pr)
+                }
+            },
             { ok, msg ->
                 runOnUiThread {
+                    singleRunActive = false
                     if (runGen != singleRunGeneration) return@runOnUiThread
                     pv.progress.visibility = View.GONE
                     hideSingleCompressNotification()
                     if (ok && out.exists() && out.length() > 0) {
-                        notifyEncodeDoneIfBackground("Crop complete", "Saved to Movies/Hakunaa")
-                        pv.status.text = "Done — saved to Movies/Hakunaa"
-                        pv.result.text = "Cropped: ${FileUtils.formatSize(out.length())}"
-                        saveVideoAndShow(out, "Movies/Hakunaa", "MP4", "video/mp4")
+                        // V-H4: the status + done notification are
+                        // set ONLY inside the save callback below —
+                        // saveVideoAndShow can still fail, and a
+                        // premature "Done — saved" would be false.
+                        saveVideoAndShow(out, "Movies/Hakunaa", "MP4", "video/mp4") { savedOk ->
+                            if (savedOk) {
+                                pv.status.text = "Done — saved to Movies/Hakunaa"
+                                pv.result.text = "Cropped: ${FileUtils.formatSize(out.length())}"
+                                notifyEncodeDoneIfBackground("Crop complete", "Saved to Movies/Hakunaa")
+                            } else {
+                                pv.status.text = "Done, but couldn't save"
+                            }
+                        }
                     } else {
+                        // V-M3: a failure was status-line-only.
                         pv.status.text = "Failed: $msg"
+                        toast("Crop failed: $msg")
                     }
                 }
             }
@@ -7703,6 +8035,7 @@ class VideoToolsActivity : AppCompatActivity() {
 
     private fun pickMultiThen(action: () -> Unit) {
         multiPickCallback = { uris -> multiAddUris(uris, action) }
+        pickerFlowActive = true
         pickMultiVideos.launch("video/*")
     }
 
@@ -7738,10 +8071,18 @@ class VideoToolsActivity : AppCompatActivity() {
                     val size = try { FileUtils.fileSize(contentResolver, uri) } catch (_: Throwable) { -1L }
                     val name = try { FileUtils.fileName(contentResolver, uri) } catch (_: Throwable) { "video" }
                     val ext = name.substringAfterLast('.', "").lowercase().takeIf { it.isNotEmpty() && it.length <= 5 && it.all { c -> c.isLetterOrDigit() } } ?: "mp4"
-                    val file = try {
+                    // V-M9: copyUriToCache returns null when the
+                    // stream is null / 0 bytes were copied — a
+                    // 0-byte file must never join the queue (it
+                    // only fails later with a cryptic FFmpeg error).
+                    val file: File? = try {
                         FileUtils.copyUriToCache(this, uri, "multi_input_${System.currentTimeMillis()}_$idx.$ext")
                     } catch (t: Throwable) {
                         runOnUiThread { toast("Could not read $name: ${t.message ?: "unknown error"}") }
+                        null
+                    }
+                    if (file == null || !file.exists() || file.length() <= 0L) {
+                        if (file != null) runOnUiThread { toast("Could not read $name") }
                         continue
                     }
                     // v0.1.270 (C5): register the queue input
@@ -8184,6 +8525,7 @@ class VideoToolsActivity : AppCompatActivity() {
             // v0.1.270 (C5): the item's input is no longer a live
             // job's file — drop its in-use registration.
             try { CacheManager.unmarkInUse(item.file) } catch (_: Throwable) { }
+            recycleMultiThumb(item)
             synchronized(multiItems) { multiItems.remove(item) }
             multiRebuildList()
         }.apply {
@@ -8641,11 +8983,15 @@ class VideoToolsActivity : AppCompatActivity() {
         box.addView(sectionLabel("QUALITY").apply {
             (layoutParams as LinearLayout.LayoutParams).topMargin = dp(8)
         })
+        // V-M4 (option C): no CRF numbers on the Options labels —
+        // the worker can escalate past the picked CRF, so the number
+        // was a promise the result could not keep. The REAL CRF is
+        // shown per row after encoding instead.
         val multiQualityBoxes = listOf(
-            Triple("High", "CRF 23  •  20–40% smaller", "High"),
-            Triple("Balanced", "CRF 28  •  40–60% smaller", "Balanced"),
-            Triple("Low", "CRF 33  •  60–75% smaller", "Low"),
-            Triple("Lowest", "CRF 38  •  75–90% smaller", "Lowest"),
+            Triple("High", "20–40% smaller", "High"),
+            Triple("Balanced", "40–60% smaller", "Balanced"),
+            Triple("Low", "60–75% smaller", "Low"),
+            Triple("Lowest", "75–90% smaller", "Lowest"),
             Triple("Smart", "Auto CRF  •  best size per video", "Smart")
         )
         val multiQualityRows = mutableListOf<LinearLayout>()
@@ -9015,10 +9361,10 @@ class VideoToolsActivity : AppCompatActivity() {
         // Quality chips (Global = follow the Options screen).
         val qualityOpts = listOf(
             Triple("Global", "Use global setting", null as String?),
-            Triple("High", "CRF 23  •  20–40% smaller", "High"),
-            Triple("Balanced", "CRF 28  •  40–60% smaller", "Balanced"),
-            Triple("Low", "CRF 33  •  60–75% smaller", "Low"),
-            Triple("Lowest", "CRF 38  •  75–90% smaller", "Lowest"),
+            Triple("High", "20–40% smaller", "High"),
+            Triple("Balanced", "40–60% smaller", "Balanced"),
+            Triple("Low", "60–75% smaller", "Low"),
+            Triple("Lowest", "75–90% smaller", "Lowest"),
             Triple("Smart", "Auto CRF  •  best size per video", "Smart")
         )
         card.addView(sectionLabel("Quality"))
@@ -9179,14 +9525,52 @@ class VideoToolsActivity : AppCompatActivity() {
     // the encode finished just as the user left (its onDone was
     // already queued on the UI thread).
     private var singleRunGeneration = 0
+    // V-H2 (2026-12-06 audit): one in-flight flag for every modal
+    // single-tool run (Quick / Advanced / Convert / Rotate / Audio /
+    // Cut / Crop / Capture / Attach) — a double-tap used to start
+    // two concurrent encodes. Set at the top of each run*, cleared
+    // in its onDone (every path) and in dismissToolOverlay, so a
+    // discarded run can never block the next one. Smart keeps its
+    // own smartRunning flag.
+    private var singleRunActive = false
+    // V-H2: a Save tap (any result screen) runs only once at a
+    // time — a double-tap used to write two MediaStore copies.
+    private var saveInFlight = false
+    // V-H2 (Multi): Save All runs only once at a time.
+    private var multiSaveAllRunning = false
+    // Notification nit (2026-12-06 audit): true while a system
+    // picker / permission dialog is up — onPause clears
+    // activityVisible then, so a done notification must not fire
+    // for an encode finishing mid-picker-flow.
+    private var pickerFlowActive = false
+    // W-M5 (Multi): true while the Multi queue is running; true
+    // while the plain-notification fallback is the one showing
+    // for Multi (service start failed) — see singleNotifFallback
+    // for the Single path.
+    private var multiNotifActive = false
+    private var multiNotifFallback = false
+    private var multiNotifText = "Compressing videos…"
     // v0.1.267: "done" notification id (plain notification, posted
     // only when an encode finishes while the app is backgrounded).
     private val doneNotifId = 4103
     private val multiNotifPermLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            pickerFlowActive = false
             if (granted) {
                 if (singleNotifActive) showSingleCompressNotification(singleNotifText)
-                if (multiWorkerAlive) MultiCompressService.start(this)
+                if (multiWorkerAlive) {
+                    try {
+                        MultiCompressService.start(this)
+                    } catch (_: Throwable) {
+                        // Only fall back while the queue is still
+                        // running — otherwise a stale "Compressing"
+                        // notification would outlive the queue.
+                        if (multiNotifActive) {
+                            multiNotifFallback = true
+                            postPlainMultiNotification()
+                        }
+                    }
+                }
             }
         }
 
@@ -9438,6 +9822,7 @@ class VideoToolsActivity : AppCompatActivity() {
                     // a live job's file — drop its in-use
                     // registration.
                     try { CacheManager.unmarkInUse(item.file) } catch (_: Throwable) { }
+                    recycleMultiThumb(item)
                     synchronized(multiItems) { multiItems.remove(item) }
                     multiCompressListBox?.removeView(row)
                     multiUpdateOverall()
@@ -9529,7 +9914,17 @@ class VideoToolsActivity : AppCompatActivity() {
                 btn.isClickable = false
             }
             MultiStatus.DONE -> {
-                if (item.saved) {
+                if (item.saving) {
+                    // V-H2: a Save tap is already running for this
+                    // row — show it and take no more taps.
+                    bg.setColor(Color.parseColor("#F5F5F5"))
+                    bg.setStroke(dp(1), Color.parseColor("#E0E0E0"))
+                    fill.visibility = View.GONE
+                    label.text = "Saving…"
+                    label.setTextColor(getColor(R.color.hakunaa_text_secondary))
+                    btn.setOnClickListener(null)
+                    btn.isClickable = false
+                } else if (item.saved) {
                     bg.setColor(Color.parseColor("#E8F5E9"))
                     bg.setStroke(dp(1), Color.parseColor("#66BB6A"))
                     fill.visibility = View.GONE
@@ -9607,7 +10002,9 @@ class VideoToolsActivity : AppCompatActivity() {
                 rv.statusText.setTextColor(Color.parseColor("#2E7D32"))
             } else {
                 val pct = if (item.size > 0) ((1.0 - item.outSize.toDouble() / item.size.toDouble()) * 100.0).toInt() else 0
-                rv.statusText.text = "Done • $after • $pct% smaller"
+                // V-M4 (option C): show the CRF really used.
+                rv.statusText.text = if (item.effectiveCrf > 0) "Done • $after • CRF ${item.effectiveCrf} • $pct% smaller"
+                else "Done • $after • $pct% smaller"
                 rv.statusText.setTextColor(Color.parseColor("#2E7D32"))
             }
         } else {
@@ -9669,7 +10066,12 @@ class VideoToolsActivity : AppCompatActivity() {
         // v0.1.268 (user 2026-12-04 19:35 IST): live % in the
         // Multi notification, like the other tools — the service
         // throttles to integer-% changes; no-op when not running.
-        MultiCompressService.updateProgress(pct)
+        // V-M7: skip the post once the worker is dead — the
+        // finally block calls this after stopping the service, and
+        // stopService is async, so an unguarded post here
+        // re-created a stale ongoing 4101 notification ("…100%")
+        // with nothing left to ever cancel it.
+        if (multiWorkerAlive) MultiCompressService.updateProgress(pct)
         multiOverallBar?.progress = pct
         // v0.1.222: ETA REMOVED (user 2026-12-01 19:19 IST,
         // "ETA set aagala.. Remove panitalam").
@@ -9755,9 +10157,11 @@ class VideoToolsActivity : AppCompatActivity() {
                 this, Manifest.permission.POST_NOTIFICATIONS
             ) == PackageManager.PERMISSION_GRANTED
         ) return
+        pickerFlowActive = true
         try {
             multiNotifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } catch (_: Throwable) {
+            pickerFlowActive = false
         }
     }
 
@@ -9839,6 +10243,59 @@ class VideoToolsActivity : AppCompatActivity() {
             }
         }, 2000)
     }
+    // W-M5: plain-notification fallback for Multi (same pattern
+    // as postPlainSingleNotification) — same channel / ID / text as
+    // the Multi service notification.
+    private fun postPlainMultiNotification() {
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val channel = NotificationChannel(
+                    MultiCompressService.CHANNEL_ID, "Multi Compress",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                )
+                nm.createNotificationChannel(channel)
+            }
+            val intent = Intent(this, VideoToolsActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pi = PendingIntent.getActivity(
+                this, 0, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val notif = NotificationCompat.Builder(this, MultiCompressService.CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setContentTitle("Hakunaa — Multi Compress")
+                .setContentText(multiNotifText)
+                .setContentIntent(pi)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .build()
+            nm.notify(MultiCompressService.NOTIF_ID, notif)
+        } catch (_: Throwable) {
+        }
+    }
+
+    // W-M5: 2 s verify, mirroring verifySingleNotificationShown —
+    // if the queue is still running and the service is NOT alive
+    // and 4101 is not showing, post the plain fallback.
+    private fun verifyMultiNotificationShown() {
+        Handler(Looper.getMainLooper()).postDelayed({
+            if (!multiNotifActive) return@postDelayed
+            if (MultiCompressService.isRunning()) return@postDelayed
+            try {
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                val showing = nm.activeNotifications.any { it.id == MultiCompressService.NOTIF_ID }
+                if (!showing) {
+                    android.util.Log.e("Hakunaa", "Multi notification not showing after 2s, posting plain fallback")
+                    multiNotifFallback = true
+                    postPlainMultiNotification()
+                }
+            } catch (_: Throwable) {
+            }
+        }, 2000)
+    }
+
     private fun hideSingleCompressNotification() {
         singleNotifActive = false
         try {
@@ -9848,7 +10305,12 @@ class VideoToolsActivity : AppCompatActivity() {
         // Only cancel the plain post when the fallback was the
         // one showing — cancelling the service's own foreground
         // notification ID while it runs can break the service.
-        if (singleNotifFallback) {
+        // Race fix (2026-12-06 audit): stopService is async — if
+        // the service started in between (slow start after the 2 s
+        // verify posted the fallback), cancelling 4102 here would
+        // kill the live foreground notification. Cancel the plain
+        // post only when the service is NOT running.
+        if (singleNotifFallback && !SingleCompressService.isRunning()) {
             singleNotifFallback = false
             try {
                 (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(4102)
@@ -9898,7 +10360,11 @@ class VideoToolsActivity : AppCompatActivity() {
     // showing, so a notification would be noise. Tap returns to
     // Video Tools where the result screen is waiting.
     private fun notifyEncodeDoneIfBackground(title: String, text: String) {
-        if (activityVisible) return
+        // Notification nit (2026-12-06 audit): onPause clears
+        // activityVisible while a system picker / permission dialog
+        // is up — an encode finishing then must not post a "done"
+        // notification for a flow the user is still inside.
+        if (activityVisible || pickerFlowActive) return
         try {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -9939,7 +10405,20 @@ class VideoToolsActivity : AppCompatActivity() {
         // Android) this does nothing. (v0.1.247: renamed to
         // requestCompressNotifPermission.)
         requestCompressNotifPermission()
-        MultiCompressService.start(this)
+        // W-M5: start the service like the Single path — try/catch
+        // + plain fallback + a 2 s verify, so a failed start can
+        // never leave a long queue with no notification at all.
+        multiNotifActive = true
+        multiNotifText = "Compressing videos…"
+        try {
+            MultiCompressService.start(this)
+            multiNotifFallback = false
+        } catch (t: Throwable) {
+            android.util.Log.e("Hakunaa", "MultiCompressService start failed, falling back to plain notification", t)
+            multiNotifFallback = true
+            postPlainMultiNotification()
+        }
+        verifyMultiNotificationShown()
         runOnUiThread { multiRefreshBottomBar() }
         Thread {
             try {
@@ -9959,14 +10438,38 @@ class VideoToolsActivity : AppCompatActivity() {
             } catch (_: Throwable) {
             } finally {
                 multiWorkerAlive = false
-                MultiCompressService.stop(this)
+                multiNotifActive = false
+                try { MultiCompressService.stop(this) } catch (_: Throwable) { }
+                // W-M5: the plain fallback (if it was the one
+                // showing) is cancelled here — the service stop
+                // above is async, so this runs only when the
+                // fallback owns 4101.
+                if (multiNotifFallback) {
+                    multiNotifFallback = false
+                    try {
+                        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(4101)
+                    } catch (_: Throwable) { }
+                }
                 runOnUiThread {
+                    val finishedQueue = !multiCancelled && multiSnapshot().none { !it.removed && it.status == MultiStatus.WAITING }
+                    val done = multiSnapshot().count { !it.removed && it.status == MultiStatus.DONE }
+                    val failed = multiSnapshot().count { !it.removed && it.status == MultiStatus.FAILED }
+                    // V-H3: a finished queue posts a done
+                    // notification when the app is in the background
+                    // (a background Toast is suppressed on Android
+                    // 12+) — posted BEFORE the destroyed check, so
+                    // a queue that finished just as the activity
+                    // went away still signals the user.
+                    if (finishedQueue && (done > 0 || failed > 0)) {
+                        notifyEncodeDoneIfBackground(
+                            "Multi compress complete",
+                            "$done done" + if (failed > 0) ", $failed failed" else ""
+                        )
+                    }
                     if (isDestroyed || isFinishing) return@runOnUiThread
                     multiUpdateOverall()
                     multiRefreshBottomBar()
-                    if (!multiCancelled && multiSnapshot().none { !it.removed && it.status == MultiStatus.WAITING }) {
-                        val done = multiSnapshot().count { !it.removed && it.status == MultiStatus.DONE }
-                        val failed = multiSnapshot().count { !it.removed && it.status == MultiStatus.FAILED }
+                    if (finishedQueue) {
                         toast("Multi compress finished — $done done" + if (failed > 0) ", $failed failed" else "")
                     }
                 }
@@ -10042,6 +10545,8 @@ class VideoToolsActivity : AppCompatActivity() {
         // the CRF stays at the v0.1.224 max() value (no +2),
         // because we're not using veryslow any more.
         if (effectivePreset == "veryslow" && multiPreset == "Ultra Slow") crf = minOf(crf + 2, 40)
+        // V-M4: record the CRF this video really encoded at.
+        item.effectiveCrf = crf
         // Effective FFmpeg preset for this video (see above).
         val ffmpegPreset = effectivePreset
         val onProgress: (Int) -> Unit = { p ->
@@ -10250,6 +10755,12 @@ class VideoToolsActivity : AppCompatActivity() {
     private fun multiSaveItem(item: MultiItem) {
         val out = item.outFile ?: return
         if (item.status != MultiStatus.DONE || item.saved) return
+        // V-H2: the row Save button stays clickable until the
+        // background copy sets saved=true — a second tap used to
+        // start a second copy of the same file.
+        if (item.saving) return
+        item.saving = true
+        multiUpdateRow(item)
         // (audit M-V2): never save an already-optimized row — its
         // outFile IS the original, so this would write a
         // byte-identical copy named *_compressed. The row button is
@@ -10266,12 +10777,14 @@ class VideoToolsActivity : AppCompatActivity() {
                 MediaStoreSaver.save(this, out, MediaStoreSaver.Kind.VIDEO, displayName, mime)
             } catch (_: Throwable) { null }
             runOnUiThread {
+                item.saving = false
                 if (saved != null) {
                     item.saved = true
                     multiUpdateRow(item)
                     multiUpdateOverall()
                     toast("Saved to Movies/Hakunaa")
                 } else {
+                    multiUpdateRow(item)
                     toast("Couldn't save — please try again")
                 }
             }
@@ -10290,6 +10803,10 @@ class VideoToolsActivity : AppCompatActivity() {
             toast("Nothing to save yet")
             return
         }
+        // V-H2: a second tap recomputed pending before the first
+        // run set saved=true — the same videos were saved twice.
+        if (multiSaveAllRunning) return
+        multiSaveAllRunning = true
         val already = multiSnapshot().count { !it.removed && it.status == MultiStatus.DONE && it.saved }
         Thread {
             var savedCount = 0
@@ -10307,6 +10824,7 @@ class VideoToolsActivity : AppCompatActivity() {
                 }
             }
             runOnUiThread {
+                multiSaveAllRunning = false
                 multiUpdateOverall()
                 multiRefreshBottomBar()
                 val extra = if (already > 0) " ($already already saved — skipped)" else ""
