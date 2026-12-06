@@ -7123,9 +7123,11 @@ private fun deletePagesPdf() {
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
                 marginStart = dp(8)
             }
-            setOnClickListener {
-                if (smartSelected >= 0) saveSmartSelected() else dismissSmartOverlay()
-            }
+            // v0.1.276: Done must NOT save — it is a direct exit
+            // (mirrors Image Smart Done). "Save selected" above is
+            // the only save path; the unsaved levels go to Cache
+            // via dismissSmartOverlay (v0.1.257 global rule).
+            setOnClickListener { dismissSmartOverlay() }
         }
         styleFilledButton(btnDone)
         bottomRow.addView(btnClose)
