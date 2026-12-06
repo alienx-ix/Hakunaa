@@ -2968,7 +2968,14 @@ class ImageToolActivity : AppCompatActivity() {
         // surface-tint / elevation overlay is stronger there),
         // and no source colour can pre-compensate for it (it
         // would need a red value above 255).
-        plainCard: Boolean = false
+        plainCard: Boolean = false,
+        // 2026-12-06 (WebP fit fix): when true, the card uses
+        // compact text (15/12sp, 6dp vertical padding, 36dp
+        // View pill) so it still fits its content at 56–63dp
+        // height. Used ONLY by the WebP window when the
+        // adaptive height drops below 64dp; Smart keeps the
+        // normal sizes (default false).
+        compact: Boolean = false
     ): View {
         val density = resources.displayMetrics.density
         // The outer container: MaterialCardView normally (Smart
@@ -3007,9 +3014,12 @@ class ImageToolActivity : AppCompatActivity() {
         val inner = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            // 2026-12-06 (WebP fit fix): compact cards use 6dp
+            // vertical padding (was 8dp) — normal cards unchanged.
+            val vPad = (if (compact) 6 else 8) * density
             setPadding(
-                (16 * density).toInt(), (8 * density).toInt(),
-                (16 * density).toInt(), (8 * density).toInt()
+                (16 * density).toInt(), vPad.toInt(),
+                (16 * density).toInt(), vPad.toInt()
             )
         }
         // v0.1.142 (Batch 26): WebP ONLY — the row FILLS the
@@ -3047,7 +3057,8 @@ class ImageToolActivity : AppCompatActivity() {
         }
         val label = TextView(this).apply {
             text = r.label
-            textSize = 16f
+            // 2026-12-06 (WebP fit fix): 15sp on compact cards.
+            textSize = if (compact) 15f else 16f
             setTypeface(null, android.graphics.Typeface.BOLD)
             setTextColor(getColor(R.color.hakunaa_text))
         }
@@ -3114,7 +3125,8 @@ class ImageToolActivity : AppCompatActivity() {
         // this old compact style, so it is back, exactly as it was.
         val line2 = TextView(this).apply {
             text = "${FileUtils.formatSize(r.size)}  •  saved ${r.savingPercent}%"
-            textSize = 14f
+            // 2026-12-06 (WebP fit fix): 12sp on compact cards.
+            textSize = if (compact) 12f else 14f
             setTextColor(getColor(R.color.hakunaa_text_secondary))
             // v0.1.140 (Batch 24): LEFT-aligned, like Smart —
             // the v0.1.139 CENTER gravity is REVERTED.
@@ -3153,7 +3165,9 @@ class ImageToolActivity : AppCompatActivity() {
                 setPadding((12 * density).toInt(), 0, (12 * density).toInt(), 0)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
-                    (40 * density).toInt()
+                    // 2026-12-06 (WebP fit fix): 36dp tall on
+                    // compact cards (was 40dp).
+                    ((if (compact) 36 else 40) * density).toInt()
                 ).apply { marginStart = (12 * density).toInt() }
                 isClickable = true
             }
@@ -3387,12 +3401,15 @@ class ImageToolActivity : AppCompatActivity() {
             )
         }
         // Top bar: X + title.
+        // 2026-12-06 (WebP fit fix): 4dp vertical padding (was
+        // 8dp) — part of compacting this window so all 5 WebP
+        // results fit on one fixed screen, no scroll.
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(
-                (8 * density).toInt(), (8 * density).toInt(),
-                (16 * density).toInt(), (8 * density).toInt()
+                (4 * density).toInt(), (4 * density).toInt(),
+                (16 * density).toInt(), (4 * density).toInt()
             )
         }
         val close = ImageView(this).apply {
@@ -3417,9 +3434,17 @@ class ImageToolActivity : AppCompatActivity() {
         topBar.addView(close)
         topBar.addView(title)
         root.addView(topBar)
-        // Content — NOT a ScrollView (v0.1.125): the cards are
-        // weight-shared (v0.1.138, Batch 22), so nothing is ever
-        // cut off.
+        // Content — NOT a ScrollView (v0.1.125), and the rows
+        // area is a plain LinearLayout, so it NEVER scrolls:
+        // the cards must fit by height, not by scrolling.
+        // 2026-12-06 (WebP fit fix): that is exactly what broke
+        // — v0.1.140 made the cards FIXED height
+        // (measureSmartCardHeightPx(), ~108dp on the user's
+        // phone), so 4 cards needed ~470dp in a ~330dp rows
+        // area and the 4th card was cut off, unreachable. The
+        // fix is adaptive card height (see refreshWebpRows)
+        // plus a compacted header, so all 5 possible results
+        // fit on one fixed screen.
         // v0.1.138 (Batch 22): weight-fill again — the window is
         // FULL-SCREEN now, so this container takes ALL remaining
         // height between the top bar and the Save bar, exactly
@@ -3436,8 +3461,10 @@ class ImageToolActivity : AppCompatActivity() {
             // (shadow room, v0.1.130), so 16dp more here would
             // make the gap above Save looser than Smart's tight
             // 8dp. Gap below the last card is now 8dp, like Smart.
+            // 2026-12-06 (WebP fit fix): top padding 4dp (was
+            // 8dp) — compacting this window only.
             setPadding(
-                (16 * density).toInt(), (8 * density).toInt(),
+                (16 * density).toInt(), (4 * density).toInt(),
                 (16 * density).toInt(), 0
             )
             // v0.1.130: let card shadows draw into the padding —
@@ -3456,17 +3483,20 @@ class ImageToolActivity : AppCompatActivity() {
         val imageCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
+        // 2026-12-06 (WebP fit fix): compact file row — thumb
+        // 48dp (was 64dp), padding 8dp (was 12dp). This window
+        // only; Smart's row is untouched.
         val imageRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(
-                (12 * density).toInt(), (12 * density).toInt(),
-                (12 * density).toInt(), (12 * density).toInt()
+                (8 * density).toInt(), (8 * density).toInt(),
+                (8 * density).toInt(), (8 * density).toInt()
             )
         }
         val webpThumb = ImageView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
-                (64 * density).toInt(), (64 * density).toInt()
+                (48 * density).toInt(), (48 * density).toInt()
             )
             scaleType = ImageView.ScaleType.CENTER_CROP
             background = GradientDrawable().apply {
@@ -3523,7 +3553,8 @@ class ImageToolActivity : AppCompatActivity() {
             )
             // v0.1.141 (Batch 25): 14dp — a little extra space
             // below the file info, like the approved mockup.
-            setPadding(0, (14 * density).toInt(), 0, 0)
+            // 2026-12-06 (WebP fit fix): 8dp — compacting.
+            setPadding(0, (8 * density).toInt(), 0, 0)
             visibility = View.GONE
         }
         content.addView(webpSummary)
@@ -3544,11 +3575,14 @@ class ImageToolActivity : AppCompatActivity() {
             elevation = 2f * density
             clipToOutline = true
         }
+        // 2026-12-06 (WebP fit fix): compact explain box —
+        // inner padding 8dp (was 12dp), title 13sp (was 14sp),
+        // sub 12sp (was 13sp). This window only.
         val webpInfoInner = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(
-                (16 * density).toInt(), (12 * density).toInt(),
-                (16 * density).toInt(), (12 * density).toInt()
+                (16 * density).toInt(), (8 * density).toInt(),
+                (16 * density).toInt(), (8 * density).toInt()
             )
         }
         // v0.1.136 (Batch 20): the explain-box text is CENTRED,
@@ -3556,7 +3590,7 @@ class ImageToolActivity : AppCompatActivity() {
         // the WebP window's text centred like Smart's.
         webpInfoInner.addView(TextView(this).apply {
             text = "WebP — smaller files, same quality"
-            textSize = 14f
+            textSize = 13f
             setTypeface(null, android.graphics.Typeface.BOLD)
             setTextColor(getColor(R.color.hakunaa_text))
             gravity = Gravity.CENTER
@@ -3567,14 +3601,14 @@ class ImageToolActivity : AppCompatActivity() {
         })
         webpInfoInner.addView(TextView(this).apply {
             text = "25–35% smaller than JPG  •  NOT for Govt forms"
-            textSize = 13f
+            textSize = 12f
             setTextColor(getColor(R.color.hakunaa_text_secondary))
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
-            setPadding(0, (4 * density).toInt(), 0, 0)
+            setPadding(0, (3 * density).toInt(), 0, 0)
         })
         webpInfoCard.addView(webpInfoInner)
         val webpInfoParams = LinearLayout.LayoutParams(
@@ -3583,7 +3617,8 @@ class ImageToolActivity : AppCompatActivity() {
         )
         // v0.1.141 (Batch 25): 16dp — a little extra space below
         // the summary, like the approved mockup.
-        webpInfoParams.topMargin = (16 * density).toInt()
+        // 2026-12-06 (WebP fit fix): 10dp — compacting.
+        webpInfoParams.topMargin = (10 * density).toInt()
         content.addView(webpInfoCard, webpInfoParams)
         // "Compressing WebP…" animation (v0.1.124) — never an empty
         // screen while WebP computes (it can take ~1 minute on a
@@ -3645,7 +3680,9 @@ class ImageToolActivity : AppCompatActivity() {
             setBackgroundColor(getColor(R.color.hakunaa_surface))
             // v0.1.141 (Batch 25): 10dp above — a little extra
             // space below the explain box, like the mockup.
-            setPadding(0, (10 * density).toInt(), 0, (13 * density).toInt())
+            // 2026-12-06 (WebP fit fix): 6dp above / 6dp below
+            // (was 10dp / 13dp) — compacting.
+            setPadding(0, (6 * density).toInt(), 0, (6 * density).toInt())
             visibility = View.GONE
         }
         content.addView(webpResultsLabel)
@@ -3653,6 +3690,13 @@ class ImageToolActivity : AppCompatActivity() {
         // (WebP 75% added), so the gap below the last card is
         // smaller than v0.1.140's 4-card gap — exactly the
         // user-approved mockup layout. Still no stretching.
+        // 2026-12-06 (WebP fit fix): the v0.1.142 claim below
+        // ("the last card can never be clipped") was WRONG —
+        // with fixed ~108dp cards the 4th card WAS clipped on
+        // the user's phone (37981.jpg, 2026-12-06). The cards
+        // are now ADAPTIVE height (see refreshWebpRows): they
+        // measure the rows area after layout and share it, so
+        // all 5 possible results fit on one fixed screen.
         val rowsContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.TOP
@@ -3664,12 +3708,9 @@ class ImageToolActivity : AppCompatActivity() {
             // (v0.1.129's padding-only fix on the main screen never
             // worked — clipToPadding defaults to true and cuts the
             // shadow at the card's edge).
-            // v0.1.142 (Batch 26): 16dp (was 8dp) — MORE space
-            // after the 5 boxes before Save (the user: "5boxes
-            // mudiyavum space venum laa"). The bottom bar also
-            // shrank (52dp -> 32dp), so the rows area is taller
-            // and the last card can never be clipped.
-            setPadding(0, 0, 0, (16 * density).toInt())
+            // 2026-12-06 (WebP fit fix): 8dp below the last card
+            // (was 16dp) — compacting.
+            setPadding(0, 0, 0, (8 * density).toInt())
             clipToPadding = false
         }
         content.addView(rowsContainer)
@@ -3682,9 +3723,11 @@ class ImageToolActivity : AppCompatActivity() {
         // edge (was ~52dp) — a LITTLE MORE DOWN than v0.1.141
         // (the user: "Save Button inu lite aa keela"), but still
         // a little up from the very edge, NOT flush to the bottom.
+        // 2026-12-06 (WebP fit fix): 16dp above the bottom edge
+        // (was 32dp) — compacting, so the rows area is taller.
         val bottomBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding((16 * density).toInt(), 0, (16 * density).toInt(), (32 * density).toInt())
+            setPadding((16 * density).toInt(), 0, (16 * density).toInt(), (16 * density).toInt())
         }
         val saveBtn = com.google.android.material.button.MaterialButton(this).apply {
             text = "Save selected"
@@ -3724,18 +3767,44 @@ class ImageToolActivity : AppCompatActivity() {
         // This window's own selection (independent of the main list).
         var selectedWebp: ImageCompressor.LevelResult? = null
         var webpRows: List<ImageCompressor.LevelResult> = emptyList()
+        // 2026-12-06 (WebP fit fix): the adaptive card height,
+        // computed once from the rows area after layout (see
+        // refreshWebpRows) and reused on selection re-renders.
+        var webpCardHeightPx: Int? = null
         fun refreshWebpRows() {
             rowsContainer.removeAllViews()
             val best = ImageCompressor.balancedBest(webpRows)
             val smallest = webpRows.minByOrNull { it.size }
-            // v0.1.140 (Batch 24): FIXED Smart-height cards —
-            // the user asked for Smart's exact layout ("Smart
-            // inu better a irku la... Idhu mari same try panalam
-            // la"), so each card is exactly Smart's on-screen
-            // height via measureSmartCardHeightPx() (the v0.1.136
-            // mechanism — authorised by the user this time).
-            // The v0.1.138 weight-shared cards are reverted.
-            // The "Results" heading shows with the rows.
+            // 2026-12-06 (WebP fit fix): ADAPTIVE card height.
+            // The old code passed measureSmartCardHeightPx()
+            // (~108dp on the user's phone, measured from Smart's
+            // 3 weight-shared cards), so 4 cards needed
+            // 4×108 + 3×11 + 16 = 481dp in a ~330dp rows area —
+            // the 4th card was cut off and unreachable (no
+            // ScrollView anywhere in this window). Now the cards
+            // share the rows area the container REALLY has
+            // (measured after layout): height = (rowsH − 8dp
+            // bottom padding − 8dp gaps) / count, clamped to
+            // 56–88dp. 88dp keeps the 4-card screen full; 56dp
+            // keeps the 5-card screen fitting even on short
+            // phones. Below 64dp the cards use compact text.
+            // Fits whenever the rows area is ≥ 320dp (5 cards
+            // at the 56dp floor) — i.e. screens ≥ ~634dp of
+            // available height; below that, 5 results would
+            // need scrolling, which this window deliberately
+            // has none of.
+            val rowsH = rowsContainer.height
+            val gapPx = (8 * density).toInt()
+            if (rowsH > 0 && webpRows.isNotEmpty()) {
+                webpCardHeightPx = ((rowsH - (8 * density).toInt() - (webpRows.size - 1) * gapPx) / webpRows.size)
+                    .coerceIn((56 * density).toInt(), (88 * density).toInt())
+            }
+            val cardHPx = webpCardHeightPx ?: (64 * density).toInt()
+            val compactCards = cardHPx < (64 * density).toInt()
+            // 2026-12-06 (WebP fit fix): the v0.1.140 fixed
+            // Smart-height cards are gone here — they were the
+            // bug (see the adaptive height above). The "Results"
+            // heading shows with the rows.
             webpResultsLabel.visibility = View.VISIBLE
             for ((index, r) in webpRows.withIndex()) {
                 val card = buildResultRow(
@@ -3752,21 +3821,17 @@ class ImageToolActivity : AppCompatActivity() {
                         saveBtn.isEnabled = true
                     },
                     showSmaller = r == smallest && r != best,
-                    // v0.1.140 (Batch 24): compact like Smart —
-                    // exactly Smart's on-screen card height.
-                    fixedHeightPx = measureSmartCardHeightPx(),
-                    // v0.1.141 (Batch 25): 11dp gaps between the
-                    // cards (was 6dp) — a little extra space,
-                    // exactly like the approved mockup (~28px).
-                    // v0.1.142 (Batch 26): the FIRST card has NO
-                    // top margin — the white Results header above
-                    // it runs right up to the card (white fill,
-                    // no grey strip). Other cards keep 11dp.
-                    topMarginDp = if (index == 0) 0 else 11,
+                    // 2026-12-06 (WebP fit fix): adaptive height
+                    // (see above) instead of the old fixed
+                    // measureSmartCardHeightPx(); 8dp gaps
+                    // (was 11dp); compact text below 64dp.
+                    fixedHeightPx = cardHPx,
+                    topMarginDp = if (index == 0) 0 else 8,
                     // Plain container (no MaterialCardView tint),
                     // so the WebP cards are Smart's exact light
                     // colour instead of the darker dialog tint.
-                    plainCard = true
+                    plainCard = true,
+                    compact = compactCards
                 )
                 rowsContainer.addView(card)
             }
@@ -3799,7 +3864,17 @@ class ImageToolActivity : AppCompatActivity() {
                             webpSummary.visibility = View.VISIBLE
                         }
                         saveBtn.isEnabled = true
-                        refreshWebpRows()
+                        // 2026-12-06 (WebP fit fix): the Results
+                        // label must be VISIBLE before measuring,
+                        // and the rows must be built AFTER the
+                        // next layout pass — refreshWebpRows
+                        // measures rowsContainer.height, which is
+                        // only final once the summary + label are
+                        // laid out (progressBox is GONE now). A
+                        // direct call here would measure the stale
+                        // loading height and size the cards wrong.
+                        webpResultsLabel.visibility = View.VISIBLE
+                        rowsContainer.post { refreshWebpRows() }
                     }
                 }
             } catch (_: Throwable) {
