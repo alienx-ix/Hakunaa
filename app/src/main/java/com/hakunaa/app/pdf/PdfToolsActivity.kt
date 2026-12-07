@@ -158,6 +158,13 @@ class PdfToolsActivity : AppCompatActivity() {
     private var smartResultsBox: LinearLayout? = null
     private var tvSmartCustomResult: TextView? = null
     private var etSmartCustomKb: EditText? = null
+    // Custom size popup rows (user 2026-12-07): the result state
+    // shows ONLY View + Save, so the input row and the
+    // Close + Compress row must be reachable from
+    // runSmartCustomSize() when the result lands.
+    private var smartCustomInputRow: LinearLayout? = null
+    private var smartCustomUnitPills: List<TextView> = emptyList()
+    private var smartCustomActionRow: LinearLayout? = null
     private var ivSmartPreview: ImageView? = null
     private var smartPreviewBitmap: Bitmap? = null
 
@@ -7820,6 +7827,8 @@ private fun deletePagesPdf() {
         }
         refreshUnitPills(unitPills)
         inputRow.addView(unitRow)
+        smartCustomInputRow = inputRow
+        smartCustomUnitPills = unitPills
         card.addView(inputRow)
         tvSmartCustomResult = TextView(this).apply {
             textSize = 13f
@@ -7897,6 +7906,7 @@ private fun deletePagesPdf() {
         }
         btnRow.addView(btnClose)
         btnRow.addView(btnCompute)
+        smartCustomActionRow = btnRow
         card.addView(btnRow)
         dialog.setContentView(card)
         dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
@@ -7904,10 +7914,20 @@ private fun deletePagesPdf() {
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         )
+        // Dismissible in BOTH states without saving: the result
+        // state has no visible Close button (user 2026-12-07 —
+        // only View + Save), so system Back and tap-outside are
+        // the leave-without-saving paths. Explicit, not default-
+        // reliant.
+        dialog.setCancelable(true)
+        dialog.setCanceledOnTouchOutside(true)
         dialog.setOnDismissListener {
             smartCustomDialog = null
             customResultBox = null
             tvCustomResultSize = null
+            smartCustomInputRow = null
+            smartCustomUnitPills = emptyList()
+            smartCustomActionRow = null
         }
         dialog.show()
     }
@@ -7981,6 +8001,11 @@ private fun deletePagesPdf() {
         tvSmartCustomResult?.text = "Computing…"
         customResultBox?.visibility = View.GONE
         val job = startPdfJob()
+        // The popup this run belongs to: if the user dismisses it
+        // mid-compute and reopens Custom size, the reopened popup
+        // must start fresh in the input state — this run's result
+        // must not land in it (user 2026-12-07).
+        val dialogAtStart = smartCustomDialog
         Thread {
             try {
                 val result = PdfTools.compressSmartToTarget(input, hakunaaCacheDir(), targetBytes)
@@ -7988,9 +8013,15 @@ private fun deletePagesPdf() {
                     if (!jobAlive(job) || smartOverlay == null) return@safeUi
                     val f = result.file
                     if (f == null) {
-                        tvSmartCustomResult?.text = "Could not shrink this PDF at all"
+                        if (smartCustomDialog === dialogAtStart) {
+                            tvSmartCustomResult?.text = "Could not shrink this PDF at all"
+                        }
                         return@safeUi
                     }
+                    // Record the result even if its popup was
+                    // dismissed mid-compute: dismissSmartOverlay
+                    // then moves it to Cache (global unsaved ->
+                    // Cache rule) instead of stranding it.
                     smartCustomFile?.let { old ->
                         // v0.1.260 (audit L-P2): recomputing used
                         // to DELETE the previous custom result —
@@ -8001,6 +8032,9 @@ private fun deletePagesPdf() {
                         }
                     }
                     smartCustomFile = f
+                    // UI writes only into the popup this run
+                    // started in — a reopened popup stays fresh.
+                    if (smartCustomDialog !== dialogAtStart) return@safeUi
                     val sizeText = "${FileUtils.formatSize(result.size)} • saved ${FileUtils.savedPercent(smartOriginalSize, result.size)}"
                     if (result.reached) {
                         tvSmartCustomResult?.text = "Done — fits in $value $unitLabel"
@@ -8012,9 +8046,30 @@ private fun deletePagesPdf() {
                     // the 5 levels list below.
                     tvCustomResultSize?.text = sizeText
                     customResultBox?.visibility = View.VISIBLE
+                    // User 2026-12-07: once the result is in, ONLY
+                    // View + Save stay — Close and Compress are
+                    // unwanted in the result state (four buttons
+                    // showed before). Leaving without saving is
+                    // still system Back / tap outside (the dialog
+                    // is cancelable). The target input is disabled
+                    // too: editing it with no Compress button to
+                    // re-run would be incoherent — reopen Custom
+                    // size to try another target.
+                    smartCustomActionRow?.visibility = View.GONE
+                    etSmartCustomKb?.isEnabled = false
+                    etSmartCustomKb?.clearFocus()
+                    for (pill in smartCustomUnitPills) {
+                        pill.isEnabled = false
+                        pill.isClickable = false
+                    }
+                    smartCustomInputRow?.alpha = 0.55f
                 }
             } catch (_: Throwable) {
-                safeUi { tvSmartCustomResult?.text = "Custom size failed — try again" }
+                safeUi {
+                    if (smartCustomDialog === dialogAtStart) {
+                        tvSmartCustomResult?.text = "Custom size failed — try again"
+                    }
+                }
             }
         }.start()
     }
@@ -8063,6 +8118,9 @@ private fun deletePagesPdf() {
         smartResultsBox = null
         tvSmartCustomResult = null
         etSmartCustomKb = null
+        smartCustomInputRow = null
+        smartCustomUnitPills = emptyList()
+        smartCustomActionRow = null
         smartInput = null
     }
 
