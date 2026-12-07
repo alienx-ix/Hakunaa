@@ -1826,6 +1826,10 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#CC000000"))
             setPadding(dp(12), dp(8), dp(12), dp(10))
+            // 2026-12-07: seek/play row above the nav bar
+            // (3-button nav — see StatusBar doc); the video
+            // itself stays edge-to-edge.
+            StatusBar.applyNavigationBarBottomPadding(this, dp(10))
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT

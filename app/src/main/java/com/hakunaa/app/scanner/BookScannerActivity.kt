@@ -439,6 +439,20 @@ class BookScannerActivity : AppCompatActivity() {
         // A swipe from the top reveals it briefly.
         StatusBar.setup(this, false, applyInsets = false)
         hideStatusBar()
+        // 2026-12-07: the preview stays edge-to-edge, but the
+        // two control strips take the REAL navigation-bar
+        // inset on their outer side + bottom — in landscape a
+        // tall 3-button bar can sit on the side (covering the
+        // right strip's Exit / Capture column) or the bottom
+        // (covering Pages / Save PDF / Exit). See StatusBar.
+        StatusBar.applyNavigationBarPadding(
+            findViewById(R.id.bookLeftStrip),
+            includeLeft = true, includeRight = false
+        )
+        StatusBar.applyNavigationBarPadding(
+            findViewById(R.id.bookRightStrip),
+            includeLeft = false, includeRight = true
+        )
         docName = "Hakunaa Book " + SimpleDateFormat("dd-MM-yyyy HH.mm", Locale.US).format(Date())
 
         findViewById<ImageButton>(R.id.btnClose).setOnClickListener { attemptLeave() }

@@ -64,6 +64,7 @@
          toggle in the middle. (Close moved to the top-left
          corner in v0.1.102.) -->
     <LinearLayout
+        android:id="@+id/bookLeftStrip"
         android:layout_width="140dp"
         android:layout_height="match_parent"
         android:layout_gravity="start"
@@ -174,6 +175,7 @@
          own way out, right where the shooting hand is, so
          leaving does not mean hunting for the corner arrow. -->
     <RelativeLayout
+        android:id="@+id/bookRightStrip"
         android:layout_width="140dp"
         android:layout_height="match_parent"
         android:layout_gravity="end"

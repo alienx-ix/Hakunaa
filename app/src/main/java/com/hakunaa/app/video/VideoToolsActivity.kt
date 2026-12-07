@@ -1019,6 +1019,9 @@ class VideoToolsActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(getColor(R.color.hakunaa_surface))
             setPadding(dp(16), statusBarHeightPx() + dp(topExtraDp), dp(16), dp(16))
+            // 2026-12-07: bottom bar above the nav bar
+            // (3-button nav is tall — see StatusBar doc).
+            StatusBar.applyNavigationBarBottomPadding(this, dp(16))
             isClickable = true
             isFocusable = true
             layoutParams = ViewGroup.LayoutParams(
@@ -1083,6 +1086,9 @@ class VideoToolsActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(getColor(R.color.hakunaa_surface))
             setPadding(dp(16), statusBarHeightPx() + dp(topExtraDp), dp(16), dp(16))
+            // 2026-12-07: bottom bar above the nav bar
+            // (3-button nav is tall — see StatusBar doc).
+            StatusBar.applyNavigationBarBottomPadding(this, dp(16))
             isClickable = true
             isFocusable = true
             layoutParams = ViewGroup.LayoutParams(
@@ -1224,6 +1230,10 @@ class VideoToolsActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#CC000000"))
             setPadding(dp(12), dp(8), dp(12), dp(10))
+            // 2026-12-07: seek/play row above the nav bar
+            // (3-button nav — see StatusBar doc); the video
+            // itself stays edge-to-edge.
+            StatusBar.applyNavigationBarBottomPadding(this, dp(10))
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT

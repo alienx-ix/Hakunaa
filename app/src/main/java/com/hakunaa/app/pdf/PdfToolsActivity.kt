@@ -373,6 +373,9 @@ class PdfToolsActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(getColor(R.color.hakunaa_surface))
             setPadding(dp(16), statusBarHeightPx() + dp(16), dp(16), dp(16))
+            // 2026-12-07: bottom bar above the nav bar
+            // (3-button nav is tall — see StatusBar doc).
+            StatusBar.applyNavigationBarBottomPadding(this, dp(16))
             isClickable = true
             isFocusable = true
             layoutParams = ViewGroup.LayoutParams(
@@ -1817,6 +1820,9 @@ class PdfToolsActivity : AppCompatActivity() {
                 // blank space fall through to the menu cards underneath
                 // and open other tools.
                 setPadding(dp(16), statusBarHeightPx() + dp(16), dp(16), dp(16))
+                // 2026-12-07: bottom bar above the nav bar
+                // (3-button nav is tall — see StatusBar doc).
+                StatusBar.applyNavigationBarBottomPadding(this, dp(16))
                 isClickable = true
                 isFocusable = true
                 layoutParams = ViewGroup.LayoutParams(
@@ -2804,6 +2810,9 @@ class PdfToolsActivity : AppCompatActivity() {
                 // blank space fall through to the menu cards underneath
                 // and open other tools.
                 setPadding(dp(16), statusBarHeightPx() + dp(16), dp(16), dp(16))
+                // 2026-12-07: bottom bar above the nav bar
+                // (3-button nav is tall — see StatusBar doc).
+                StatusBar.applyNavigationBarBottomPadding(this, dp(16))
                 isClickable = true
                 isFocusable = true
                 layoutParams = ViewGroup.LayoutParams(
@@ -3551,6 +3560,9 @@ class PdfToolsActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(getColor(R.color.hakunaa_surface))
             setPadding(dp(16), statusBarHeightPx() + dp(16), dp(16), dp(16))
+            // 2026-12-07: bottom bar above the nav bar
+            // (3-button nav is tall — see StatusBar doc).
+            StatusBar.applyNavigationBarBottomPadding(this, dp(16))
             isClickable = true
             isFocusable = true
             layoutParams = ViewGroup.LayoutParams(
@@ -7297,6 +7309,9 @@ private fun deletePagesPdf() {
             // blank space fall through to the menu cards underneath
             // and open other tools.
             setPadding(dp(16), statusBarHeightPx() + dp(16), dp(16), dp(16))
+            // 2026-12-07: bottom bar above the nav bar
+            // (3-button nav is tall — see StatusBar doc).
+            StatusBar.applyNavigationBarBottomPadding(this, dp(16))
             isClickable = true
             isFocusable = true
             layoutParams = ViewGroup.LayoutParams(
