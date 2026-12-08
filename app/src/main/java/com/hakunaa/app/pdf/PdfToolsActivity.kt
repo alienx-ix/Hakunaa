@@ -7552,17 +7552,22 @@ private fun deletePagesPdf() {
                         smartRows.add(row)
                         smartRowFiles.add(level.file)
                     }
-                    // v0.1.194, Fix 2: Best = the 150 DPI • JPEG 82%
-                    // level (user's pick); Small = the smallest
-                    // file. Best must save MEANINGFULLY (>= 5%):
-                    // on an already-compressed PDF, 150/82 can save
-                    // ~0% (990.7 KB -> 990.0 KB) and was still
-                    // marked Best + auto-selected while lower
-                    // levels saved 42-67%. So Best is chosen only
-                    // among levels saving >= 5% — 150/82 first,
-                    // else the highest-quality such level within
-                    // 2x of the smallest. If no level saves >= 5%
+                    // Best label = DYNAMIC balanced rule (user
+                    // approved 2026-12-08; supersedes the v0.1.194
+                    // fixed 150 DPI • JPEG 82% preference, which
+                    // could mark a ~0%-saving row Best on an
+                    // already-compressed PDF, and would still win
+                    // with only 6% saving while a lower level
+                    // saved 60%). Best is decided per PDF from
+                    // the actual sizes: the highest-quality level
+                    // that (a) saves >= 5% vs the original AND
+                    // (b) is within 2x of the smallest shown
+                    // level. Levels are best-quality first, so
+                    // the first match is the pick; the smallest
+                    // level itself always qualifies when any
+                    // level saves >= 5%. If no level saves >= 5%
                     // but some shrink, Best = the smallest.
+                    // Small = the smallest file.
                     var smallestIdx = 0
                     for (i in levels.indices) {
                         if (levels[i].size < levels[smallestIdx].size) smallestIdx = i
@@ -7580,14 +7585,9 @@ private fun deletePagesPdf() {
                     val meaningful = levels.indices.filter {
                         levels[it].size <= smartOriginalSize * 95 / 100
                     }
-                    var bestIdx = meaningful.firstOrNull {
-                        levels[it].label == "150 DPI • JPEG 82%"
-                    } ?: -1
-                    if (bestIdx < 0 && meaningful.isNotEmpty()) {
-                        bestIdx = meaningful.last()
-                        for (i in meaningful) {
-                            if (levels[i].size <= smallestSize * 2) { bestIdx = i; break }
-                        }
+                    var bestIdx = -1
+                    for (i in meaningful) {
+                        if (levels[i].size <= smallestSize * 2) { bestIdx = i; break }
                     }
                     if (bestIdx < 0) bestIdx = smallestIdx
                     addSmartTag(smartRows[bestIdx], "Best", getColor(R.color.hakunaa_blue))
@@ -7598,8 +7598,8 @@ private fun deletePagesPdf() {
                     if (smallTagIdx != bestIdx) {
                         addSmartTag(smartRows[smallTagIdx], "Small", 0xFF43A047.toInt())
                     }
-                    // Default: the Best row (user's pick), not the
-                    // smallest.
+                    // Default: the Best row (balanced pick), not
+                    // the smallest.
                     selectSmartRow(bestIdx)
                 }
             } catch (_: Throwable) {
