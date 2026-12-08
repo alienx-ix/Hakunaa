@@ -441,17 +441,19 @@ object PdfTools {
      * Smart Compress — ALL FIVE levels (v0.1.149, like Image Smart):
      * 200 DPI / JPEG 90% (Best quality), 150 DPI / JPEG 82%,
      * 100 DPI / JPEG 70%, 72 DPI / JPEG 60%, 72 DPI / JPEG 50%
-     * (Smallest). Returns every level that is SMALLER than the
-     * original, best quality first. Levels that are not smaller
-     * are deleted, never shown. The caller picks one to save and
-     * deletes the rest.
+     * (Smallest). Returns EVERY level that could be generated,
+     * best quality first — including a level that is not smaller
+     * than the original (e.g. 200 DPI on an already-compressed
+     * PDF re-encodes bigger). Such a level is shown honestly but
+     * must never be picked as Best or saved; the caller guards
+     * selection/save and deletes the rest. Only a level that
+     * genuinely fails to generate is omitted.
      */
     fun compressSmartLevels(
         input: File,
         outDir: File,
         onLevelDone: ((done: Int, total: Int) -> Unit)? = null
     ): List<SmartLevel> {
-        val inputSize = input.length()
         val levels = listOf(
             Triple(200, 0.90f, "200 DPI • JPEG 90%"),
             Triple(150, 0.82f, "150 DPI • JPEG 82%"),
@@ -470,7 +472,12 @@ object PdfTools {
                 continue
             }
             val size = candidate.length()
-            if (size < inputSize) {
+            if (size > 0) {
+                // Keep every generated level so all 5 always show.
+                // A level >= the original (200 DPI on an already-
+                // compressed PDF) is shown but never Best/saved —
+                // the caller guards that. Deleting it here made the
+                // 200 DPI row silently vanish (only 4 results).
                 out.add(SmartLevel(dpi, quality, label, candidate, size, replaced))
             } else {
                 try { candidate.delete() } catch (_: Throwable) { }

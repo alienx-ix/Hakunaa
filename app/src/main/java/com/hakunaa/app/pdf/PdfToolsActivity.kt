@@ -882,10 +882,21 @@ class PdfToolsActivity : AppCompatActivity() {
             if (!publishedUris.containsKey(f)) moveUnsavedToCacheOrWarn(f)
         }
         for (f in smartLevelFiles) {
-            if (!publishedUris.containsKey(f)) moveUnsavedToCacheOrWarn(f)
+            if (!publishedUris.containsKey(f)) {
+                // Same never-bigger rule as dismissSmartOverlay:
+                // a not-smaller level is deleted, never cached
+                // (rotation must not smuggle it into Cache).
+                if (smartOriginalSize > 0 && f.length() >= smartOriginalSize) {
+                    try { f.delete() } catch (_: Throwable) { }
+                } else moveUnsavedToCacheOrWarn(f)
+            }
         }
         smartCustomFile?.let { f ->
-            if (!publishedUris.containsKey(f)) moveUnsavedToCacheOrWarn(f)
+            if (!publishedUris.containsKey(f)) {
+                if (smartOriginalSize > 0 && f.length() >= smartOriginalSize) {
+                    try { f.delete() } catch (_: Throwable) { }
+                } else moveUnsavedToCacheOrWarn(f)
+            }
         }
         for (f in mergeResultFiles) {
             if (!publishedUris.containsKey(f)) moveUnsavedToCacheOrWarn(f)
@@ -7519,15 +7530,19 @@ private fun deletePagesPdf() {
                 }
                 safeUi {
                     if (!jobAlive(job) || smartOverlay == null) return@safeUi
-                    if (levels.isEmpty()) {
+                    smartLevelFiles = levels.map { it.file }.toMutableList()
+                    if (levels.isEmpty() || levels.none { it.size < smartOriginalSize }) {
                         smartProgressBar?.visibility = View.GONE
                         tvSmartComputing?.text = "Already optimized — even the strongest Smart settings couldn't shrink this PDF."
                         return@safeUi
                     }
                     smartProgressBox?.visibility = View.GONE
-                    smartLevelFiles = levels.map { it.file }.toMutableList()
                     for (level in levels) {
-                        val sizeText = "${FileUtils.formatSize(level.size)} • saved ${FileUtils.savedPercent(smartOriginalSize, level.size)}"
+                        val sizeText = if (level.size < smartOriginalSize) {
+                            "${FileUtils.formatSize(level.size)} • saved ${smartSavedText(level.size)}"
+                        } else {
+                            "${FileUtils.formatSize(level.size)} • not smaller"
+                        }
                         val row = buildSmartResultRow(level.label, sizeText, level.file)
                         smartResultsBox?.addView(row)
                         smartRows.add(row)
@@ -7535,29 +7550,49 @@ private fun deletePagesPdf() {
                     }
                     // v0.1.194, Fix 2: Best = the 150 DPI • JPEG 82%
                     // level (user's pick); Small = the smallest
-                    // file. If 150/82 is not in the results (it
-                    // only appears when it shrinks the file), fall
-                    // back to the highest-quality level within 2x
-                    // of the smallest.
+                    // file. Best must save MEANINGFULLY (>= 5%):
+                    // on an already-compressed PDF, 150/82 can save
+                    // ~0% (990.7 KB -> 990.0 KB) and was still
+                    // marked Best + auto-selected while lower
+                    // levels saved 42-67%. So Best is chosen only
+                    // among levels saving >= 5% — 150/82 first,
+                    // else the highest-quality such level within
+                    // 2x of the smallest. If no level saves >= 5%
+                    // but some shrink, Best = the smallest.
                     var smallestIdx = 0
                     for (i in levels.indices) {
                         if (levels[i].size < levels[smallestIdx].size) smallestIdx = i
                     }
+                    // Small TAG index: on an exact size tie it
+                    // belongs to the strongest (last) level, not
+                    // the highest-quality row. (smallestIdx above
+                    // stays first-tie: the Best fallback must keep
+                    // the best quality among equal sizes.)
+                    var smallTagIdx = smallestIdx
+                    for (i in levels.indices) {
+                        if (levels[i].size == levels[smallestIdx].size) smallTagIdx = i
+                    }
                     val smallestSize = levels[smallestIdx].size
-                    var bestIdx = levels.indexOfFirst { it.label == "150 DPI • JPEG 82%" }
-                    if (bestIdx < 0) {
-                        bestIdx = smallestIdx
-                        for (i in levels.indices) {
+                    val meaningful = levels.indices.filter {
+                        levels[it].size <= smartOriginalSize * 95 / 100
+                    }
+                    var bestIdx = meaningful.firstOrNull {
+                        levels[it].label == "150 DPI • JPEG 82%"
+                    } ?: -1
+                    if (bestIdx < 0 && meaningful.isNotEmpty()) {
+                        bestIdx = meaningful.last()
+                        for (i in meaningful) {
                             if (levels[i].size <= smallestSize * 2) { bestIdx = i; break }
                         }
                     }
+                    if (bestIdx < 0) bestIdx = smallestIdx
                     addSmartTag(smartRows[bestIdx], "Best", getColor(R.color.hakunaa_blue))
                     // v0.1.260 (audit M-P5): when Best and Small
                     // land on the SAME row, the second tag used to
                     // overwrite the first (one shared pill) — the
                     // best row showed only "Small". Best wins.
-                    if (smallestIdx != bestIdx) {
-                        addSmartTag(smartRows[smallestIdx], "Small", 0xFF43A047.toInt())
+                    if (smallTagIdx != bestIdx) {
+                        addSmartTag(smartRows[smallTagIdx], "Small", 0xFF43A047.toInt())
                     }
                     // Default: the Best row (user's pick), not the
                     // smallest.
@@ -7676,7 +7711,27 @@ private fun deletePagesPdf() {
         pill.visibility = View.VISIBLE
     }
 
+    /** Saved-% text for a Smart result smaller than the
+     * original. A real but tiny saving (< 0.5%) must never
+     * render as "saved 0% smaller" — that reads as no saving
+     * at all, worst on a Best row. */
+    private fun smartSavedText(size: Long): String {
+        if (smartOriginalSize > 0 && size < smartOriginalSize) {
+            val pct = (1.0 - size.toDouble() / smartOriginalSize.toDouble()) * 100.0
+            if (pct < 0.5) return "<1% smaller"
+        }
+        return FileUtils.savedPercent(smartOriginalSize, size)
+    }
+
     private fun selectSmartRow(index: Int) {
+        // A level that is not smaller than the original is shown
+        // for honesty (all 5 levels) but can never be selected
+        // or saved — output must never be bigger than original.
+        val file = smartRowFiles.getOrNull(index)
+        if (file != null && smartOriginalSize > 0 && file.length() >= smartOriginalSize) {
+            toast("This level is not smaller than the original")
+            return
+        }
         smartSelected = index
         val density = resources.displayMetrics.density
         for (i in smartRows.indices) {
@@ -7712,6 +7767,10 @@ private fun deletePagesPdf() {
         }
         if (!file.exists()) {
             toast("That result is gone — compute again")
+            return
+        }
+        if (smartOriginalSize > 0 && file.length() >= smartOriginalSize) {
+            toast("This level is not smaller than the original")
             return
         }
         savingSmart = true
@@ -7961,6 +8020,13 @@ private fun deletePagesPdf() {
             toast("That result is gone — compute again")
             return
         }
+        // Defence in depth: compressSmartToTarget only returns
+        // a smaller file, but the never-bigger rule is enforced
+        // at every save door, Custom included.
+        if (smartOriginalSize > 0 && file.length() >= smartOriginalSize) {
+            toast("This result is not smaller than the original")
+            return
+        }
         savingSmartCustom = true
         smartCustomDialog?.dismiss()
         Thread {
@@ -8035,7 +8101,7 @@ private fun deletePagesPdf() {
                     // UI writes only into the popup this run
                     // started in — a reopened popup stays fresh.
                     if (smartCustomDialog !== dialogAtStart) return@safeUi
-                    val sizeText = "${FileUtils.formatSize(result.size)} • saved ${FileUtils.savedPercent(smartOriginalSize, result.size)}"
+                    val sizeText = "${FileUtils.formatSize(result.size)} • saved ${smartSavedText(result.size)}"
                     if (result.reached) {
                         tvSmartCustomResult?.text = "Done — fits in $value $unitLabel"
                     } else {
@@ -8095,12 +8161,20 @@ private fun deletePagesPdf() {
         var smartCacheMoveFailed = false
         for (f in smartLevelFiles) {
             if (!publishedUris.containsKey(f)) {
-                if (!moveUnsavedToCacheOrWarn(f)) smartCacheMoveFailed = true
+                // A not-smaller level is shown for honesty but
+                // must never be kept: deleting it here stops a
+                // bigger-than-original file reaching Cache via
+                // Done / Close / Back.
+                if (smartOriginalSize > 0 && f.length() >= smartOriginalSize) {
+                    try { f.delete() } catch (_: Throwable) { }
+                } else if (!moveUnsavedToCacheOrWarn(f)) smartCacheMoveFailed = true
             }
         }
         smartCustomFile?.let { f ->
             if (!publishedUris.containsKey(f)) {
-                if (!moveUnsavedToCacheOrWarn(f)) smartCacheMoveFailed = true
+                if (smartOriginalSize > 0 && f.length() >= smartOriginalSize) {
+                    try { f.delete() } catch (_: Throwable) { }
+                } else if (!moveUnsavedToCacheOrWarn(f)) smartCacheMoveFailed = true
             }
         }
         if (smartCacheMoveFailed) toast("Couldn't move an unsaved file to Cache")
