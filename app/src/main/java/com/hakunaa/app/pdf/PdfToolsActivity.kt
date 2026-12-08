@@ -7534,13 +7534,13 @@ private fun deletePagesPdf() {
                 safeUi {
                     if (!jobAlive(job) || smartOverlay == null) return@safeUi
                     smartLevelFiles = levels.map { it.file }.toMutableList()
-                    // compressSmartLevels returns ONLY smaller
-                    // levels (adaptive stronger levels included);
-                    // empty means even the strongest level could
-                    // not shrink this PDF usefully.
+                    // compressSmartLevels returns ONLY useful
+                    // levels (saving >= 5%, adaptive stronger
+                    // levels included); empty means no level
+                    // could shrink this PDF by 5% or more.
                     if (levels.isEmpty()) {
                         smartProgressBar?.visibility = View.GONE
-                        tvSmartComputing?.text = "Already optimized — even the strongest Smart settings couldn't shrink this PDF."
+                        tvSmartComputing?.text = "Already optimized — even the strongest Smart settings couldn't shrink this PDF by 5% or more."
                         return@safeUi
                     }
                     smartProgressBox?.visibility = View.GONE

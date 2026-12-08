@@ -439,27 +439,30 @@ object PdfTools {
 
     /**
      * Smart Compress — ADAPTIVE levels (user-approved design,
-     * 2026-12-08): standard five levels 200 DPI / JPEG 90%,
-     * 150 DPI / JPEG 82%, 100 DPI / JPEG 70%, 72 DPI / JPEG 60%,
-     * 72 DPI / JPEG 50%. Only levels SMALLER than the original
-     * are returned (best quality first); not-smaller candidate
-     * files are deleted and never shown.
+     * 2026-12-08): ladder 200 DPI / JPEG 90%, 150 DPI / JPEG
+     * 82%, 100 DPI / JPEG 70%, 72 DPI / JPEG 60%, 72 DPI /
+     * JPEG 50%, then stronger 72 DPI / JPEG 40%, 30%, 20%
+     * (the Custom-target ladder tail).
      *
-     * Adaptive rule: the user gets 5 useful results whenever
-     * the ladder can produce them. If any standard level is
-     * not smaller, fails, or duplicates another level's size
-     * (the common case is 200 DPI re-encoding bigger on an
-     * already-compressed PDF, leaving exactly 4 rows), the
-     * stronger levels 72 DPI / JPEG 40%, 30%, 20% (the
-     * Custom-target ladder tail) are generated one at a time
-     * to fill the list back up to 5 smaller, distinct-size
-     * rows. Stronger levels are generated ONLY when needed to
-     * fill (no wasted time/battery when all 5 standard levels
-     * already shrink distinctly), generation stops as soon as
-     * 5 useful rows exist, and the returned list never exceeds
-     * 5 rows, so the no-scroll results screen always fits.
-     * Fewer than 5 rows only when the whole ladder is exhausted
-     * (or the honest Already optimized state below).
+     * A row is USEFUL only if it saves at least 5% versus the
+     * original (and has a distinct size). Levels are generated
+     * down the ladder until 5 useful rows exist or the ladder
+     * is exhausted; only useful rows are returned (best
+     * quality first, never more than 5, so the no-scroll
+     * results screen always fits) and every non-useful
+     * candidate file is deleted and never shown. This kills
+     * the useless top row on already-compressed PDFs (e.g.
+     * input already at 150 DPI / JPEG 82%: that level saves
+     * <1% and used to parade at the top — now it is skipped
+     * and a stronger level fills the 5th row instead).
+     * Stronger levels are generated ONLY when needed to fill
+     * (no wasted time/battery when all 5 standard levels are
+     * already useful). Fewer than 5 rows only when the whole
+     * ladder is exhausted. If NO level saves 5% or more —
+     * even if a tiny 1-4% shrink exists — the result is the
+     * honest Already optimized state (empty list): a <5%
+     * saving is not a useful Smart result. (This supersedes
+     * the earlier <1% threshold.)
      */
     fun compressSmartLevels(
         input: File,
@@ -499,22 +502,28 @@ object PdfTools {
             done++
             onLevelDone?.invoke(done, total)
         }
-        // Useful rows = smaller than the original AND distinct
-        // size (duplicate sizes collapse to the best-quality
-        // level below, so they must not count toward the 5).
+        // Useful rows = saving at least 5% versus the original
+        // AND distinct size (duplicate sizes collapse to the
+        // best-quality level below, so they must not count
+        // toward the 5). Exact boundary: size*100 <= input*95
+        // means exactly-5% saving qualifies, with no integer-
+        // truncation drift.
+        fun isUseful(size: Long): Boolean = size * 100 <= inputSize * 95
         fun usefulCount(): Int {
             val sizes = HashSet<Long>()
             for (level in generated) {
-                if (level.size < inputSize) sizes.add(level.size)
+                if (isUseful(level.size)) sizes.add(level.size)
             }
             return sizes.size
         }
         for (level in standard) generateOne(level)
         // Fill up to 5 useful rows with stronger levels, one at
-        // a time, stopping as soon as 5 exist. (The old rule
-        // extended only below 3 smaller levels, so the common
-        // "200 DPI not smaller, other 4 smaller" case always
-        // showed exactly 4 results and never filled the 5th.)
+        // a time, stopping as soon as 5 exist. (Earlier rules
+        // first extended only below 3 smaller levels — always
+        // exactly 4 results — then filled to 5 smaller rows,
+        // which paraded a useless <1% top row on already-
+        // compressed PDFs. Now the fill target is 5 USEFUL
+        // rows, so weak top levels are skipped and replaced.)
         if (usefulCount() < standard.size) {
             total = standard.size + stronger.size
             for (level in stronger) {
@@ -522,26 +531,22 @@ object PdfTools {
                 generateOne(level)
             }
         }
-        // Show only smaller levels: delete every not-smaller
-        // candidate so a bigger-than-original file can never be
-        // displayed, selected, saved, or cached. Duplicate sizes
-        // collapse to the best-quality level (text-only / tiny-
-        // image PDFs produce identical copies at every level —
-        // five identical rows would be a fake result). If even
-        // the best saving is under 1%, there is no useful result:
-        // delete everything and let the caller show the honest
-        // Already optimized state instead of a <1% "result".
+        // Show only useful levels: delete every non-useful
+        // candidate (not smaller, or saving under 5%) so it can
+        // never be displayed, selected, saved, or cached.
+        // Duplicate sizes collapse to the best-quality level
+        // (text-only / tiny-image PDFs produce identical copies
+        // at every level — five identical rows would be a fake
+        // result). If no level saves 5% or more, out is empty
+        // and the caller shows the honest Already optimized
+        // state instead of a <5% "result".
         val out = mutableListOf<SmartLevel>()
         for (level in generated) {
-            if (level.size < inputSize && out.none { it.size == level.size }) {
+            if (isUseful(level.size) && out.none { it.size == level.size }) {
                 out.add(level)
             } else {
                 try { level.file.delete() } catch (_: Throwable) { }
             }
-        }
-        if (out.isNotEmpty() && out.all { it.size > inputSize * 99 / 100 }) {
-            for (level in out) try { level.file.delete() } catch (_: Throwable) { }
-            return emptyList()
         }
         return out
     }
