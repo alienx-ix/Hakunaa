@@ -7524,6 +7524,9 @@ private fun deletePagesPdf() {
                 }
                 val levels = PdfTools.compressSmartLevels(input, hakunaaCacheDir()) { done, total ->
                     safeUi {
+                        // Adaptive levels: total is 5 normally, 8
+                        // when stronger levels are needed.
+                        smartProgressBar?.max = total
                         smartProgressBar?.progress = done
                         tvSmartComputing?.text = "Computing level $done of $total…"
                     }
@@ -7531,18 +7534,19 @@ private fun deletePagesPdf() {
                 safeUi {
                     if (!jobAlive(job) || smartOverlay == null) return@safeUi
                     smartLevelFiles = levels.map { it.file }.toMutableList()
-                    if (levels.isEmpty() || levels.none { it.size < smartOriginalSize }) {
+                    // compressSmartLevels returns ONLY smaller
+                    // levels (adaptive stronger levels included);
+                    // empty means even the strongest level could
+                    // not shrink this PDF usefully.
+                    if (levels.isEmpty()) {
                         smartProgressBar?.visibility = View.GONE
                         tvSmartComputing?.text = "Already optimized — even the strongest Smart settings couldn't shrink this PDF."
                         return@safeUi
                     }
                     smartProgressBox?.visibility = View.GONE
                     for (level in levels) {
-                        val sizeText = if (level.size < smartOriginalSize) {
+                        val sizeText =
                             "${FileUtils.formatSize(level.size)} • saved ${smartSavedText(level.size)}"
-                        } else {
-                            "${FileUtils.formatSize(level.size)} • not smaller"
-                        }
                         val row = buildSmartResultRow(level.label, sizeText, level.file)
                         smartResultsBox?.addView(row)
                         smartRows.add(row)
@@ -7724,9 +7728,9 @@ private fun deletePagesPdf() {
     }
 
     private fun selectSmartRow(index: Int) {
-        // A level that is not smaller than the original is shown
-        // for honesty (all 5 levels) but can never be selected
-        // or saved — output must never be bigger than original.
+        // Defence in depth: compressSmartLevels returns only
+        // smaller levels, but a not-smaller file must never be
+        // selected or saved even if one somehow reaches here.
         val file = smartRowFiles.getOrNull(index)
         if (file != null && smartOriginalSize > 0 && file.length() >= smartOriginalSize) {
             toast("This level is not smaller than the original")
@@ -8161,10 +8165,10 @@ private fun deletePagesPdf() {
         var smartCacheMoveFailed = false
         for (f in smartLevelFiles) {
             if (!publishedUris.containsKey(f)) {
-                // A not-smaller level is shown for honesty but
-                // must never be kept: deleting it here stops a
-                // bigger-than-original file reaching Cache via
-                // Done / Close / Back.
+                // Defence in depth: only smaller levels are
+                // returned, but a not-smaller file must never be
+                // kept — deleting it here stops a bigger-than-
+                // original file reaching Cache via Done/Close/Back.
                 if (smartOriginalSize > 0 && f.length() >= smartOriginalSize) {
                     try { f.delete() } catch (_: Throwable) { }
                 } else if (!moveUnsavedToCacheOrWarn(f)) smartCacheMoveFailed = true

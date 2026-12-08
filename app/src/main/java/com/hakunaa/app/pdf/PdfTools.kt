@@ -438,54 +438,89 @@ object PdfTools {
     )
 
     /**
-     * Smart Compress — ALL FIVE levels (v0.1.149, like Image Smart):
-     * 200 DPI / JPEG 90% (Best quality), 150 DPI / JPEG 82%,
-     * 100 DPI / JPEG 70%, 72 DPI / JPEG 60%, 72 DPI / JPEG 50%
-     * (Smallest). Returns EVERY level that could be generated,
-     * best quality first — including a level that is not smaller
-     * than the original (e.g. 200 DPI on an already-compressed
-     * PDF re-encodes bigger). Such a level is shown honestly but
-     * must never be picked as Best or saved; the caller guards
-     * selection/save and deletes the rest. Only a level that
-     * genuinely fails to generate is omitted.
+     * Smart Compress — ADAPTIVE levels (user-approved design,
+     * 2026-12-08): standard five levels 200 DPI / JPEG 90%,
+     * 150 DPI / JPEG 82%, 100 DPI / JPEG 70%, 72 DPI / JPEG 60%,
+     * 72 DPI / JPEG 50%. Only levels SMALLER than the original
+     * are returned (best quality first); not-smaller candidate
+     * files are deleted and never shown.
+     *
+     * Adaptive rule: if fewer than 3 of the standard levels
+     * shrink the file (already-compressed PDF — top levels
+     * re-encode bigger), the stronger levels 72 DPI / JPEG 40%,
+     * 30%, 20% (the Custom-target ladder tail) are generated
+     * too, so the user still gets useful smaller options.
+     * Stronger levels are generated ONLY in that case (no wasted
+     * time/battery on fresh PDFs), and the returned list never
+     * exceeds 5 rows (at most 2 standard + 3 stronger), so the
+     * no-scroll results screen always fits. If even the
+     * strongest level cannot shrink the file, the list is empty
+     * and the caller shows the honest Already optimized state.
      */
     fun compressSmartLevels(
         input: File,
         outDir: File,
         onLevelDone: ((done: Int, total: Int) -> Unit)? = null
     ): List<SmartLevel> {
-        val levels = listOf(
+        val standard = listOf(
             Triple(200, 0.90f, "200 DPI • JPEG 90%"),
             Triple(150, 0.82f, "150 DPI • JPEG 82%"),
             Triple(100, 0.70f, "100 DPI • JPEG 70%"),
             Triple(72, 0.60f, "72 DPI • JPEG 60%"),
             Triple(72, 0.50f, "72 DPI • JPEG 50%")
         )
+        val stronger = listOf(
+            Triple(72, 0.40f, "72 DPI • JPEG 40%"),
+            Triple(72, 0.30f, "72 DPI • JPEG 30%"),
+            Triple(72, 0.20f, "72 DPI • JPEG 20%")
+        )
+        val inputSize = input.length()
+        val generated = mutableListOf<SmartLevel>()
+        var done = 0
+        // Progress total grows from 5 to 8 only if the adaptive
+        // stronger levels are needed; the caller resizes its
+        // progress bar from the reported total.
+        var total = standard.size
+        fun generate(levels: List<Triple<Int, Float, String>>) {
+            for ((dpi, quality, label) in levels) {
+                val candidate = File(outDir, "smart_${dpi}_${(quality * 100).toInt()}.pdf")
+                val replaced = compressSmart(input, candidate, dpi, quality)
+                if (replaced < 0 || !candidate.exists() || candidate.length() <= 0L) {
+                    try { candidate.delete() } catch (_: Throwable) { }
+                } else {
+                    generated.add(
+                        SmartLevel(dpi, quality, label, candidate, candidate.length(), replaced)
+                    )
+                }
+                done++
+                onLevelDone?.invoke(done, total)
+            }
+        }
+        generate(standard)
+        if (generated.count { it.size < inputSize } < 3) {
+            total = standard.size + stronger.size
+            generate(stronger)
+        }
+        // Show only smaller levels: delete every not-smaller
+        // candidate so a bigger-than-original file can never be
+        // displayed, selected, saved, or cached. Duplicate sizes
+        // collapse to the best-quality level (text-only / tiny-
+        // image PDFs produce identical copies at every level —
+        // five identical rows would be a fake result). If even
+        // the best saving is under 1%, there is no useful result:
+        // delete everything and let the caller show the honest
+        // Already optimized state instead of a <1% "result".
         val out = mutableListOf<SmartLevel>()
-        for ((index, triple) in levels.withIndex()) {
-            val (dpi, quality, label) = triple
-            val candidate = File(outDir, "smart_${dpi}_${(quality * 100).toInt()}.pdf")
-            val replaced = compressSmart(input, candidate, dpi, quality)
-            if (replaced < 0 || !candidate.exists()) {
-                try { candidate.delete() } catch (_: Throwable) { }
-                onLevelDone?.invoke(index + 1, levels.size)
-                continue
-            }
-            val size = candidate.length()
-            if (size > 0) {
-                // Keep every generated level so all 5 always show.
-                // A level >= the original (200 DPI on an already-
-                // compressed PDF) is shown but never Best/saved —
-                // the caller guards that. Deleting it here made the
-                // 200 DPI row silently vanish (only 4 results).
-                out.add(SmartLevel(dpi, quality, label, candidate, size, replaced))
+        for (level in generated) {
+            if (level.size < inputSize && out.none { it.size == level.size }) {
+                out.add(level)
             } else {
-                try { candidate.delete() } catch (_: Throwable) { }
+                try { level.file.delete() } catch (_: Throwable) { }
             }
-            // v0.1.194: report each finished level so the UI
-            // progress bar can advance (called on the worker
-            // thread — the caller posts it to the UI thread).
-            onLevelDone?.invoke(index + 1, levels.size)
+        }
+        if (out.isNotEmpty() && out.all { it.size > inputSize * 99 / 100 }) {
+            for (level in out) try { level.file.delete() } catch (_: Throwable) { }
+            return emptyList()
         }
         return out
     }
