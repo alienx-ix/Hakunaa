@@ -7552,22 +7552,23 @@ private fun deletePagesPdf() {
                         smartRows.add(row)
                         smartRowFiles.add(level.file)
                     }
-                    // Best label = DYNAMIC balanced rule (user
-                    // approved 2026-12-08; supersedes the v0.1.194
-                    // fixed 150 DPI • JPEG 82% preference, which
-                    // could mark a ~0%-saving row Best on an
-                    // already-compressed PDF, and would still win
-                    // with only 6% saving while a lower level
-                    // saved 60%). Best is decided per PDF from
-                    // the actual sizes: the highest-quality level
-                    // that (a) saves >= 5% vs the original AND
-                    // (b) is within 2x of the smallest shown
-                    // level. Levels are best-quality first, so
-                    // the first match is the pick; the smallest
-                    // level itself always qualifies when any
-                    // level saves >= 5%. If no level saves >= 5%
-                    // but some shrink, Best = the smallest.
-                    // Small = the smallest file.
+                    // Best label = DYNAMIC quality-first rule
+                    // (2026-12-08; supersedes v0.1.194 fixed
+                    // 150 DPI preference and the short-lived 2x
+                    // rule, which landed Best just above Small
+                    // at low 72 DPI quality because sizes drop
+                    // steeply between levels). Best is the
+                    // highest-quality 100+ DPI level that
+                    // already saves a lot — tiers 70%, then
+                    // 55%, 40%, 35% — so it never drops to
+                    // 72 DPI when a sharper level already
+                    // shrinks the file well, and never marks a
+                    // weak-saving row Best. If only 72 DPI
+                    // levels shrink the file usefully, Best is
+                    // the highest-quality one saving >= 60%,
+                    // else the balanced pick within 2x of the
+                    // smallest. If no level saves >= 5%, Best
+                    // = the smallest. Small = smallest file.
                     var smallestIdx = 0
                     for (i in levels.indices) {
                         if (levels[i].size < levels[smallestIdx].size) smallestIdx = i
@@ -7582,14 +7583,32 @@ private fun deletePagesPdf() {
                         if (levels[i].size == levels[smallestIdx].size) smallTagIdx = i
                     }
                     val smallestSize = levels[smallestIdx].size
-                    val meaningful = levels.indices.filter {
-                        levels[it].size <= smartOriginalSize * 95 / 100
-                    }
+                    fun savesAtLeast(i: Int, pct: Int): Boolean =
+                        levels[i].size <= smartOriginalSize * (100 - pct) / 100
                     var bestIdx = -1
-                    for (i in meaningful) {
-                        if (levels[i].size <= smallestSize * 2) { bestIdx = i; break }
+                    if (levels.indices.any { savesAtLeast(it, 5) }) {
+                        // Quality tiers: highest-quality 100+ DPI
+                        // level reaching each saving tier.
+                        for (tier in intArrayOf(70, 55, 40, 35)) {
+                            val hit = levels.indices.firstOrNull {
+                                levels[it].dpi >= 100 && savesAtLeast(it, tier)
+                            }
+                            if (hit != null) { bestIdx = hit; break }
+                        }
+                        if (bestIdx < 0) {
+                            // Only 72 DPI levels shrink usefully:
+                            // highest-quality one saving >= 60%,
+                            // else balanced within 2x of smallest.
+                            bestIdx = levels.indices.firstOrNull {
+                                savesAtLeast(it, 60)
+                            } ?: levels.indices.firstOrNull {
+                                savesAtLeast(it, 5) &&
+                                    levels[it].size <= smallestSize * 2
+                            } ?: smallestIdx
+                        }
+                    } else {
+                        bestIdx = smallestIdx
                     }
-                    if (bestIdx < 0) bestIdx = smallestIdx
                     addSmartTag(smartRows[bestIdx], "Best", getColor(R.color.hakunaa_blue))
                     // v0.1.260 (audit M-P5): when Best and Small
                     // land on the SAME row, the second tag used to
