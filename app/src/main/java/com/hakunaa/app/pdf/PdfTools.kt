@@ -445,17 +445,21 @@ object PdfTools {
      * are returned (best quality first); not-smaller candidate
      * files are deleted and never shown.
      *
-     * Adaptive rule: if fewer than 3 of the standard levels
-     * shrink the file (already-compressed PDF — top levels
-     * re-encode bigger), the stronger levels 72 DPI / JPEG 40%,
-     * 30%, 20% (the Custom-target ladder tail) are generated
-     * too, so the user still gets useful smaller options.
-     * Stronger levels are generated ONLY in that case (no wasted
-     * time/battery on fresh PDFs), and the returned list never
-     * exceeds 5 rows (at most 2 standard + 3 stronger), so the
-     * no-scroll results screen always fits. If even the
-     * strongest level cannot shrink the file, the list is empty
-     * and the caller shows the honest Already optimized state.
+     * Adaptive rule: the user gets 5 useful results whenever
+     * the ladder can produce them. If any standard level is
+     * not smaller, fails, or duplicates another level's size
+     * (the common case is 200 DPI re-encoding bigger on an
+     * already-compressed PDF, leaving exactly 4 rows), the
+     * stronger levels 72 DPI / JPEG 40%, 30%, 20% (the
+     * Custom-target ladder tail) are generated one at a time
+     * to fill the list back up to 5 smaller, distinct-size
+     * rows. Stronger levels are generated ONLY when needed to
+     * fill (no wasted time/battery when all 5 standard levels
+     * already shrink distinctly), generation stops as soon as
+     * 5 useful rows exist, and the returned list never exceeds
+     * 5 rows, so the no-scroll results screen always fits.
+     * Fewer than 5 rows only when the whole ladder is exhausted
+     * (or the honest Already optimized state below).
      */
     fun compressSmartLevels(
         input: File,
@@ -481,25 +485,42 @@ object PdfTools {
         // stronger levels are needed; the caller resizes its
         // progress bar from the reported total.
         var total = standard.size
-        fun generate(levels: List<Triple<Int, Float, String>>) {
-            for ((dpi, quality, label) in levels) {
-                val candidate = File(outDir, "smart_${dpi}_${(quality * 100).toInt()}.pdf")
-                val replaced = compressSmart(input, candidate, dpi, quality)
-                if (replaced < 0 || !candidate.exists() || candidate.length() <= 0L) {
-                    try { candidate.delete() } catch (_: Throwable) { }
-                } else {
-                    generated.add(
-                        SmartLevel(dpi, quality, label, candidate, candidate.length(), replaced)
-                    )
-                }
-                done++
-                onLevelDone?.invoke(done, total)
+        fun generateOne(level: Triple<Int, Float, String>) {
+            val (dpi, quality, label) = level
+            val candidate = File(outDir, "smart_${dpi}_${(quality * 100).toInt()}.pdf")
+            val replaced = compressSmart(input, candidate, dpi, quality)
+            if (replaced < 0 || !candidate.exists() || candidate.length() <= 0L) {
+                try { candidate.delete() } catch (_: Throwable) { }
+            } else {
+                generated.add(
+                    SmartLevel(dpi, quality, label, candidate, candidate.length(), replaced)
+                )
             }
+            done++
+            onLevelDone?.invoke(done, total)
         }
-        generate(standard)
-        if (generated.count { it.size < inputSize } < 3) {
+        // Useful rows = smaller than the original AND distinct
+        // size (duplicate sizes collapse to the best-quality
+        // level below, so they must not count toward the 5).
+        fun usefulCount(): Int {
+            val sizes = HashSet<Long>()
+            for (level in generated) {
+                if (level.size < inputSize) sizes.add(level.size)
+            }
+            return sizes.size
+        }
+        for (level in standard) generateOne(level)
+        // Fill up to 5 useful rows with stronger levels, one at
+        // a time, stopping as soon as 5 exist. (The old rule
+        // extended only below 3 smaller levels, so the common
+        // "200 DPI not smaller, other 4 smaller" case always
+        // showed exactly 4 results and never filled the 5th.)
+        if (usefulCount() < standard.size) {
             total = standard.size + stronger.size
-            generate(stronger)
+            for (level in stronger) {
+                if (usefulCount() >= standard.size) break
+                generateOne(level)
+            }
         }
         // Show only smaller levels: delete every not-smaller
         // candidate so a bigger-than-original file can never be
