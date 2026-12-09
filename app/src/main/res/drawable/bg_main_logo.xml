@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Profile app-card H logo tile (Main UI redesign). -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <corners android:radius="16dp"/>
+    <gradient android:startColor="#0B57D0" android:endColor="#009688" android:angle="315"/>
+</shape>
