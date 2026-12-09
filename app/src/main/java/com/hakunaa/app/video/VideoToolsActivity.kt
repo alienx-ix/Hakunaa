@@ -2780,7 +2780,8 @@ class VideoToolsActivity : AppCompatActivity() {
     private class CompressLoadingDialog(
         val dialog: Dialog,
         val progress: LinearProgressIndicator,
-        val percent: TextView
+        val percent: TextView,
+        val status: TextView
     )
 
     /** Loading popup used by Quick / Smart / Advanced / Convert /
@@ -2831,6 +2832,12 @@ class VideoToolsActivity : AppCompatActivity() {
             ).apply { topMargin = dp(8) }
         }
         val progress = LinearProgressIndicator(this).apply {
+            // Determinate pink bar on a light track, no stop dot at
+            // the end — the default theme bar looked empty with
+            // dots at both ends at low % (user screenshot).
+            setIndicatorColor(pinkDark)
+            trackColor = 0xFFF8BBD0.toInt()
+            trackStopIndicatorSize = 0
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -2872,7 +2879,7 @@ class VideoToolsActivity : AppCompatActivity() {
             ViewGroup.LayoutParams.WRAP_CONTENT
         )
         dialog.show()
-        return CompressLoadingDialog(dialog, progress, percent)
+        return CompressLoadingDialog(dialog, progress, percent, status)
     }
 
     /** (v0.1.277 V-M4): the Quick ladder can escalate past the
@@ -2926,18 +2933,22 @@ class VideoToolsActivity : AppCompatActivity() {
             loading.progress.isIndeterminate = true
             loading.percent.text = "Working…"
         }
-        // (v0.1.277 V-M2): the ladder re-uses one 0–100 scale per
-        // rung, so the bar used to reset 100% → 0% at each
-        // escalation. VideoCompressor is banned, so the Activity
-        // scales the DISPLAY only: rung r of N shows
-        // ((r*100)+p)/N, never regressing. The rung count is
-        // deterministic from quickCrf (same ladder as
-        // compressBest: user CRF, then 33, then 38,
-        // de-duplicated), and a rung change is detected by the
-        // raw % dropping — within a rung FFmpeg time is
+        // Progress must honestly track the encode actually
+        // running: 0→100 across that encode. The old display
+        // scaled by the possible rung count (((r*100)+p)/N), so
+        // when the first rung won (the common case) the result
+        // appeared at ~48% — worst and inaccurate (user report).
+        // Now each rung shows its own real 0–99%; if a stronger
+        // rung has to start, the status line says so and the bar
+        // clearly restarts for that try. Rung change is detected
+        // by the raw % dropping — within a rung FFmpeg time is
         // monotonic, so a drop over 2 points means a new rung.
+        // The rung count is deterministic from quickCrf (same
+        // ladder as compressBest: user CRF, then 33, then 38,
+        // de-duplicated).
+        val quickBaseStatus = "${quickQualityName(quickCrf)}  •  ${quickCodec.name}  •  ${quickRes.label}"
         val quickRungs = (listOf(quickCrf) + listOf(33, 38).filter { it > quickCrf }).distinct().size
-        var quickRung = 0
+        var quickRung = 1
         var quickLastRaw = -1
         var quickLastShown = 0
         // compressBest: the existing ladder — tries the user's
@@ -2949,24 +2960,26 @@ class VideoToolsActivity : AppCompatActivity() {
             onProgress = { p ->
                 runOnUiThread {
                     if (!probeUnknown) {
-                        // V-M2: scale per-rung progress (see the
-                        // rung vars above). p < 0 is passed through
-                        // unchanged (indeterminate, if the engine
-                        // ever sends it); otherwise the bar and the
-                        // notification share the same scaled value.
+                        // Real progress of the running encode,
+                        // capped at 99 until the result is ready
+                        // (onDone shows 100). p < 0 is the
+                        // indeterminate signal, passed through.
                         val shown = if (p < 0) {
-                            // Indeterminate signal, if the engine
-                            // ever sends it — pass through unchanged.
                             p
-                        } else if (quickRungs <= 1) {
-                            p.coerceIn(0, 100)
                         } else {
-                            if (quickLastRaw >= 0 && p < quickLastRaw - 2 && quickRung < quickRungs - 1) quickRung++
-                            quickLastRaw = p.coerceIn(0, 100)
-                            val scaled = ((quickRung * 100 + quickLastRaw) / quickRungs).coerceIn(0, 100)
-                            // Monotonic: a late tick from the old
-                            // rung must never pull the bar back.
-                            quickLastShown = maxOf(quickLastShown, scaled)
+                            val raw = p.coerceIn(0, 99)
+                            if (quickLastRaw >= 0 && raw < quickLastRaw - 2 && quickRung < quickRungs) {
+                                // Stronger rung started — say so
+                                // and restart the bar for this try.
+                                quickRung++
+                                quickLastShown = 0
+                                loading.status.text =
+                                    "$quickBaseStatus\nTrying a stronger setting ($quickRung of $quickRungs)…"
+                            }
+                            quickLastRaw = raw
+                            // Monotonic within a rung: a late tick
+                            // must never pull the bar back.
+                            quickLastShown = maxOf(quickLastShown, raw)
                             quickLastShown
                         }
                         updateProgressViews(loading.progress, loading.percent, shown)
@@ -2976,6 +2989,11 @@ class VideoToolsActivity : AppCompatActivity() {
             },
             onDone = { ok, note ->
                 runOnUiThread {
+                    // Progress was capped at 99 while encoding;
+                    // the result is ready now, so complete it.
+                    if (ok && !cancelled && !probeUnknown) {
+                        updateProgressViews(loading.progress, loading.percent, 100)
+                    }
                     try {
                         loading.dialog.dismiss()
                     } catch (_: Throwable) {
