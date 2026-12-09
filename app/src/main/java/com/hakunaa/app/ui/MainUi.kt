@@ -80,11 +80,16 @@ fun ovalBg(fill: Int, strokeColor: Int? = null, strokeDp: Int = 0, ctx: Context?
     }
 
 /**
- * App-original typography: no custom font anywhere in Hakunaa —
- * system Roboto (Typeface.DEFAULT / DEFAULT_BOLD), headings 18-20sp
- * bold, card names 15-16sp bold, body 14sp, secondary 13sp,
- * text #111827 / secondary #5B6472 (colors.xml). Main UI follows
- * the same scale; do not introduce fractional sizes or other weights.
+ * App-original typography, matched exactly to the tool screens:
+ * Theme.Hakunaa (Material3 Light) sets NO fontFamily, and tool
+ * screens build TextViews in code with setTypeface(null, BOLD) /
+ * default — i.e. system "sans-serif" (Roboto) regular/bold, default
+ * letter spacing, default font padding. Main UI previously differed
+ * three ways: Typeface.DEFAULT_BOLD, includeFontPadding=false
+ * (also clipped descenders in fixed-height cards), and oversized
+ * scale (28sp titles / 18sp card names vs tool 20-24 / 15-16).
+ * Now identical family + padding + scale: title 24 bold, section
+ * 18 bold, card name 16 bold, body 14, secondary 13, label 12-13.
  */
 fun Context.textView(
     text: String, sizeSp: Float, color: Int = MainColors.text, bold: Boolean = false
@@ -92,8 +97,11 @@ fun Context.textView(
     this.text = text
     textSize = sizeSp
     setTextColor(color)
-    if (bold) typeface = Typeface.DEFAULT_BOLD
-    includeFontPadding = false
+    typeface = Typeface.create(
+        "sans-serif", if (bold) Typeface.BOLD else Typeface.NORMAL
+    )
+    letterSpacing = 0f
+    includeFontPadding = true
 }
 
 fun Context.iconView(res: Int, tint: Int, sizeDp: Int): ImageView = ImageView(this).apply {
@@ -121,7 +129,7 @@ open class BubbleCard(
     private val bubbleAlpha: Int = 255
 ) : FrameLayout(context) {
 
-    private val radius = context.dpF(18f)
+    private val radius = context.dpF(20f)
     private val bubblePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = bubbleColor

@@ -182,7 +182,7 @@ class MainActivity : AppCompatActivity() {
                 )
             views.second.setTextColor(if (active) MainColors.text else MainColors.grey)
             views.second.typeface =
-                if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                Typeface.create("sans-serif", if (active) Typeface.BOLD else Typeface.NORMAL)
         }
         if (newTab == Tab.FAVORITES) refreshFavorites()
     }
@@ -257,20 +257,9 @@ class MainActivity : AppCompatActivity() {
         col.setPadding(dp(sidePad), dp(16), dp(sidePad), dp(16))
         val tall = heightDp >= 780
 
-        // Title row: "Hakunaa" + small version (test-build identification).
-        val titleRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.BOTTOM
-        }
-        titleRow.addView(textView("Hakunaa", 28f, MainColors.text, bold = true))
-        titleRow.addView(textView(
-            if (versionName.isNotBlank()) "v$versionName" else "", 12f, MainColors.grey
-        ).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { marginStart = dp(10); bottomMargin = dp(5) }
-        })
-        col.addView(titleRow)
+        // Title only (user correction: no version text on Home;
+        // version stays in Profile). 24sp bold = tool-screen scale.
+        col.addView(textView("Hakunaa", 24f, MainColors.text, bold = true))
 
         col.addView(searchPill("Search tools") { showToolSearch() })
 
@@ -317,12 +306,22 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener { openTool(tool) }
             }
             cell.addView(toolTile(tool, tileDp = tileDp, iconDp = tileDp * 2 / 3, radiusDp = 16f))
-            cell.addView(textView(tool.name, 13f, MainColors.text).apply {
+            // Uniform forced two-line labels: every cell breaks at
+            // the same point, so no label wraps awkwardly or sits
+            // on a different baseline (Merge PDF was single-line).
+            val quickLabel = when (tool.id) {
+                "compress_pdf" -> "Compress\nPDF"
+                "merge_pdf" -> "Merge\nPDF"
+                "compress_image" -> "Compress\nImage"
+                "compress_video" -> "Compress\nVideo"
+                "image_to_pdf" -> "Image to\nPDF"
+                else -> tool.name
+            }
+            cell.addView(textView(quickLabel, 13f, MainColors.text).apply {
                 gravity = Gravity.CENTER
                 maxLines = 2
-                // Reserve two lines so every label sits on the same
-                // baseline rhythm whether it wraps or not.
-                minHeight = dp(32)
+                setLineSpacing(0f, 1.05f)
+                minHeight = dp(36)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = dp(8) }
@@ -405,7 +404,7 @@ class MainActivity : AppCompatActivity() {
             )
         }
         group.addView(toolTile(tool, tileDp = 60, iconDp = 34, radiusDp = 16f))
-        group.addView(textView(tool.name, 18f, MainColors.text, bold = true).apply {
+        group.addView(textView(tool.name, 16f, MainColors.text, bold = true).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(16) }
@@ -493,7 +492,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        header.addView(textView("Favorites", 28f, MainColors.text, bold = true).apply {
+        header.addView(textView("Favorites", 24f, MainColors.text, bold = true).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
         header.addView(FrameLayout(this).apply {
@@ -674,7 +673,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun favoriteCard(tool: MainTool): BubbleCard {
-        val card = BubbleCard(this, tool.bubble, heightRatio = 1.18f)
+        val card = BubbleCard(this, tool.bubble, heightRatio = 1.42f, bubbleFraction = 0.26f, bubbleAlpha = 170)
         card.setOnClickListener { openTool(tool) }
         card.setOnLongClickListener {
             AlertDialog.Builder(this)
@@ -697,31 +696,35 @@ class MainActivity : AppCompatActivity() {
         val inner = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(6), dp(20), dp(6), dp(12))
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-            ).apply { topMargin = dp(26) }
+            )
         }
-        inner.addView(toolTile(tool, tileDp = 62, iconDp = 44, radiusDp = 16f))
-        inner.addView(textView(tool.name, 15f, MainColors.text, bold = true).apply {
+        inner.addView(toolTile(tool, tileDp = 56, iconDp = 40, radiusDp = 16f))
+        inner.addView(textView(tool.name, 14f, MainColors.text, bold = true).apply {
             gravity = Gravity.CENTER
             maxLines = 2
+            setLineSpacing(0f, 1.05f)
+            minHeight = dp(38)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(12); marginStart = dp(6); marginEnd = dp(6) }
+            ).apply { topMargin = dp(10) }
         })
         card.addView(inner)
         return card
     }
 
     private fun addFavoriteTile(): BubbleCard {
-        val card = BubbleCard(this, Color.TRANSPARENT, heightRatio = 1.18f, dashed = true)
+        val card = BubbleCard(this, Color.TRANSPARENT, heightRatio = 1.42f, dashed = true)
         card.setOnClickListener { showAddFavorite() }
         val inner = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(6), dp(24), dp(6), dp(12))
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-            ).apply { topMargin = dp(34) }
+            )
         }
         inner.addView(FrameLayout(this).apply {
             background = ovalBg(Color.parseColor("#E3EDFD"))
@@ -730,7 +733,9 @@ class MainActivity : AppCompatActivity() {
                 layoutParams = FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER)
             })
         })
-        inner.addView(textView("Add\nfavorite", 15f, MainColors.secondary).apply {
+        inner.addView(textView("Add\nfavorite", 14f, MainColors.secondary).apply {
+            setLineSpacing(0f, 1.05f)
+            minHeight = dp(38)
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -740,23 +745,130 @@ class MainActivity : AppCompatActivity() {
         return card
     }
 
-    /** Tool picker: every catalogue tool not already pinned. */
+    /**
+     * Efficient Add-favorite picker: searchable, grouped by category,
+     * original icons, tap toggles pin INSTANTLY and the picker stays
+     * open for multi-add (pinned rows show a filled star + "Pinned").
+     * Done closes; Favorites grid refreshes live behind it.
+     */
     private fun showAddFavorite() {
-        val pinned = favoriteIds().toSet()
-        val available = ToolCatalogue.tools.filter { it.id !in pinned }
-        if (available.isEmpty()) {
-            Toast.makeText(this, "All tools are already pinned", Toast.LENGTH_SHORT).show()
-            return
+        val groups = listOf(
+            "Quick tools" to listOf(
+                "compress_pdf", "merge_pdf", "compress_image",
+                "compress_video", "image_to_pdf"
+            ),
+            "Categories" to listOf(
+                "pdf_tools", "video_tools", "image_tools", "whatsapp"
+            ),
+            "More" to listOf("scanner", "files")
+        )
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(14), dp(20), dp(4))
         }
+        container.addView(textView(
+            "Tap a tool to pin or unpin it. Add as many as you like.",
+            13f, MainColors.secondary
+        ))
+        val input = EditText(this).apply {
+            hint = "Search tools"
+            textSize = 15f
+            typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+            setTextColor(MainColors.text)
+            setHintTextColor(MainColors.grey)
+            background = roundedBg(MainColors.searchBg, 24f, this@MainActivity)
+            setPadding(dp(18), dp(12), dp(18), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+        container.addView(input)
+        val listCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(430)
+            ).apply { topMargin = dp(6) }
+            addView(listCol)
+        }
+        container.addView(scroll)
+
+        fun rebuild(query: String) {
+            listCol.removeAllViews()
+            val pinned = favoriteIds().toSet()
+            var any = false
+            for ((groupName, ids) in groups) {
+                val tools = ids.mapNotNull { ToolCatalogue.byId(it) }
+                    .filter { query.isEmpty() || it.name.lowercase().contains(query) }
+                if (tools.isEmpty()) continue
+                any = true
+                listCol.addView(textView(groupName, 13f, MainColors.grey, bold = true).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(16); bottomMargin = dp(6) }
+                })
+                for (tool in tools) {
+                    val isPinned = tool.id in pinned
+                    val row = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(10), dp(8), dp(10), dp(8))
+                        background = roundedBg(
+                            if (isPinned) Color.parseColor("#FFF6DB") else Color.WHITE,
+                            16f, this@MainActivity,
+                            if (isPinned) Color.parseColor("#F5D98B") else MainColors.border
+                        )
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = dp(8) }
+                        isClickable = true
+                        isFocusable = true
+                        setOnClickListener {
+                            val idsNow = favoriteIds()
+                            if (tool.id in idsNow) idsNow.remove(tool.id)
+                            else idsNow.add(tool.id)
+                            saveFavoriteIds(idsNow)
+                            refreshFavorites()
+                            rebuild(query)
+                        }
+                    }
+                    row.addView(toolTile(tool, tileDp = 46, iconDp = 32, radiusDp = 13f))
+                    row.addView(textView(tool.name, 15f, MainColors.text, bold = true).apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                        ).apply { marginStart = dp(14) }
+                    })
+                    row.addView(textView(
+                        if (isPinned) "★ Pinned" else "＋ Pin", 13f,
+                        if (isPinned) Color.parseColor("#B26A00") else MainColors.blue,
+                        bold = true
+                    ))
+                    listCol.addView(row)
+                }
+            }
+            if (!any) {
+                listCol.addView(textView(
+                    "No tool matches \"$query\".", 14f, MainColors.secondary
+                ).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(20) }
+                })
+            }
+        }
+        rebuild("")
+        input.addTextChangedListener(object : TextWatcher {
+            override fun afterTextChanged(s: Editable?) =
+                rebuild(s?.toString()?.trim()?.lowercase().orEmpty())
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+        })
         AlertDialog.Builder(this)
             .setTitle("Add favorite")
-            .setItems(available.map { it.name }.toTypedArray()) { _, which ->
-                val ids = favoriteIds()
-                ids.add(available[which].id)
-                saveFavoriteIds(ids)
-                refreshFavorites()
-            }
-            .setNegativeButton("Cancel", null)
+            .setView(container)
+            .setPositiveButton("Done", null)
             .show()
     }
 
@@ -766,7 +878,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun buildProfile(): View {
         val col = pageColumn()
-        col.addView(textView("Profile", 28f, MainColors.text, bold = true))
+        col.addView(textView("Profile", 24f, MainColors.text, bold = true))
 
         // App card: H logo, name, real version, on-device pill.
         val appCard = BubbleCard(this, Color.parseColor("#EDF3FE"), heightRatio = 0.34f)
@@ -1180,8 +1292,8 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(dp(58), dp(58)).apply {
                 topMargin = -dp(19)
             }
-            addView(iconView(R.drawable.ic_scanner, Color.WHITE, 28).apply {
-                layoutParams = FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER)
+            addView(iconView(R.drawable.ic_main_scanner, Color.WHITE, 30).apply {
+                layoutParams = FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER)
             })
         })
         cell.addView(textView("Scanner", 12f, MainColors.sky, bold = true).apply {
