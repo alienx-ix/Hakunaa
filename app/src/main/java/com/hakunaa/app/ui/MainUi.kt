@@ -662,9 +662,20 @@ fun Context.buildMainBottomNav(
 ): MainBottomNav {
     val items = mutableMapOf<MainNavTab, Pair<FrameLayout, TextView>>()
 
+    // One icon family for every tab: inactive = outline, active =
+    // filled, same 24dp size/optical weight (user correction:
+    // Favorites star outline clashed with filled Home/Files/Profile).
+    val navIcons = mapOf(
+        MainNavTab.HOME to (R.drawable.ic_main_home_outline to R.drawable.ic_main_home),
+        MainNavTab.FAVORITES to (R.drawable.ic_main_star_outline to R.drawable.ic_main_star),
+        MainNavTab.FILES to (R.drawable.ic_main_folder_outline to R.drawable.ic_main_folder),
+        MainNavTab.PROFILE to (R.drawable.ic_main_person_outline to R.drawable.ic_main_person)
+    )
+
     fun navItem(
-        tabKey: MainNavTab, icon: Int, label: String, onTap: () -> Unit
+        tabKey: MainNavTab, label: String, onTap: () -> Unit
     ): LinearLayout {
+        val icon = navIcons.getValue(tabKey).first
         val cell = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -747,11 +758,11 @@ fun Context.buildMainBottomNav(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
         )
     }
-    row.addView(navItem(MainNavTab.HOME, R.drawable.ic_main_home, "Home", onHome))
-    row.addView(navItem(MainNavTab.FAVORITES, R.drawable.ic_main_star_outline, "Favorites", onFavorites))
+    row.addView(navItem(MainNavTab.HOME, "Home", onHome))
+    row.addView(navItem(MainNavTab.FAVORITES, "Favorites", onFavorites))
     row.addView(scannerItem())
-    row.addView(navItem(MainNavTab.FILES, R.drawable.ic_folder, "Files", onFiles))
-    row.addView(navItem(MainNavTab.PROFILE, R.drawable.ic_main_person, "Profile", onProfile))
+    row.addView(navItem(MainNavTab.FILES, "Files", onFiles))
+    row.addView(navItem(MainNavTab.PROFILE, "Profile", onProfile))
     nav.addView(row)
 
     fun setActive(activeTab: MainNavTab) {
@@ -760,12 +771,8 @@ fun Context.buildMainBottomNav(
             views.first.background =
                 if (isActive) roundedBg(MainColors.activePill, 15f, this) else null
             val icon = views.first.getChildAt(0) as? ImageView
-            if (t == MainNavTab.FAVORITES) {
-                icon?.setImageResource(
-                    if (isActive) R.drawable.ic_main_star
-                    else R.drawable.ic_main_star_outline
-                )
-            }
+            val pair = navIcons.getValue(t)
+            icon?.setImageResource(if (isActive) pair.second else pair.first)
             icon?.imageTintList = ColorStateList.valueOf(
                 if (isActive) MainColors.text else MainColors.grey
             )

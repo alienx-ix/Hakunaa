@@ -199,6 +199,11 @@ class MainActivity : AppCompatActivity() {
     // ------------------------------------------------------------------
 
     private fun openTool(tool: MainTool) {
+        // Recent-tool tracking (UI state only): feeds Favorites
+        // "Suggested tools" so the tools the user actually opened
+        // most recently are easiest to pin. Category boxes are not
+        // tools, so they are not recorded.
+        if (tool.direct) recordRecentTool(tool.id)
         // Quick-pick / Favorites / search tools open DIRECTLY: the
         // tool id rides along and the receiving activity routes to
         // that tool's existing entry instead of its category menu.
@@ -249,6 +254,10 @@ class MainActivity : AppCompatActivity() {
     private fun pageScroll(content: LinearLayout): ScrollView = ScrollView(this).apply {
         setBackgroundColor(Color.WHITE)
         isFillViewport = true
+        // No visible scrollbar bar on Main UI pages (user correction).
+        isVerticalScrollBarEnabled = false
+        isHorizontalScrollBarEnabled = false
+        scrollBarStyle = View.SCROLLBARS_INSIDE_OVERLAY
         layoutParams = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
         )
@@ -703,6 +712,40 @@ class MainActivity : AppCompatActivity() {
         prefs.edit().putString(KEY_FAVORITES, ids.joinToString(",")).apply()
     }
 
+    /**
+     * Recent tool opens, newest first: "id:timestamp" pairs in
+     * SharedPreferences (UI state only). Re-opening a tool moves it
+     * to the front with a fresh timestamp; capped at 20 entries.
+     */
+    private fun recordRecentTool(id: String) {
+        val now = System.currentTimeMillis()
+        val entries = recentToolEntries()
+            .filter { it.first != id }
+            .toMutableList()
+        entries.add(0, id to now)
+        prefs.edit().putString(
+            KEY_RECENT_TOOLS,
+            entries.take(20).joinToString(",") { "${it.first}:${it.second}" }
+        ).apply()
+    }
+
+    private fun recentToolEntries(): List<Pair<String, Long>> {
+        val raw = prefs.getString(KEY_RECENT_TOOLS, "") ?: ""
+        return raw.split(",").mapNotNull { part ->
+            val sep = part.lastIndexOf(':')
+            if (sep <= 0) null
+            else {
+                val id = part.substring(0, sep)
+                val ts = part.substring(sep + 1).toLongOrNull()
+                if (ts == null || ToolCatalogue.byId(id) == null) null else id to ts
+            }
+        }.sortedByDescending { it.second }
+    }
+
+    /** Most recently opened tools, newest first. */
+    private fun recentTools(): List<MainTool> =
+        recentToolEntries().mapNotNull { ToolCatalogue.byId(it.first) }
+
     private fun buildFavorites(): View {
         val col = pageColumn()
 
@@ -939,16 +982,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Suggested tools under the pinned grid: unpinned quick tools
-     * with one-tap Pin. Fills the page when few tools are pinned
-     * (instead of a dead white pool) and makes adding efficient.
+     * Suggested tools under the pinned grid: the user's MOST
+     * RECENTLY opened unpinned tools first (easy pin), then popular
+     * tools fill the rest. One-tap Pin on each row. Fills the page
+     * when few tools are pinned (instead of a dead white pool).
      * Hidden while filtering or when everything is already pinned.
      */
     private fun refreshFavoriteSuggestions(ids: List<String>, query: String) {
         if (!::favoritesSuggestions.isInitialized) return
         favoritesSuggestions.removeAllViews()
         if (query.isNotEmpty()) return
-        val suggested = ToolCatalogue.quickPick.filter { it.id !in ids }
+        val recent = recentTools().filter { it.id !in ids }
+        val popular = (ToolCatalogue.quickPick +
+            ToolCatalogue.searchable.sortedBy { it.rank })
+            .distinctBy { it.id }
+            .filter { it.id !in ids && it !in recent }
+        val suggested = (recent + popular).take(5)
         if (suggested.isEmpty()) return
         favoritesSuggestions.addView(textView(
             "Suggested tools", 18f, MainColors.text, bold = true
@@ -1017,12 +1066,21 @@ class MainActivity : AppCompatActivity() {
                 .show()
             true
         }
-        // Gold star, top-left; chevron top-right.
-        card.addView(iconView(R.drawable.ic_main_star, MainColors.star, 17).apply {
-            layoutParams = FrameLayout.LayoutParams(dp(17), dp(17), Gravity.TOP or Gravity.START)
-                .apply { topMargin = dp(10); marginStart = dp(10) }
+        // Premium star badge, top-RIGHT: gold star centred in a soft
+        // amber circle with a fine gold ring. No chevron on pinned
+        // cards (user correction) — the badge is the only corner mark.
+        card.addView(FrameLayout(this).apply {
+            background = ovalBg(
+                Color.parseColor("#FFF3D6"),
+                Color.parseColor("#F5D98B"), 1, this@MainActivity
+            )
+            elevation = dp(2).toFloat()
+            layoutParams = FrameLayout.LayoutParams(dp(28), dp(28), Gravity.TOP or Gravity.END)
+                .apply { topMargin = dp(10); marginEnd = dp(10) }
+            addView(iconView(R.drawable.ic_main_star, MainColors.star, 16).apply {
+                layoutParams = FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER)
+            })
         })
-        card.addView(chevron())
         val inner = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -1125,6 +1183,10 @@ class MainActivity : AppCompatActivity() {
 
         val listCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val scroll = ScrollView(this).apply {
+            // No black scrollbar bar on the right edge (user screenshot).
+            isVerticalScrollBarEnabled = false
+            isHorizontalScrollBarEnabled = false
+            scrollBarStyle = View.SCROLLBARS_INSIDE_OVERLAY
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(440)
             ).apply { topMargin = dp(8) }
@@ -1589,6 +1651,7 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val PREFS = "hakunaa_main"
         private const val KEY_FAVORITES = "favorite_tool_ids"
+        private const val KEY_RECENT_TOOLS = "recent_tool_opens"
         private const val KEY_THEME = "theme_choice"
     }
 }
