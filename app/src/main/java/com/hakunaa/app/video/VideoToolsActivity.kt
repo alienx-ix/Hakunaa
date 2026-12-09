@@ -337,11 +337,50 @@ class VideoToolsActivity : AppCompatActivity() {
         // with no category menu in between. Skipped on rotation so
         // a recreated activity never reopens the picker. Back /
         // Leave from the tool lands on this menu, as before.
-        if (savedInstanceState == null &&
-            intent.getStringExtra(EXTRA_OPEN_TOOL) == "compress_video"
-        ) {
-            resetQuickDefaults()
-            pickVideoThen { showCompressScreen(0) }
+        if (savedInstanceState == null) {
+            // Same entries the menu cards run (defaults reset +
+            // picker + tool screen), one per catalogue tool.
+            when (intent.getStringExtra(EXTRA_OPEN_TOOL)) {
+                "compress_video" -> {
+                    resetQuickDefaults()
+                    pickVideoThen { showCompressScreen(0) }
+                }
+                "video_smart" -> {
+                    resetSmartDefaults()
+                    pickVideoThen { showCompressScreen(1) }
+                }
+                "video_multi" -> {
+                    recycleAllMultiThumbs()
+                    synchronized(multiItems) { multiItems.clear() }
+                    resetMultiDefaults()
+                    pickMultiThen { showMultiListScreen() }
+                }
+                "video_advanced" -> {
+                    resetAdvancedDefaults()
+                    pickVideoThen { showCompressScreen(2) }
+                }
+                "video_convert" -> {
+                    resetConvertDefaults()
+                    pickVideoThen { showConvertScreen() }
+                }
+                "video_rotate" -> {
+                    resetRotateDefaults()
+                    pickVideoThen { showRotateScreen() }
+                }
+                "video_audio" -> {
+                    resetAudioDefaults()
+                    pickVideoThen { showAudioScreen() }
+                }
+                "video_cutter" -> pickVideoThen { showCutterScreen() }
+                "video_thumb" -> {
+                    resetThumbDefaults()
+                    pickVideoThen { showThumbnailScreen() }
+                }
+                "video_crop" -> {
+                    resetCropDefaults()
+                    pickVideoThen { showCropScreen() }
+                }
+            }
         }
 
         // System Back inside a video tool asks "Leave?" first

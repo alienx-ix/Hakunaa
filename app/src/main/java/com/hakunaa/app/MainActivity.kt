@@ -37,6 +37,7 @@ import com.hakunaa.app.ui.MainColors
 import com.hakunaa.app.ui.MainNavTab
 import com.hakunaa.app.ui.MainTool
 import com.hakunaa.app.ui.ToolCatalogue
+import com.hakunaa.app.ui.ToolSearch
 import com.hakunaa.app.ui.buildMainBottomNav
 import com.hakunaa.app.ui.chevron
 import com.hakunaa.app.ui.dp
@@ -70,10 +71,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var favoritesSuggestions: LinearLayout
     private lateinit var favoritesHint: TextView
     private lateinit var bottomNav: MainBottomNav
-    // Dedicated full-screen search overlay (professional fix): it
-    // sits ON TOP of Home, which is never hidden or rebuilt, so
-    // closing search restores Home exactly as it was (scroll too).
-    private lateinit var searchOverlay: View
+    // Dropdown search (user direction): tapping the Home search bar
+    // opens a compact dropdown panel UNDER the bar with the 3-5
+    // most related tools; Home stays visible behind/below it and
+    // is never hidden or rebuilt. Tap outside / Back / clear closes.
+    private lateinit var searchScrim: View
+    private lateinit var searchDropdown: LinearLayout
     private lateinit var searchInput: EditText
     private lateinit var searchClear: View
     private lateinit var searchResults: LinearLayout
@@ -147,10 +150,6 @@ class MainActivity : AppCompatActivity() {
             onProfile = { showTab(Tab.PROFILE) }
         )
         shell.addView(bottomNav.view)
-        // Search overlay above everything (incl. bottom nav), like
-        // a dedicated search screen; hidden until search is tapped.
-        searchOverlay = buildSearchOverlay()
-        root.addView(searchOverlay)
         showTab(tabFromIntent(intent))
 
         // Cache cycle (v0.1.249, off-thread since 2026-12-06): delete
@@ -187,8 +186,8 @@ class MainActivity : AppCompatActivity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         when {
-            // Back first closes the search screen; Home underneath
-            // was never touched, so it reappears exactly as left.
+            // Back first closes the search dropdown; Home
+            // underneath was never touched.
             searchOpen -> closeSearch()
             tab != Tab.HOME -> showTab(Tab.HOME)
             else -> super.onBackPressed()
@@ -221,6 +220,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showTab(newTab: Tab) {
+        if (searchOpen) closeSearch()
         tab = newTab
         homePage.visibility = if (newTab == Tab.HOME) View.VISIBLE else View.GONE
         favoritesPage.visibility = if (newTab == Tab.FAVORITES) View.VISIBLE else View.GONE
@@ -411,7 +411,48 @@ class MainActivity : AppCompatActivity() {
         // a comfortable margin above the nav (clear of the raised
         // Scanner circle) instead of a dead white pool.
         homeSections.addView(homeSpacer(minDp = 20, weight = 0.85f))
-        return pageScroll(col)
+
+        // Dropdown search layers above the Home scroll: a
+        // transparent scrim (tap outside closes; Home stays fully
+        // visible) and the results panel anchored under the
+        // search bar (title ~40dp + gap 16 + bar 54 + gap 8).
+        val frame = FrameLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        frame.addView(pageScroll(col))
+        searchScrim = View(this).apply {
+            visibility = View.GONE
+            isClickable = true
+            setOnClickListener { closeSearch() }
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        frame.addView(searchScrim)
+        searchResults = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        searchDropdown = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            background = roundedBg(Color.WHITE, 20f, this@MainActivity, MainColors.border)
+            elevation = dp(12).toFloat()
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(134)
+                marginStart = dp(sidePad)
+                marginEnd = dp(sidePad)
+            }
+            addView(searchResults)
+        }
+        frame.addView(searchDropdown)
+        return frame
     }
 
     /**
@@ -461,73 +502,26 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ------------------------------------------------------------------
-    // Search screen (professional fix): a dedicated full-screen
-    // overlay ON TOP of Home — back arrow, autofocused field, live
-    // results, tap opens the tool directly. Home is never hidden,
-    // cleared or rebuilt underneath (the old in-Home search hid
-    // Quick pick + Categories and only restored them on exit), so
-    // back/close returns to Home instantly, exactly as left,
-    // scroll position included.
+    // Dropdown search (user direction): tap the Home search bar and
+    // a compact dropdown opens UNDER it with the 3-5 most related
+    // tools (smart analysis in ToolSearch — synonyms, category
+    // words, partial/typo tolerant). Home stays visible behind and
+    // below the panel; tap a result and the tool opens directly.
+    // Tap outside, Back, or clear closes the dropdown.
     // ------------------------------------------------------------------
 
-    /** Home search pill: looks like a field, opens the search screen. */
+    /** Home search bar: a real field; focus opens the dropdown. */
     private fun buildHomeSearchBar(): LinearLayout {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = roundedBg(MainColors.searchBg, 26f, this@MainActivity)
-            setPadding(dp(18), 0, dp(18), 0)
+            setPadding(dp(18), 0, dp(10), 0)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(54)
             ).apply { topMargin = dp(16) }
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { openSearch() }
         }
         row.addView(iconView(R.drawable.ic_main_search, MainColors.grey, 22))
-        row.addView(textView("Search tools", 15f, MainColors.grey).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { marginStart = dp(12) }
-        })
-        return row
-    }
-
-    private fun buildSearchOverlay(): View {
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.WHITE)
-            visibility = View.GONE
-            isClickable = true // consume taps: nothing falls through to Home
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        }
-        // Top bar: back arrow + search field (autofocus on open).
-        val topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), dp(10), dp(16), dp(10))
-        }
-        topBar.addView(FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
-            isClickable = true
-            isFocusable = true
-            contentDescription = "Back"
-            addView(iconView(R.drawable.ic_main_back, MainColors.text, 24).apply {
-                layoutParams = FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER)
-            })
-            setOnClickListener { closeSearch() }
-        })
-        val fieldRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = roundedBg(MainColors.searchBg, 26f, this@MainActivity)
-            setPadding(dp(18), 0, dp(10), 0)
-            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f)
-                .apply { marginStart = dp(4) }
-        }
-        fieldRow.addView(iconView(R.drawable.ic_main_search, MainColors.grey, 22))
         searchInput = EditText(this).apply {
             hint = "Search tools"
             textSize = 15f
@@ -539,27 +533,33 @@ class MainActivity : AppCompatActivity() {
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 .apply { marginStart = dp(12) }
+            setOnFocusChangeListener { _, hasFocus ->
+                if (hasFocus) openSearch()
+            }
+            setOnClickListener { openSearch() }
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEARCH) {
-                    // Open the top match directly.
-                    val q = text?.toString()?.trim()?.lowercase().orEmpty()
-                    val first = searchMatches(q).firstOrNull()
+                    val first = ToolSearch.search(
+                        text?.toString().orEmpty(), limit = 5
+                    ).firstOrNull()
                     if (first != null) openFromSearch(first)
                     true
                 } else false
             }
             addTextChangedListener(object : TextWatcher {
                 override fun afterTextChanged(s: Editable?) {
-                    val q = s?.toString()?.trim()?.lowercase().orEmpty()
-                    searchClear.visibility = if (q.isEmpty()) View.GONE else View.VISIBLE
-                    refreshSearchResults(q)
+                    val q = s?.toString().orEmpty()
+                    if (::searchClear.isInitialized) {
+                        searchClear.visibility =
+                            if (q.isBlank()) View.GONE else View.VISIBLE
+                    }
+                    if (searchOpen) refreshSearchResults(q)
                 }
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
             })
         }
-        fieldRow.addView(searchInput)
-        // Clear (x) — clears the query, stays on the search screen.
+        row.addView(searchInput)
         searchClear = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
             visibility = View.GONE
@@ -573,104 +573,71 @@ class MainActivity : AppCompatActivity() {
                     Gravity.CENTER
                 )
             })
-            setOnClickListener { searchInput.setText("") }
+            setOnClickListener {
+                searchInput.setText("")
+                refreshSearchResults("")
+            }
         }
-        fieldRow.addView(searchClear)
-        topBar.addView(fieldRow)
-        col.addView(topBar)
-
-        searchResults = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(4), dp(20), dp(20))
-        }
-        col.addView(ScrollView(this).apply {
-            setBackgroundColor(Color.WHITE)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
-            )
-            addView(searchResults)
-        })
-        return col
+        row.addView(searchClear)
+        return row
     }
 
     private fun openSearch() {
+        if (searchOpen) return
         searchOpen = true
-        searchOverlay.visibility = View.VISIBLE
-        refreshSearchResults(searchInput.text?.toString()?.trim()?.lowercase().orEmpty())
-        searchInput.requestFocus()
-        searchInput.post {
-            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-            imm?.showSoftInput(searchInput, InputMethodManager.SHOW_IMPLICIT)
-        }
+        searchScrim.visibility = View.VISIBLE
+        searchDropdown.visibility = View.VISIBLE
+        refreshSearchResults(searchInput.text?.toString().orEmpty())
     }
 
     private fun closeSearch() {
+        if (!searchOpen) return
         searchOpen = false
-        searchOverlay.visibility = View.GONE
-        searchInput.setText("")
-        searchClear.visibility = View.GONE
-        searchInput.clearFocus()
-        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-        imm?.hideSoftInputFromWindow(searchInput.windowToken, 0)
-        // Home underneath was never touched: exact state restored.
+        if (::searchScrim.isInitialized) searchScrim.visibility = View.GONE
+        if (::searchDropdown.isInitialized) searchDropdown.visibility = View.GONE
+        if (::searchInput.isInitialized) {
+            searchInput.setText("")
+            searchInput.clearFocus()
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.hideSoftInputFromWindow(searchInput.windowToken, 0)
+        }
+        if (::searchClear.isInitialized) searchClear.visibility = View.GONE
+        // Home underneath was never touched: exact state kept.
     }
 
-    /** Tap a result: close search first so Back from the tool lands on Home. */
+    /** Tap a result: close the dropdown, open the tool directly. */
     private fun openFromSearch(tool: MainTool) {
         closeSearch()
         openTool(tool)
     }
 
-    private fun searchMatches(query: String): List<MainTool> =
-        if (query.isEmpty()) ToolCatalogue.tools
-        else ToolCatalogue.tools.filter {
-            it.name.lowercase().contains(query) ||
-                toolCategoryLabel(it).lowercase().contains(query)
-        }
-
     /** Category label shown under a tool name in search results. */
-    private fun toolCategoryLabel(tool: MainTool): String = when (tool.id) {
-        "compress_pdf", "merge_pdf", "image_to_pdf" -> "PDF tool"
-        "compress_image" -> "Image tool"
-        "compress_video" -> "Video tool"
-        "pdf_tools", "video_tools", "image_tools", "whatsapp" -> "Category"
-        "scanner" -> "Scanner"
-        "files" -> "Your files"
-        else -> "Tool"
-    }
-
-    private fun searchSectionTitle(text: String): TextView =
-        textView(text, 13f, MainColors.grey, bold = true).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(18); bottomMargin = dp(10) }
-        }
+    private fun toolCategoryLabel(tool: MainTool): String = tool.category
 
     private fun searchToolRow(tool: MainTool): LinearLayout {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = roundedBg(Color.WHITE, 16f, this@MainActivity, MainColors.border)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(10) }
+            setPadding(dp(10), dp(8), dp(10), dp(8))
             isClickable = true
             isFocusable = true
             setOnClickListener { openFromSearch(tool) }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
         }
-        row.addView(toolTile(tool, tileDp = 48, iconDp = 34, radiusDp = 14f))
+        row.addView(toolTile(tool, tileDp = 44, iconDp = 32, radiusDp = 13f))
         val texts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-            ).apply { marginStart = dp(14) }
+            ).apply { marginStart = dp(12) }
         }
         texts.addView(textView(tool.name, 15f, MainColors.text, bold = true))
         texts.addView(textView(toolCategoryLabel(tool), 13f, MainColors.secondary).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(2) }
+            ).apply { topMargin = dp(1) }
         })
         row.addView(texts)
         row.addView(iconView(
@@ -679,40 +646,47 @@ class MainActivity : AppCompatActivity() {
         return row
     }
 
+    /**
+     * Dropdown content: empty query -> pinned tools first, then the
+     * most-used tools (5 rows max); a query -> the 3-5 most related
+     * tools from smart analysis; no match -> honest message with
+     * example searches. Home remains visible below the panel.
+     */
     private fun refreshSearchResults(query: String) {
         if (!::searchResults.isInitialized) return
         searchResults.removeAllViews()
-        if (query.isEmpty()) {
-            // Suggestions: pinned tools first (the user's own quick
-            // access), then Quick tools, Categories and More — the
-            // full catalogue, grouped like the Add-favorite picker.
+        val q = query.trim()
+        if (q.isEmpty()) {
             val pinned = favoriteIds().mapNotNull { ToolCatalogue.byId(it) }
-            if (pinned.isNotEmpty()) {
-                searchResults.addView(searchSectionTitle("Pinned"))
-                for (tool in pinned) searchResults.addView(searchToolRow(tool))
-            }
-            val groups = listOf(
-                "Quick tools" to ToolCatalogue.quickPick,
-                "Categories" to listOf("pdf_tools", "video_tools", "image_tools", "whatsapp")
-                    .mapNotNull { ToolCatalogue.byId(it) },
-                "More" to listOf("scanner", "files").mapNotNull { ToolCatalogue.byId(it) }
-            )
-            for ((groupName, tools) in groups) {
-                searchResults.addView(searchSectionTitle(groupName))
-                for (tool in tools) searchResults.addView(searchToolRow(tool))
-            }
+                .filter { it.direct }
+            val suggestions = (pinned + ToolSearch.search("", limit = 5))
+                .distinctBy { it.id }.take(5)
+            searchResults.addView(textView(
+                if (pinned.isNotEmpty()) "Pinned & popular" else "Popular tools",
+                12f, MainColors.grey, bold = true
+            ).apply { setPadding(dp(10), dp(6), dp(10), dp(4)) })
+            for (tool in suggestions) searchResults.addView(searchToolRow(tool))
             return
         }
-        val matches = searchMatches(query)
-        searchResults.addView(searchSectionTitle("Results"))
+        val matches = ToolSearch.search(q, limit = 5)
         if (matches.isEmpty()) {
             searchResults.addView(textView(
-                "No tool matches \"$query\". Try \"compress\", \"merge\" or \"scan\".",
+                "No tool matches \"$q\".\nTry \"compress\", \"merge\" or \"scan\".",
                 14f, MainColors.secondary
-            ).apply { setPadding(0, dp(8), 0, dp(8)) })
+            ).apply { setPadding(dp(10), dp(12), dp(10), dp(12)) })
             return
         }
-        for (tool in matches) searchResults.addView(searchToolRow(tool))
+        for ((index, tool) in matches.withIndex()) {
+            if (index > 0) {
+                searchResults.addView(View(this).apply {
+                    setBackgroundColor(Color.parseColor("#EEF2F7"))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(1)
+                    ).apply { marginStart = dp(66); marginEnd = dp(10) }
+                })
+            }
+            searchResults.addView(searchToolRow(tool))
+        }
     }
 
     // ------------------------------------------------------------------
@@ -903,8 +877,10 @@ class MainActivity : AppCompatActivity() {
         val ids = favoriteIds()
         val query = if (::favoritesSearch.isInitialized)
             favoritesSearch.text?.toString()?.trim()?.lowercase().orEmpty() else ""
-        val pinned = ids.mapNotNull { ToolCatalogue.byId(it) }
-            .filter { query.isEmpty() || it.name.lowercase().contains(query) }
+        val pinnedAll = ids.mapNotNull { ToolCatalogue.byId(it) }
+        val pinned = if (query.isEmpty()) pinnedAll
+            else ToolSearch.search(query, limit = 50)
+                .filter { it.id in ids }
         favoritesCount.text = when (ids.size) {
             0 -> ""
             1 -> "1 tool"
@@ -1100,125 +1076,187 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Efficient Add-favorite picker: searchable, grouped by category,
-     * original icons, tap toggles pin INSTANTLY and the picker stays
-     * open for multi-add (pinned rows show a filled star + "Pinned").
-     * Done closes; Favorites grid refreshes live behind it.
+     * Add favorite, category-first (user direction): the picker
+     * opens on just the categories — PDF / Video / Image /
+     * WhatsApp (+ More: Scanner, Files). Press a category and ALL
+     * its tools list with a pin toggle on each; pin/unpin as many
+     * as you like right there, back returns to the categories,
+     * Done closes. The pinned grid refreshes live behind it.
      */
     private fun showAddFavorite() {
-        val groups = listOf(
-            "Quick tools" to listOf(
-                "compress_pdf", "merge_pdf", "compress_image",
-                "compress_video", "image_to_pdf"
-            ),
-            "Categories" to listOf(
-                "pdf_tools", "video_tools", "image_tools", "whatsapp"
-            ),
-            "More" to listOf("scanner", "files")
+        val categories = listOf(
+            Triple("PDF Tools", "PDF tool", "pdf_tools"),
+            Triple("Video Tools", "Video tool", "video_tools"),
+            Triple("Image Tools", "Image tool", "image_tools"),
+            Triple("WhatsApp Optimize", "WhatsApp", "whatsapp"),
+            Triple("More", "More", "more")
         )
+        var openCategory: Triple<String, String, String>? = null
+
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(14), dp(20), dp(4))
+            setPadding(dp(20), dp(10), dp(20), dp(4))
         }
-        container.addView(textView(
-            "Tap a tool to pin or unpin it. Add as many as you like.",
-            13f, MainColors.secondary
-        ))
-        val input = EditText(this).apply {
-            hint = "Search tools"
-            textSize = 15f
-            typeface = Typeface.create("sans-serif", Typeface.NORMAL)
-            setTextColor(MainColors.text)
-            setHintTextColor(MainColors.grey)
-            background = roundedBg(MainColors.searchBg, 24f, this@MainActivity)
-            setPadding(dp(18), dp(12), dp(18), dp(12))
+        // Header row: back arrow (in a category) + title text.
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val backBtn = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Back to categories"
+            addView(iconView(R.drawable.ic_main_back, MainColors.text, 22).apply {
+                layoutParams = FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER)
+            })
+        }
+        val headerText = textView(
+            "Choose a category", 14f, MainColors.secondary
+        ).apply {
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(12) }
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
         }
-        container.addView(input)
+        headerRow.addView(backBtn)
+        headerRow.addView(headerText)
+        container.addView(headerRow)
+
         val listCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val scroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(430)
-            ).apply { topMargin = dp(6) }
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(440)
+            ).apply { topMargin = dp(8) }
             addView(listCol)
         }
         container.addView(scroll)
 
-        fun rebuild(query: String) {
+        fun toolRow(tool: MainTool, rebuild: () -> Unit): LinearLayout {
+            val isPinned = tool.id in favoriteIds()
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                background = roundedBg(
+                    if (isPinned) Color.parseColor("#FFF6DB") else Color.WHITE,
+                    16f, this@MainActivity,
+                    if (isPinned) Color.parseColor("#F5D98B") else MainColors.border
+                )
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    val idsNow = favoriteIds()
+                    if (tool.id in idsNow) idsNow.remove(tool.id)
+                    else idsNow.add(tool.id)
+                    saveFavoriteIds(idsNow)
+                    refreshFavorites()
+                    rebuild()
+                }
+            }
+            row.addView(toolTile(tool, tileDp = 46, iconDp = 32, radiusDp = 13f))
+            val texts = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                ).apply { marginStart = dp(14) }
+            }
+            texts.addView(textView(tool.name, 15f, MainColors.text, bold = true))
+            texts.addView(textView(tool.category, 13f, MainColors.secondary).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(1) }
+            })
+            row.addView(texts)
+            row.addView(textView(
+                if (isPinned) "★ Pinned" else "＋ Pin", 13f,
+                if (isPinned) Color.parseColor("#B26A00") else MainColors.blue,
+                bold = true
+            ))
+            return row
+        }
+
+        fun rebuild() {
             listCol.removeAllViews()
-            val pinned = favoriteIds().toSet()
-            var any = false
-            for ((groupName, ids) in groups) {
-                val tools = ids.mapNotNull { ToolCatalogue.byId(it) }
-                    .filter { query.isEmpty() || it.name.lowercase().contains(query) }
-                if (tools.isEmpty()) continue
-                any = true
-                listCol.addView(textView(groupName, 13f, MainColors.grey, bold = true).apply {
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { topMargin = dp(16); bottomMargin = dp(6) }
-                })
-                for (tool in tools) {
-                    val isPinned = tool.id in pinned
+            val cat = openCategory
+            if (cat == null) {
+                backBtn.visibility = View.GONE
+                headerText.text = "Choose a category, then pin its tools."
+                val pinned = favoriteIds().toSet()
+                for ((title, category, catId) in categories) {
+                    val tools = if (category == "More")
+                        ToolCatalogue.searchable.filter {
+                            it.category == "Scanner" || it.category == "Files"
+                        }
+                    else ToolCatalogue.toolsInCategory(category)
+                    val pinnedCount = tools.count { it.id in pinned }
+                    val catTool = ToolCatalogue.byId(catId)
                     val row = LinearLayout(this).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
-                        setPadding(dp(10), dp(8), dp(10), dp(8))
+                        setPadding(dp(12), dp(12), dp(12), dp(12))
                         background = roundedBg(
-                            if (isPinned) Color.parseColor("#FFF6DB") else Color.WHITE,
-                            16f, this@MainActivity,
-                            if (isPinned) Color.parseColor("#F5D98B") else MainColors.border
+                            Color.WHITE, 16f, this@MainActivity, MainColors.border
                         )
                         layoutParams = LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.WRAP_CONTENT
-                        ).apply { bottomMargin = dp(8) }
+                        ).apply { bottomMargin = dp(10) }
                         isClickable = true
                         isFocusable = true
                         setOnClickListener {
-                            val idsNow = favoriteIds()
-                            if (tool.id in idsNow) idsNow.remove(tool.id)
-                            else idsNow.add(tool.id)
-                            saveFavoriteIds(idsNow)
-                            refreshFavorites()
-                            rebuild(query)
+                            openCategory = Triple(title, category, catId)
+                            rebuild()
+                            scroll.scrollTo(0, 0)
                         }
                     }
-                    row.addView(toolTile(tool, tileDp = 46, iconDp = 32, radiusDp = 13f))
-                    row.addView(textView(tool.name, 15f, MainColors.text, bold = true).apply {
+                    if (catTool != null) {
+                        row.addView(toolTile(catTool, tileDp = 52, iconDp = 36, radiusDp = 14f))
+                    }
+                    val texts = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
                         layoutParams = LinearLayout.LayoutParams(
                             0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
                         ).apply { marginStart = dp(14) }
+                    }
+                    texts.addView(textView(title, 16f, MainColors.text, bold = true))
+                    texts.addView(textView(
+                        "${tools.size} tools" +
+                            if (pinnedCount > 0) "  •  $pinnedCount pinned" else "",
+                        13f, MainColors.secondary
+                    ).apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { topMargin = dp(2) }
                     })
-                    row.addView(textView(
-                        if (isPinned) "★ Pinned" else "＋ Pin", 13f,
-                        if (isPinned) Color.parseColor("#B26A00") else MainColors.blue,
-                        bold = true
-                    ))
+                    row.addView(texts)
+                    row.addView(iconView(
+                        R.drawable.ic_main_chevron, Color.parseColor("#9AA3B2"), 18
+                    ).apply { layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)) })
                     listCol.addView(row)
                 }
-            }
-            if (!any) {
-                listCol.addView(textView(
-                    "No tool matches \"$query\".", 14f, MainColors.secondary
-                ).apply {
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { topMargin = dp(20) }
-                })
+            } else {
+                backBtn.visibility = View.VISIBLE
+                headerText.text = "${cat.first} — tap a tool to pin or unpin it."
+                val tools = if (cat.second == "More")
+                    ToolCatalogue.searchable.filter {
+                        it.category == "Scanner" || it.category == "Files"
+                    }
+                else ToolCatalogue.toolsInCategory(cat.second)
+                for (tool in tools) listCol.addView(toolRow(tool) { rebuild() })
             }
         }
-        rebuild("")
-        input.addTextChangedListener(object : TextWatcher {
-            override fun afterTextChanged(s: Editable?) =
-                rebuild(s?.toString()?.trim()?.lowercase().orEmpty())
-            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
-        })
+        backBtn.setOnClickListener {
+            openCategory = null
+            rebuild()
+            scroll.scrollTo(0, 0)
+        }
+        rebuild()
         AlertDialog.Builder(this)
             .setTitle("Add favorite")
             .setView(container)

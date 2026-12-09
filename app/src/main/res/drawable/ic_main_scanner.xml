@@ -3,14 +3,31 @@
     android:height="32dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <!-- Premium scan glyph for the raised centre nav button:
-         bold rounded corner brackets framing a single scan line.
-         One clean mark (the old two-line version read fragmented /
-         broken at nav size). No tint attr: tint applied by view. -->
+    <!-- Option 5A: thick corner brackets + center horizontal scan line.
+         Perfect symmetric geometry (viewport 24, centre 12,12):
+         outer square 3..21 on both axes (18x18), every bracket arm
+         length 5.4, thickness 2.4, square outer/inner corners.
+         Each corner is the exact mirror of the others
+         (x -> 24-x, y -> 24-y), so all 4 edges are identical.
+         No tint attr: tint applied by the view. -->
+    <!-- Top-left bracket -->
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M4,2.5h5.5v2.4H6.4v4.1H4V4.9c0,-1.3 0,-2.4 0,-2.4zM14.5,2.5H20v6.5h-2.4V4.9h-3.1V2.5zM4,15h2.4v4.1h3.1v2.4H4V15zM17.6,15H20v6.5h-5.5v-2.4h3.1V15z" />
+        android:pathData="M3,8.4V3h5.4v2.4H5.4v3z" />
+    <!-- Top-right bracket -->
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M6.2,10.9h11.6c0.7,0 1.2,0.5 1.2,1.1s-0.5,1.1 -1.2,1.1H6.2c-0.7,0 -1.2,-0.5 -1.2,-1.1s0.5,-1.1 1.2,-1.1z" />
+        android:pathData="M15.6,3H21v5.4h-2.4v-3h-3z" />
+    <!-- Bottom-left bracket -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M3,15.6h2.4v3h3V21H3z" />
+    <!-- Bottom-right bracket -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M18.6,15.6H21V21h-5.4v-2.4h3z" />
+    <!-- Center horizontal scan line: capsule 7..17 x 11.1..12.9 -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M7.9,11.1h8.2a0.9,0.9 0 0 1 0,1.8H7.9a0.9,0.9 0 0 1 0,-1.8z" />
 </vector>

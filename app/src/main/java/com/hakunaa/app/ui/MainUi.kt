@@ -238,56 +238,334 @@ fun Context.chevron(): ImageView = iconView(
 
 /** Which original icon a catalogue tool shows. */
 enum class ToolIcon {
-    PDF_SMART, PDF_MERGE, IMG_SMART, VID_QUICK, PDF_IMG,
+    PDF_SMART, PDF_LOSSLESS, PDF_MERGE, PDF_SPLIT, PDF_ORGANIZE, PDF_SIGN,
+    PDF_PAGE_NO, PDF_LOCK, PDF_REPAIR, PDF_JPG, PDF_ROTATE, PDF_IMG,
+    PDF_DELETE, PDF_WATERMARK, PDF_EXTRACT, PDF_RESIZE,
+    VID_QUICK, VID_SMART, VID_MULTI, VID_ADVANCED, VID_CONVERT, VID_ROTATE,
+    VID_AUDIO, VID_CUTTER, VID_THUMB, VID_CROP,
+    IMG_SMART, IMG_COMPRESS, IMG_CROP, IMG_RESIZE, IMG_SOCIAL, IMG_CONVERT,
+    IMG_COLOR, IMG_DP, IMG_META,
     CAT_PDF, CAT_VIDEO, CAT_IMAGE, CAT_WHATSAPP, SCANNER, FILES
 }
 
+/**
+ * One catalogue entry. [category] is the user-facing group label
+ * ("PDF tool" / "Video tool" / "Image tool" / "WhatsApp" /
+ * "Scanner" / "Files" / "Category"); [keywords] carries synonyms
+ * and related words for smart search; [rank] is a popularity prior
+ * (lower = shown first on ties). [direct] = tapping opens the tool
+ * itself (its picker/screen) via EXTRA_OPEN_TOOL routing; category
+ * entries open their menu, which IS their destination.
+ */
 data class MainTool(
     val id: String,
     val name: String,
     val icon: ToolIcon,
     val tileBg: Int,
     val bubble: Int,
-    val destination: Class<out Activity>
+    val destination: Class<out Activity>,
+    val category: String = "Tool",
+    val keywords: String = "",
+    val rank: Int = 50,
+    val direct: Boolean = true
 )
 
 /**
- * Every tool the Main UI can point at. Only destinations that already
- * exist in the app — no fake tools. Quick tools open their tool's
- * home screen, exactly like the old home cards did.
+ * EVERY tool in the app — PDF 16, Video 10, Image 10 (Image to PDF
+ * shared with PDF), WhatsApp Optimize, Scanner, Files — plus the 4
+ * category entries the Home boxes point at. Every destination and
+ * every direct-open entry already exists in the app; receivers route
+ * EXTRA_OPEN_TOOL to the same entry their menu card runs. Legacy ids
+ * (compress_pdf / merge_pdf / compress_image / compress_video /
+ * image_to_pdf) are kept so existing Favorites pins keep working.
  */
 object ToolCatalogue {
+    private fun pdf(
+        id: String, name: String, icon: ToolIcon, rank: Int, keywords: String
+    ) = MainTool(id, name, icon,
+        Color.parseColor("#E3EDFD"), Color.parseColor("#EDF3FE"),
+        PdfToolsActivity::class.java, "PDF tool", keywords, rank)
+
+    private fun video(
+        id: String, name: String, icon: ToolIcon, rank: Int, keywords: String
+    ) = MainTool(id, name, icon,
+        Color.parseColor("#FCE4F1"), Color.parseColor("#FDEBF4"),
+        VideoToolsActivity::class.java, "Video tool", keywords, rank)
+
+    private fun image(
+        id: String, name: String, icon: ToolIcon, rank: Int, keywords: String
+    ) = MainTool(id, name, icon,
+        Color.parseColor("#DFF3F1"), Color.parseColor("#E8F6F4"),
+        ImageCompressActivity::class.java, "Image tool", keywords, rank)
+
     val tools: List<MainTool> = listOf(
-        MainTool("compress_pdf", "Compress PDF", ToolIcon.PDF_SMART,
-            Color.parseColor("#E4F2E1"), Color.parseColor("#EAF6E7"), PdfToolsActivity::class.java),
-        MainTool("merge_pdf", "Merge PDF", ToolIcon.PDF_MERGE,
-            Color.parseColor("#FDE8E4"), Color.parseColor("#FDEEEC"), PdfToolsActivity::class.java),
-        MainTool("compress_image", "Compress Image", ToolIcon.IMG_SMART,
-            Color.parseColor("#FCE4F1"), Color.parseColor("#FDEBF4"), ImageCompressActivity::class.java),
-        MainTool("compress_video", "Compress Video", ToolIcon.VID_QUICK,
-            Color.parseColor("#FFF3D6"), Color.parseColor("#FFF7E0"), VideoToolsActivity::class.java),
+        // ---- PDF tools (16, menu order) ----
+        pdf("compress_pdf", "Smart Compress", ToolIcon.PDF_SMART, 1,
+            "compress pdf shrink reduce size smaller smart best quality levels custom target kb"),
+        pdf("pdf_lossless", "Lossless Compress", ToolIcon.PDF_LOSSLESS, 14,
+            "lossless compress pdf no quality loss shrink reduce size"),
+        pdf("merge_pdf", "Merge PDF", ToolIcon.PDF_MERGE, 2,
+            "merge pdf join combine combine pdfs one file"),
+        pdf("split_pdf", "Split PDF", ToolIcon.PDF_SPLIT, 12,
+            "split pdf cut separate pages extract pages range"),
+        pdf("organize_pdf", "Organize PDF", ToolIcon.PDF_ORGANIZE, 18,
+            "organize organise reorder pages arrange move delete duplicate pdf"),
+        pdf("sign_pdf", "Sign PDF", ToolIcon.PDF_SIGN, 10,
+            "sign pdf signature draw autograph esign"),
+        pdf("page_numbers", "Page Numbers", ToolIcon.PDF_PAGE_NO, 22,
+            "page numbers numbering add numbers pdf footer"),
+        pdf("protect_unlock", "Protect / Unlock", ToolIcon.PDF_LOCK, 16,
+            "protect unlock lock password secure encrypt decrypt pdf"),
+        pdf("repair_pdf", "Repair PDF", ToolIcon.PDF_REPAIR, 26,
+            "repair fix broken corrupt damaged pdf recover"),
+        pdf("pdf_to_jpg", "PDF to JPG", ToolIcon.PDF_JPG, 20,
+            "pdf to jpg jpeg image photo convert pages pictures"),
+        pdf("rotate_pdf", "Rotate PDF", ToolIcon.PDF_ROTATE, 24,
+            "rotate pdf turn pages orientation flip"),
         MainTool("image_to_pdf", "Image to PDF", ToolIcon.PDF_IMG,
-            Color.parseColor("#FFF6DB"), Color.parseColor("#FFF8E1"), ImageToPdfActivity::class.java),
-        MainTool("pdf_tools", "PDF Tools", ToolIcon.CAT_PDF,
-            Color.parseColor("#E3EDFD"), Color.parseColor("#EDF3FE"), PdfToolsActivity::class.java),
-        MainTool("video_tools", "Video Tools", ToolIcon.CAT_VIDEO,
-            Color.parseColor("#FCE4F1"), Color.parseColor("#FDEBF4"), VideoToolsActivity::class.java),
-        MainTool("image_tools", "Image Tools", ToolIcon.CAT_IMAGE,
-            Color.parseColor("#DFF3F1"), Color.parseColor("#E8F6F4"), ImageCompressActivity::class.java),
+            Color.parseColor("#FFF6DB"), Color.parseColor("#FFF8E1"),
+            ImageToPdfActivity::class.java, "PDF tool",
+            "image to pdf photo to pdf jpg to pdf pictures convert make pdf", 5),
+        pdf("delete_pages", "Delete Pages", ToolIcon.PDF_DELETE, 28,
+            "delete remove pages pdf erase"),
+        pdf("watermark_pdf", "Watermark", ToolIcon.PDF_WATERMARK, 30,
+            "watermark stamp text confidential pdf mark"),
+        pdf("extract_images", "Extract Images", ToolIcon.PDF_EXTRACT, 32,
+            "extract images photos pictures from pdf save"),
+        pdf("resize_pages", "Resize Pages", ToolIcon.PDF_RESIZE, 34,
+            "resize pages pdf a4 letter page size change"),
+        // ---- Video tools (10, menu order) ----
+        video("compress_video", "Quick Compress", ToolIcon.VID_QUICK, 3,
+            "compress video quick shrink reduce size smaller quality mp4"),
+        video("video_smart", "Smart Compress", ToolIcon.VID_SMART, 8,
+            "smart compress video auto best size shrink reduce"),
+        video("video_multi", "Multi Compress", ToolIcon.VID_MULTI, 15,
+            "multi compress video many batch multiple bulk shrink"),
+        video("video_advanced", "Advanced Compress", ToolIcon.VID_ADVANCED, 9,
+            "advanced compress video manual crf bitrate two pass preset denoise sharpen control"),
+        video("video_convert", "Convert Video", ToolIcon.VID_CONVERT, 13,
+            "convert video format mp4 mkv mov webm avi wmv flv gif 3gp"),
+        video("video_rotate", "Rotate Video", ToolIcon.VID_ROTATE, 21,
+            "rotate video turn flip orientation 90 180"),
+        video("video_audio", "Video to Audio", ToolIcon.VID_AUDIO, 11,
+            "video to audio mp3 extract audio music song m4a wav"),
+        video("video_cutter", "Video Cutter", ToolIcon.VID_CUTTER, 17,
+            "video cutter cut trim clip split shorten"),
+        video("video_thumb", "Custom Thumbnail", ToolIcon.VID_THUMB, 27,
+            "custom thumbnail cover poster frame video image"),
+        video("video_crop", "Video Crop", ToolIcon.VID_CROP, 23,
+            "video crop frame aspect ratio 16 9 square"),
+        // ---- Image tools (10, menu order; Image to PDF above) ----
+        image("compress_image", "Smart Compress", ToolIcon.IMG_SMART, 4,
+            "smart compress image photo picture shrink reduce size best levels"),
+        image("image_compress", "Compress", ToolIcon.IMG_COMPRESS, 6,
+            "compress image photo picture shrink reduce size jpg png webp"),
+        image("image_crop", "Crop Image", ToolIcon.IMG_CROP, 19,
+            "crop image photo cut trim frame"),
+        image("image_resize", "Resize Image", ToolIcon.IMG_RESIZE, 25,
+            "resize image photo resolution dimensions width height scale"),
+        image("image_social", "Social Media Crop", ToolIcon.IMG_SOCIAL, 29,
+            "social media crop instagram whatsapp status dp ratio square story"),
+        image("image_convert", "Convert Image", ToolIcon.IMG_CONVERT, 31,
+            "convert image format png jpg jpeg webp photo"),
+        image("image_color", "Color Correction", ToolIcon.IMG_COLOR, 33,
+            "color colour correction adjust brightness contrast filter edit photo enhance"),
+        image("image_dp", "DP Crop", ToolIcon.IMG_DP, 35,
+            "dp crop profile picture circle square whatsapp dp"),
+        image("image_metadata", "Remove Metadata", ToolIcon.IMG_META, 36,
+            "remove metadata exif location gps strip photo privacy"),
+        // ---- WhatsApp / Scanner / Files ----
         MainTool("whatsapp", "WhatsApp Optimize", ToolIcon.CAT_WHATSAPP,
-            Color.parseColor("#E1F3E6"), Color.parseColor("#EAF6EE"), WhatsAppOptimizeActivity::class.java),
+            Color.parseColor("#E1F3E6"), Color.parseColor("#EAF6EE"),
+            WhatsAppOptimizeActivity::class.java, "WhatsApp",
+            "whatsapp optimize optimise shrink send status video photo pdf limit", 7),
         MainTool("scanner", "Scanner", ToolIcon.SCANNER,
-            Color.parseColor("#E0F3FD"), Color.parseColor("#EAF6FE"), ScannerActivity::class.java),
+            Color.parseColor("#E0F3FD"), Color.parseColor("#EAF6FE"),
+            ScannerActivity::class.java, "Scanner",
+            "scanner scan document camera page book pdf capture", 7),
         MainTool("files", "Files", ToolIcon.FILES,
-            Color.parseColor("#E8EEF7"), Color.parseColor("#EFF4FA"), FilesActivity::class.java)
+            Color.parseColor("#E8EEF7"), Color.parseColor("#EFF4FA"),
+            FilesActivity::class.java, "Files",
+            "files cache saved downloads storage open", 40),
+        // ---- Categories (Home boxes; menu is the destination) ----
+        MainTool("pdf_tools", "PDF Tools", ToolIcon.CAT_PDF,
+            Color.parseColor("#E3EDFD"), Color.parseColor("#EDF3FE"),
+            PdfToolsActivity::class.java, "Category", "pdf tools all", 60, direct = false),
+        MainTool("video_tools", "Video Tools", ToolIcon.CAT_VIDEO,
+            Color.parseColor("#FCE4F1"), Color.parseColor("#FDEBF4"),
+            VideoToolsActivity::class.java, "Category", "video tools all", 61, direct = false),
+        MainTool("image_tools", "Image Tools", ToolIcon.CAT_IMAGE,
+            Color.parseColor("#DFF3F1"), Color.parseColor("#E8F6F4"),
+            ImageCompressActivity::class.java, "Category", "image tools all photo", 62, direct = false),
+        MainTool("whatsapp_category", "WhatsApp Optimize", ToolIcon.CAT_WHATSAPP,
+            Color.parseColor("#E1F3E6"), Color.parseColor("#EAF6EE"),
+            WhatsAppOptimizeActivity::class.java, "Category", "whatsapp", 63, direct = false)
     )
 
     fun byId(id: String): MainTool? = tools.firstOrNull { it.id == id }
+
+    /** Real tools only (no category entries) — search + favorites. */
+    val searchable: List<MainTool> get() = tools.filter { it.direct }
+
+    fun toolsInCategory(category: String): List<MainTool> {
+        val inCategory = searchable.filter { it.category == category }
+        // Image to PDF lives in both menus (PDF + Image), so it
+        // lists under both categories in the favorites picker.
+        return if (category == "Image tool")
+            inCategory + listOfNotNull(byId("image_to_pdf"))
+        else inCategory
+    }
 
     /** The 5 Quick-pick tools, in mockup order. */
     val quickPick: List<MainTool> = listOf(
         "compress_pdf", "merge_pdf", "compress_image", "compress_video", "image_to_pdf"
     ).mapNotNull { byId(it) }
+}
+
+/**
+ * Smart tool search: understands what the user MEANS, not just exact
+ * names — many tools share words ("Smart Compress" exists for PDF,
+ * Video and Image), so ranking uses every query word, the tool's
+ * category, synonyms and a popularity prior:
+ *   "advanced"       -> Advanced Compress (Video) first
+ *   "image compress" -> Image Smart Compress, Compress Image, ...
+ *   "compress"       -> every compress tool, most used first
+ *   "join pdf"       -> Merge PDF (synonym)
+ * Partial words and small typos still match ("comp", "compres").
+ */
+object ToolSearch {
+    private val synonyms = mapOf(
+        "join" to listOf("merge", "combine"),
+        "combine" to listOf("merge", "join"),
+        "shrink" to listOf("compress", "reduce", "smaller"),
+        "reduce" to listOf("compress", "shrink"),
+        "smaller" to listOf("compress"),
+        "photo" to listOf("image", "picture"),
+        "picture" to listOf("image", "photo"),
+        "pic" to listOf("image", "photo"),
+        "song" to listOf("audio", "mp3"),
+        "music" to listOf("audio", "mp3"),
+        "password" to listOf("lock", "protect", "unlock"),
+        "lock" to listOf("protect", "password"),
+        "cut" to listOf("cutter", "split", "trim", "crop"),
+        "trim" to listOf("cutter", "cut"),
+        "scan" to listOf("scanner", "document"),
+        "signature" to listOf("sign"),
+        "autograph" to listOf("sign"),
+        "wa" to listOf("whatsapp"),
+        "dp" to listOf("profile", "crop"),
+        "exif" to listOf("metadata", "location"),
+        "gps" to listOf("metadata", "location"),
+        "fix" to listOf("repair"),
+        "broken" to listOf("repair"),
+        "batch" to listOf("multi"),
+        "many" to listOf("multi"),
+        "manual" to listOf("advanced"),
+        "crf" to listOf("advanced"),
+        "thumbnail" to listOf("thumb", "cover"),
+        "cover" to listOf("thumbnail", "thumb")
+    )
+
+    private fun words(text: String): List<String> =
+        text.lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotBlank() }
+
+    /** Edit distance, capped — for typo tolerance on longer words. */
+    private fun editDistance(a: String, b: String): Int {
+        if (kotlin.math.abs(a.length - b.length) > 2) return 99
+        var prev = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) {
+            val cur = IntArray(b.length + 1)
+            cur[0] = i
+            for (j in 1..b.length) {
+                cur[j] = minOf(
+                    prev[j] + 1, cur[j - 1] + 1,
+                    prev[j - 1] + if (a[i - 1] == b[j - 1]) 0 else 1
+                )
+            }
+            prev = cur
+        }
+        return prev[b.length]
+    }
+
+    /** How well one query word matches one tool word (0 = no match). */
+    private fun wordScore(query: String, word: String): Int = when {
+        query == word -> 100
+        word.startsWith(query) && query.length >= 2 -> 70
+        query.startsWith(word) && word.length >= 3 -> 55
+        query.length >= 5 && query.first() == word.first() &&
+            editDistance(query, word) <= 1 -> 45
+        query.length >= 7 && query.first() == word.first() &&
+            kotlin.math.abs(query.length - word.length) <= 1 &&
+            editDistance(query, word) <= 2 -> 30
+        else -> 0
+    }
+
+    private fun score(tool: MainTool, queryWords: List<String>, rawQuery: String): Int {
+        val nameWords = words(tool.name)
+        val categoryWords = words(tool.category)
+        val keywordWords = words(tool.keywords)
+        var total = 0
+        var matched = 0
+        for (q in queryWords) {
+            val expanded = listOf(q) + (synonyms[q] ?: emptyList())
+            var best = 0
+            for (e in expanded) {
+                val synonymPenalty = if (e == q) 0 else 12
+                for (w in nameWords) best = maxOf(best, wordScore(e, w) * 3 - synonymPenalty)
+                for (w in categoryWords) best = maxOf(best, wordScore(e, w) * 2 - synonymPenalty)
+                for (w in keywordWords) best = maxOf(best, wordScore(e, w) - synonymPenalty)
+            }
+            if (best > 0) matched++
+            total += best
+        }
+        if (matched == 0) return 0
+        // Every query word understood beats a partial understanding:
+        // "image compress" must not rank PDF Smart Compress above
+        // the image tools just because "compress" matches strongly.
+        if (matched < queryWords.size) total = total * matched / queryWords.size / 2
+        // Exact / prefix full-name match wins outright for a
+        // multi-word query ("image to pdf"); a single common word
+        // ("compress") must not let one exact-named tool bury the
+        // flagship Smart/Quick tools the user most likely wants.
+        val name = tool.name.lowercase()
+        val multiWord = rawQuery.contains(' ')
+        if (name == rawQuery) total += if (multiWord) 600 else 120
+        else if (name.startsWith(rawQuery)) total += if (multiWord) 250 else 60
+        else if (name.contains(rawQuery)) total += if (multiWord) 120 else 40
+        // Popularity prior: flagship tools surface first among
+        // similarly-related matches.
+        total += (50 - tool.rank) * 2
+        return total
+    }
+
+    /**
+     * Top [limit] related tools for [query], best first; popularity
+     * breaks ties. Empty query -> most-used tools (dropdown
+     * suggestions). Only real tools, never category entries.
+     */
+    fun search(query: String, limit: Int = 5): List<MainTool> {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) {
+            return ToolCatalogue.searchable.sortedBy { it.rank }.take(limit)
+        }
+        val queryWords = words(q)
+        if (queryWords.isEmpty()) return emptyList()
+        val ranked = ToolCatalogue.searchable
+            .map { it to score(it, queryWords, q) }
+            .filter { it.second > 0 }
+            .sortedWith(compareByDescending<Pair<MainTool, Int>> { it.second }
+                .thenBy { it.first.rank })
+            .map { it.first }
+        if (ranked.size >= 3 || ranked.isEmpty()) return ranked.take(limit)
+        // Fewer than 3 real matches (e.g. "advanced" -> one tool):
+        // fill with the top match's category siblings, most used
+        // first, so the dropdown still offers 3 related tools
+        // instead of one lonely row.
+        val siblings = ToolCatalogue.toolsInCategory(ranked.first().category)
+            .filter { it.id !in ranked.map { r -> r.id } }
+            .sortedBy { it.rank }
+        return (ranked + siblings).take(minOf(limit, 3))
+    }
 }
 
 /**
@@ -298,15 +576,45 @@ object ToolCatalogue {
 fun Context.toolIconView(tool: MainTool, sizeDp: Int): View {
     val view: View = when (tool.icon) {
         ToolIcon.PDF_SMART -> PdfIconView(this).apply { kind = PdfIconView.Kind.SMART }
+        ToolIcon.PDF_LOSSLESS -> PdfIconView(this).apply { kind = PdfIconView.Kind.LOSSLESS }
         ToolIcon.PDF_MERGE -> PdfIconView(this).apply { kind = PdfIconView.Kind.MERGE }
+        ToolIcon.PDF_SPLIT -> PdfIconView(this).apply { kind = PdfIconView.Kind.SPLIT }
+        ToolIcon.PDF_ORGANIZE -> PdfIconView(this).apply { kind = PdfIconView.Kind.ORGANIZE }
+        ToolIcon.PDF_SIGN -> PdfIconView(this).apply { kind = PdfIconView.Kind.SIGN }
+        ToolIcon.PDF_PAGE_NO -> PdfIconView(this).apply { kind = PdfIconView.Kind.PAGE_NO }
+        ToolIcon.PDF_LOCK -> PdfIconView(this).apply { kind = PdfIconView.Kind.LOCK }
+        ToolIcon.PDF_REPAIR -> PdfIconView(this).apply { kind = PdfIconView.Kind.REPAIR }
+        ToolIcon.PDF_JPG -> PdfIconView(this).apply { kind = PdfIconView.Kind.JPG }
+        ToolIcon.PDF_ROTATE -> PdfIconView(this).apply { kind = PdfIconView.Kind.ROTATE }
         ToolIcon.PDF_IMG -> PdfIconView(this).apply { kind = PdfIconView.Kind.IMG_PDF }
-        ToolIcon.IMG_SMART -> ImageIconView(this).apply { kind = ImageIconView.Kind.SMART }
+        ToolIcon.PDF_DELETE -> PdfIconView(this).apply { kind = PdfIconView.Kind.DELETE_PAGES }
+        ToolIcon.PDF_WATERMARK -> PdfIconView(this).apply { kind = PdfIconView.Kind.WATERMARK }
+        ToolIcon.PDF_EXTRACT -> PdfIconView(this).apply { kind = PdfIconView.Kind.IMG_EXTRACT }
+        ToolIcon.PDF_RESIZE -> PdfIconView(this).apply { kind = PdfIconView.Kind.RESIZE }
         ToolIcon.VID_QUICK -> VideoIconView(this).apply { kind = VideoIconView.Kind.QUICK }
+        ToolIcon.VID_SMART -> VideoIconView(this).apply { kind = VideoIconView.Kind.SMART }
+        ToolIcon.VID_MULTI -> VideoIconView(this).apply { kind = VideoIconView.Kind.MULTI }
+        ToolIcon.VID_ADVANCED -> VideoIconView(this).apply { kind = VideoIconView.Kind.ADVANCED }
+        ToolIcon.VID_CONVERT -> VideoIconView(this).apply { kind = VideoIconView.Kind.CONVERT }
+        ToolIcon.VID_ROTATE -> VideoIconView(this).apply { kind = VideoIconView.Kind.ROTATE }
+        ToolIcon.VID_AUDIO -> VideoIconView(this).apply { kind = VideoIconView.Kind.AUDIO }
+        ToolIcon.VID_CUTTER -> VideoIconView(this).apply { kind = VideoIconView.Kind.CUTTER }
+        ToolIcon.VID_THUMB -> VideoIconView(this).apply { kind = VideoIconView.Kind.THUMB }
+        ToolIcon.VID_CROP -> VideoIconView(this).apply { kind = VideoIconView.Kind.CROP }
+        ToolIcon.IMG_SMART -> ImageIconView(this).apply { kind = ImageIconView.Kind.SMART }
+        ToolIcon.IMG_COMPRESS -> ImageIconView(this).apply { kind = ImageIconView.Kind.COMPRESS }
+        ToolIcon.IMG_CROP -> ImageIconView(this).apply { kind = ImageIconView.Kind.CROP }
+        ToolIcon.IMG_RESIZE -> ImageIconView(this).apply { kind = ImageIconView.Kind.RESIZE }
+        ToolIcon.IMG_SOCIAL -> ImageIconView(this).apply { kind = ImageIconView.Kind.SOCIAL }
+        ToolIcon.IMG_CONVERT -> ImageIconView(this).apply { kind = ImageIconView.Kind.CONVERT }
+        ToolIcon.IMG_COLOR -> ImageIconView(this).apply { kind = ImageIconView.Kind.COLOR }
+        ToolIcon.IMG_DP -> ImageIconView(this).apply { kind = ImageIconView.Kind.DP }
+        ToolIcon.IMG_META -> ImageIconView(this).apply { kind = ImageIconView.Kind.META }
         ToolIcon.CAT_PDF -> iconView(R.drawable.ic_pdf, MainColors.blue, sizeDp)
         ToolIcon.CAT_VIDEO -> iconView(R.drawable.ic_video, Color.parseColor("#E91E63"), sizeDp)
         ToolIcon.CAT_IMAGE -> iconView(R.drawable.ic_image, Color.parseColor("#009688"), sizeDp)
         ToolIcon.CAT_WHATSAPP -> iconView(R.drawable.ic_whatsapp, Color.parseColor("#128C7E"), sizeDp)
-        ToolIcon.SCANNER -> iconView(R.drawable.ic_scanner, MainColors.sky, sizeDp)
+        ToolIcon.SCANNER -> iconView(R.drawable.ic_main_scanner, MainColors.sky, sizeDp)
         ToolIcon.FILES -> iconView(R.drawable.ic_folder, Color.parseColor("#5B6472"), sizeDp)
     }
     view.layoutParams = FrameLayout.LayoutParams(dp(sizeDp), dp(sizeDp), Gravity.CENTER)

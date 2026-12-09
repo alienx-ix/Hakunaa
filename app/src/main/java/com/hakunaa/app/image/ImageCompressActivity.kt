@@ -164,10 +164,26 @@ class ImageCompressActivity : AppCompatActivity() {
         // with no category menu in between. Skipped on rotation so
         // a recreated activity never reopens the picker. Back from
         // the tool lands on this menu, as before.
-        if (savedInstanceState == null &&
-            intent.getStringExtra(EXTRA_OPEN_TOOL) == "compress_image"
-        ) {
-            withImage { openTool(ImageToolActivity.MODE_SMART) }
+        if (savedInstanceState == null) {
+            // Same entries the menu cards run, one per catalogue tool.
+            when (intent.getStringExtra(EXTRA_OPEN_TOOL)) {
+                "compress_image" -> withImage { openTool(ImageToolActivity.MODE_SMART) }
+                "image_compress" -> withImage { openTool(ImageToolActivity.MODE_COMPRESS) }
+                "image_crop" -> withImage { openCrop() }
+                "image_resize" -> withImage { openTool(ImageToolActivity.MODE_RESIZE) }
+                "image_social" -> withImage { openTool(ImageToolActivity.MODE_FIT_SOCIAL) }
+                "image_convert" -> withImage { openTool(ImageToolActivity.MODE_CONVERT) }
+                "image_color" -> withImage { openEdit() }
+                "image_dp" -> withImage { openTool(ImageToolActivity.MODE_DP) }
+                "image_metadata" -> withImage { openTool(ImageToolActivity.MODE_METADATA) }
+                "image_to_pdf" -> {
+                    if (!launchingTool) {
+                        launchingTool = true
+                        launchedTool = true
+                        startActivity(Intent(this, ImageToPdfActivity::class.java))
+                    }
+                }
+            }
         }
     }
 

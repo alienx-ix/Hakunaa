@@ -305,7 +305,25 @@ class PdfToolsActivity : AppCompatActivity() {
         if (savedInstanceState == null) {
             when (intent.getStringExtra(EXTRA_OPEN_TOOL)) {
                 "compress_pdf" -> compressSmartPdf()
+                "pdf_lossless" -> compressPdf()
                 "merge_pdf" -> mergePdfs()
+                "split_pdf" -> splitPdf()
+                "organize_pdf" -> organizePdf()
+                "sign_pdf" -> signPdf()
+                "page_numbers" -> pageNumbersPdf()
+                "protect_unlock" -> protectUnlockPdf()
+                "repair_pdf" -> repairPdf()
+                "pdf_to_jpg" -> pdfToJpg()
+                "rotate_pdf" -> rotatePdf()
+                "image_to_pdf" -> startActivity(
+                    Intent(this, ImageToPdfActivity::class.java).apply {
+                        putExtra("blueTheme", true)
+                    }
+                )
+                "delete_pages" -> deletePagesPdf()
+                "watermark_pdf" -> watermarkPdf()
+                "extract_images" -> extractImagesPdf()
+                "resize_pages" -> resizePdf()
             }
         }
 
