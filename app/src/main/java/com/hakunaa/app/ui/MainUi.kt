@@ -80,6 +80,25 @@ fun ovalBg(fill: Int, strokeColor: Int? = null, strokeDp: Int = 0, ctx: Context?
     }
 
 /**
+ * Premium Scanner nav button face: subtle diagonal sky gradient
+ * (light top-left to deep bottom-right) with a clean white ring.
+ * Flat single-colour blue read as poor on the phone screenshot;
+ * the gradient + ring + elevation give it a finished, raised feel
+ * without any decorative clutter.
+ */
+fun Context.scannerButtonBg(): GradientDrawable = GradientDrawable(
+    GradientDrawable.Orientation.TL_BR,
+    intArrayOf(
+        Color.parseColor("#4FC3F7"),
+        Color.parseColor("#03A9F4"),
+        Color.parseColor("#0277BD")
+    )
+).apply {
+    shape = GradientDrawable.OVAL
+    setStroke(dp(3), Color.WHITE)
+}
+
+/**
  * App-original typography, matched exactly to the tool screens:
  * Theme.Hakunaa (Material3 Light) sets NO fontFamily, and tool
  * screens build TextViews in code with setTypeface(null, BOLD) /

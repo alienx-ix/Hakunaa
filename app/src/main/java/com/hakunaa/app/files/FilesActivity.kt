@@ -146,8 +146,21 @@ class FilesActivity : AppCompatActivity() {
         }.start()
     }
 
+    // Navigation-animation only (Main UI fix): Files is opened from
+    // the bottom nav like an in-place tab, so it must not slide in
+    // from the right or slide out on return. No Files behaviour
+    // changes — only the window transition is suppressed.
+    @Deprecated("Deprecated in Java")
+    override fun finish() {
+        super.finish()
+        @Suppress("DEPRECATION")
+        overridePendingTransition(0, 0)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        @Suppress("DEPRECATION")
+        overridePendingTransition(0, 0)
         // v0.1.260 (audit L-W5): restore the pending Save As
         // source if the activity was recreated while the system
         // picker was open (process death / multi-window resize —
