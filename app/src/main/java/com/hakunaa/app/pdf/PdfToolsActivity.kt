@@ -49,6 +49,7 @@ import com.hakunaa.app.core.StatusBar
 import com.hakunaa.app.image.ImageCompressor
 import com.hakunaa.app.image.ImageToPdfActivity
 import com.hakunaa.app.image.SavedDialog
+import com.hakunaa.app.ui.EXTRA_OPEN_TOOL
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import java.io.File
 import java.io.FileOutputStream
@@ -291,6 +292,20 @@ class PdfToolsActivity : AppCompatActivity() {
                     if (!pickedInputs.contains(restoreFile)) pickedInputs.add(restoreFile)
                     reopenTool(restoreKey, restoreFile)
                 }
+            }
+        }
+
+        // Direct open from Main UI Quick pick / Favorites / search
+        // (navigation routing only): run the SAME entry the menu
+        // card's Pick button runs, so the tool's own picker opens
+        // straight away and its screen follows — no category menu
+        // in between. Skipped on rotation restore (saved state
+        // above already reopened the tool that was open). Back /
+        // Leave from the tool lands on this menu, as before.
+        if (savedInstanceState == null) {
+            when (intent.getStringExtra(EXTRA_OPEN_TOOL)) {
+                "compress_pdf" -> compressSmartPdf()
+                "merge_pdf" -> mergePdfs()
             }
         }
 

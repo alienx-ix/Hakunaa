@@ -13,6 +13,7 @@ import com.google.android.material.card.MaterialCardView
 import com.hakunaa.app.R
 import com.hakunaa.app.core.FileUtils
 import com.hakunaa.app.core.StatusBar
+import com.hakunaa.app.ui.EXTRA_OPEN_TOOL
 
 /**
  * Image tools hub (v0.1.111) — box-by-box menu, importance order,
@@ -156,6 +157,18 @@ class ImageCompressActivity : AppCompatActivity() {
         )
 
         buildToolGrid()
+
+        // Direct open from Main UI Quick pick / Favorites / search
+        // (navigation routing only): the SAME entry the Smart
+        // Compress card runs — pick a photo, then its tool screen —
+        // with no category menu in between. Skipped on rotation so
+        // a recreated activity never reopens the picker. Back from
+        // the tool lands on this menu, as before.
+        if (savedInstanceState == null &&
+            intent.getStringExtra(EXTRA_OPEN_TOOL) == "compress_image"
+        ) {
+            withImage { openTool(ImageToolActivity.MODE_SMART) }
+        }
     }
 
     /** dp -> px, same helper as VideoToolsActivity. */

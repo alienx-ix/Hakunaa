@@ -62,6 +62,7 @@ import com.hakunaa.app.core.FileUtils
 import com.hakunaa.app.core.MediaStoreSaver
 import com.hakunaa.app.core.Presets
 import com.hakunaa.app.core.StatusBar
+import com.hakunaa.app.ui.EXTRA_OPEN_TOOL
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -328,6 +329,20 @@ class VideoToolsActivity : AppCompatActivity() {
             .setNavigationOnClickListener { finish() }
 
         buildMenu()
+
+        // Direct open from Main UI Quick pick / Favorites / search
+        // (navigation routing only): run the SAME entry the Quick
+        // Compress menu card's Pick button runs — defaults reset,
+        // video picker, then the Quick tab of the compress screen —
+        // with no category menu in between. Skipped on rotation so
+        // a recreated activity never reopens the picker. Back /
+        // Leave from the tool lands on this menu, as before.
+        if (savedInstanceState == null &&
+            intent.getStringExtra(EXTRA_OPEN_TOOL) == "compress_video"
+        ) {
+            resetQuickDefaults()
+            pickVideoThen { showCompressScreen(0) }
+        }
 
         // System Back inside a video tool asks "Leave?" first
         // (PDF pattern, v0.1.155), instead of dropping straight

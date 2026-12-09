@@ -34,11 +34,21 @@ import com.hakunaa.app.whatsapp.WhatsAppOptimizeActivity
  * an activity that already exists; no tool behaviour lives here.
  */
 
+/**
+ * Intent extra carrying a [MainTool.id] when a Quick-pick / Favorites /
+ * search tool is opened from the Main UI. The receiving activity routes
+ * straight to that tool's existing entry (its file picker, then its
+ * screen) instead of landing on the category menu. Category ids
+ * (pdf_tools, video_tools, ...) are not routed — their menu IS the
+ * destination. Navigation only; no tool behaviour reads this.
+ */
+const val EXTRA_OPEN_TOOL = "hakunaa_open_tool"
+
 object MainColors {
-    val text = Color.parseColor("#1A1A1A")
+    val text = Color.parseColor("#111827") // hakunaa_text, app original
     val secondary = Color.parseColor("#5B6472")
-    val grey = Color.parseColor("#6B7280")
-    val border = Color.parseColor("#DDE3EA")
+    val grey = Color.parseColor("#5B6472") // hakunaa_text_secondary
+    val border = Color.parseColor("#D9DEE6") // hakunaa_outline
     val searchBg = Color.parseColor("#EEF2F7")
     val activePill = Color.parseColor("#DCE9FD")
     val blue = Color.parseColor("#0B57D0")
@@ -58,11 +68,24 @@ fun roundedBg(fill: Int, radiusDp: Float, ctx: Context, stroke: Int? = null): Gr
         if (stroke != null) setStroke(ctx.dp(1), stroke)
     }
 
-fun ovalBg(fill: Int): GradientDrawable = GradientDrawable().apply {
-    shape = GradientDrawable.OVAL
-    setColor(fill)
-}
+fun ovalBg(fill: Int, strokeColor: Int? = null, strokeDp: Int = 0, ctx: Context? = null): GradientDrawable =
+    GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(fill)
+        // Optional ring (raised Scanner circle: white ring separates
+        // it from the nav hairline / content it overlaps).
+        if (strokeColor != null && strokeDp > 0 && ctx != null) {
+            setStroke(ctx.dp(strokeDp), strokeColor)
+        }
+    }
 
+/**
+ * App-original typography: no custom font anywhere in Hakunaa —
+ * system Roboto (Typeface.DEFAULT / DEFAULT_BOLD), headings 18-20sp
+ * bold, card names 15-16sp bold, body 14sp, secondary 13sp,
+ * text #111827 / secondary #5B6472 (colors.xml). Main UI follows
+ * the same scale; do not introduce fractional sizes or other weights.
+ */
 fun Context.textView(
     text: String, sizeSp: Float, color: Int = MainColors.text, bold: Boolean = false
 ): TextView = TextView(this).apply {
@@ -90,13 +113,19 @@ open class BubbleCard(
     context: Context,
     private val bubbleColor: Int,
     private val heightRatio: Float = 1f,
-    private val dashed: Boolean = false
+    private val dashed: Boolean = false,
+    // Bubble size as a fraction of card width + its opacity. Defaults
+    // keep Favorites/Profile exactly as before; Home category boxes
+    // pass a smaller, softer bubble (phone-test fix v0.1.287).
+    private val bubbleFraction: Float = 0.34f,
+    private val bubbleAlpha: Int = 255
 ) : FrameLayout(context) {
 
     private val radius = context.dpF(18f)
     private val bubblePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = bubbleColor
+        alpha = bubbleAlpha
     }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -148,7 +177,7 @@ open class BubbleCard(
         canvas.drawRect(rect, face)
         // One soft bubble, top-right, clipped by the card corners.
         if (!dashed) {
-            val r = width * 0.34f
+            val r = width * bubbleFraction
             canvas.drawCircle(width.toFloat(), 0f, r, bubblePaint)
         }
         canvas.restore()

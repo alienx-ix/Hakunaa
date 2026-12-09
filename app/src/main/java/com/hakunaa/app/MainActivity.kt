@@ -29,6 +29,7 @@ import com.hakunaa.app.core.StatusBar
 import com.hakunaa.app.files.FilesActivity
 import com.hakunaa.app.scanner.ScannerActivity
 import com.hakunaa.app.ui.BubbleCard
+import com.hakunaa.app.ui.EXTRA_OPEN_TOOL
 import com.hakunaa.app.ui.MainColors
 import com.hakunaa.app.ui.MainTool
 import com.hakunaa.app.ui.ToolCatalogue
@@ -86,9 +87,19 @@ class MainActivity : AppCompatActivity() {
         }
 
         val root = findViewById<FrameLayout>(R.id.mainRoot)
+        // The raised Scanner circle overlaps the top edge of the
+        // bottom nav (negative top margin). EVERY ancestor must let
+        // it draw outside the nav's bounds — clipChildren defaults to
+        // true, which is exactly what clipped the circle's top flat
+        // on the v0.1.287 phone screenshot (nav/row/cell already had
+        // it off; shell, content and root did not).
+        root.clipChildren = false
+        root.clipToPadding = false
         val shell = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.WHITE)
+            clipChildren = false
+            clipToPadding = false
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
@@ -96,6 +107,8 @@ class MainActivity : AppCompatActivity() {
         root.addView(shell)
 
         val content = FrameLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
             )
@@ -136,7 +149,15 @@ class MainActivity : AppCompatActivity() {
     // ------------------------------------------------------------------
 
     private fun openTool(tool: MainTool) {
-        startActivity(Intent(this, tool.destination))
+        // Quick-pick / Favorites / search tools open DIRECTLY: the
+        // tool id rides along and the receiving activity routes to
+        // that tool's existing entry instead of its category menu.
+        // Category boxes carry their category id, which no receiver
+        // routes, so they land on their menu exactly as before.
+        // Image to PDF's destination IS its tool screen already.
+        startActivity(Intent(this, tool.destination).apply {
+            putExtra(EXTRA_OPEN_TOOL, tool.id)
+        })
     }
 
     private fun showTab(newTab: Tab) {
@@ -184,7 +205,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun sectionTitle(text: String): TextView =
-        textView(text, 17f, Color.parseColor("#333A45"), bold = true).apply {
+        textView(text, 18f, MainColors.text, bold = true).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(20); bottomMargin = dp(12) }
@@ -198,12 +219,12 @@ class MainActivity : AppCompatActivity() {
             background = roundedBg(MainColors.searchBg, 26f, this@MainActivity)
             setPadding(dp(18), 0, dp(18), 0)
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(52)
-            ).apply { topMargin = dp(14) }
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(54)
+            ).apply { topMargin = dp(16) }
             isClickable = true
             isFocusable = true
             addView(iconView(R.drawable.ic_main_search, MainColors.grey, 22))
-            addView(textView(hint, 16f, MainColors.grey).apply {
+            addView(textView(hint, 15f, MainColors.grey).apply {
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { marginStart = dp(12) }
@@ -215,25 +236,45 @@ class MainActivity : AppCompatActivity() {
     // Home
     // ------------------------------------------------------------------
 
+    /**
+     * Home, laid out to FILL the screen on tall phones (v0.1.287
+     * phone test: ~25% dead space under Categories). The column is
+     * measured at least as tall as the ScrollView viewport
+     * (isFillViewport), and weighted spacers between the sections
+     * absorb whatever height is left over, so the rhythm stretches
+     * evenly instead of pooling at the bottom. On a short screen
+     * the spacers sit at their minimum heights and the page simply
+     * scrolls, exactly as before. Element sizes also step up a
+     * little on wide/tall screens (Quick tiles, search, title).
+     */
     private fun buildHome(): View {
         val col = pageColumn()
+        // Slightly wider side margins on wide phones keep the square
+        // category boxes from growing out of proportion.
+        val widthDp = resources.configuration.screenWidthDp
+        val heightDp = resources.configuration.screenHeightDp
+        val sidePad = if (widthDp >= 400) 24 else 20
+        col.setPadding(dp(sidePad), dp(16), dp(sidePad), dp(16))
+        val tall = heightDp >= 780
 
         // Title row: "Hakunaa" + small version (test-build identification).
         val titleRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.BOTTOM
         }
-        titleRow.addView(textView("Hakunaa", 30f, MainColors.text, bold = true))
+        titleRow.addView(textView("Hakunaa", 28f, MainColors.text, bold = true))
         titleRow.addView(textView(
-            if (versionName.isNotBlank()) "v$versionName" else "", 11f, MainColors.grey
+            if (versionName.isNotBlank()) "v$versionName" else "", 12f, MainColors.grey
         ).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { marginStart = dp(10); bottomMargin = dp(4) }
+            ).apply { marginStart = dp(10); bottomMargin = dp(5) }
         })
         col.addView(titleRow)
 
         col.addView(searchPill("Search tools") { showToolSearch() })
+
+        col.addView(homeSpacer(minDp = 24, weight = 1f))
 
         // Quick pick + See all
         val quickHeader = LinearLayout(this).apply {
@@ -241,20 +282,24 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(20) }
+            )
         }
-        quickHeader.addView(textView("Quick pick", 17f, Color.parseColor("#333A45"), bold = true)
+        quickHeader.addView(textView("Quick pick", 18f, MainColors.text, bold = true)
             .apply {
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
-        quickHeader.addView(textView("See all", 15f, MainColors.blue, bold = true).apply {
+        quickHeader.addView(textView("See all", 14f, MainColors.blue, bold = true).apply {
             isClickable = true
             setPadding(dp(8), dp(4), dp(2), dp(4))
             setOnClickListener { showToolSearch() }
         })
         col.addView(quickHeader)
 
-        // One row of 5 quick tools (original icons + labels).
+        // One row of 5 quick tools (original icons + labels). Tile
+        // size follows the cell width so the row fills its width on
+        // wide phones instead of floating small in the middle.
+        val cellDp = (widthDp - sidePad * 2 - 8 * 4) / 5
+        val tileDp = cellDp.coerceIn(56, 68)
         val quickRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -271,19 +316,29 @@ class MainActivity : AppCompatActivity() {
                 isFocusable = true
                 setOnClickListener { openTool(tool) }
             }
-            cell.addView(toolTile(tool, tileDp = 58, iconDp = 40, radiusDp = 16f))
-            cell.addView(textView(tool.name, 12.5f, MainColors.text).apply {
+            cell.addView(toolTile(tool, tileDp = tileDp, iconDp = tileDp * 2 / 3, radiusDp = 16f))
+            cell.addView(textView(tool.name, 13f, MainColors.text).apply {
                 gravity = Gravity.CENTER
                 maxLines = 2
+                // Reserve two lines so every label sits on the same
+                // baseline rhythm whether it wraps or not.
+                minHeight = dp(32)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(7) }
+                ).apply { topMargin = dp(8) }
             })
             quickRow.addView(cell)
         }
         col.addView(quickRow)
 
-        col.addView(sectionTitle("Categories"))
+        col.addView(homeSpacer(minDp = 28, weight = 1.15f))
+
+        col.addView(textView("Categories", 18f, MainColors.text, bold = true)
+            .apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(12) }
+            })
 
         // 2x2 PERFECT-SQUARE category boxes (BubbleCard measures
         // height = width, so they stay square at any screen width).
@@ -310,33 +365,57 @@ class MainActivity : AppCompatActivity() {
             }
             col.addView(rowLayout)
         }
+
+        // Bottom breathing room that also stretches: Categories end
+        // a comfortable margin above the nav (clear of the raised
+        // Scanner circle) instead of a dead white pool.
+        col.addView(homeSpacer(minDp = 20, weight = 0.85f))
         return pageScroll(col)
     }
 
+    /**
+     * Flexible section gap for Home: [minDp] tall on a short screen
+     * (page scrolls), growing with its [weight] share of any extra
+     * viewport height on a tall screen (page fills, no dead zone).
+     */
+    private fun homeSpacer(minDp: Int, weight: Float): View = View(this).apply {
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(minDp), weight
+        )
+    }
+
     private fun categoryCard(tool: MainTool, count: String): BubbleCard {
-        val card = BubbleCard(this, tool.bubble, heightRatio = 1f)
+        // Smaller, softer bubble than the other cards (phone test:
+        // the old one was too big/prominent in the corner).
+        val card = BubbleCard(
+            this, tool.bubble, heightRatio = 1f,
+            bubbleFraction = 0.23f, bubbleAlpha = 150
+        )
         card.setOnClickListener { openTool(tool) }
-        // Tint icon tile, top-left.
-        val tile = toolTile(tool, tileDp = 54, iconDp = 30, radiusDp = 15f)
-        tile.layoutParams = FrameLayout.LayoutParams(dp(54), dp(54), Gravity.TOP or Gravity.START)
-            .apply { topMargin = dp(16); marginStart = dp(16) }
-        card.addView(tile)
         card.addView(chevron())
-        // Name + count anchored to the bottom (mockup).
-        val texts = LinearLayout(this).apply {
+        // Icon, name and count as ONE grouped block, centred
+        // vertically in the square — no hollow middle between an
+        // icon pinned to the top and text pinned to the bottom.
+        val group = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(18), dp(14), dp(14), dp(14))
             layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM or Gravity.START
-            ).apply { marginStart = dp(16); marginEnd = dp(12); bottomMargin = dp(14) }
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            )
         }
-        texts.addView(textView(tool.name, 19f, MainColors.text))
-        texts.addView(textView(count, 14f, MainColors.secondary, bold = true).apply {
+        group.addView(toolTile(tool, tileDp = 60, iconDp = 34, radiusDp = 16f))
+        group.addView(textView(tool.name, 18f, MainColors.text, bold = true).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(5) }
+            ).apply { topMargin = dp(16) }
         })
-        card.addView(texts)
+        group.addView(textView(count, 13f, MainColors.secondary).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        })
+        card.addView(group)
         return card
     }
 
@@ -348,7 +427,7 @@ class MainActivity : AppCompatActivity() {
         }
         val input = EditText(this).apply {
             hint = "Search tools"
-            textSize = 16f
+            textSize = 15f
             background = roundedBg(MainColors.searchBg, 24f, this@MainActivity)
             setPadding(dp(18), dp(12), dp(18), dp(12))
             layoutParams = LinearLayout.LayoutParams(
@@ -414,7 +493,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        header.addView(textView("Favorites", 30f, MainColors.text, bold = true).apply {
+        header.addView(textView("Favorites", 28f, MainColors.text, bold = true).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
         header.addView(FrameLayout(this).apply {
@@ -442,7 +521,7 @@ class MainActivity : AppCompatActivity() {
         searchRow.addView(iconView(R.drawable.ic_main_search, MainColors.grey, 22))
         favoritesSearch = EditText(this).apply {
             hint = "Search favorites"
-            textSize = 16f
+            textSize = 15f
             setTextColor(MainColors.text)
             setHintTextColor(MainColors.grey)
             background = null
@@ -465,11 +544,11 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(20); bottomMargin = dp(12) }
         }
-        pinnedHeader.addView(textView("Pinned tools", 17f, Color.parseColor("#333A45"), bold = true)
+        pinnedHeader.addView(textView("Pinned tools", 18f, MainColors.text, bold = true)
             .apply {
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
-        favoritesCount = textView("", 14f, MainColors.grey)
+        favoritesCount = textView("", 13f, MainColors.grey)
         pinnedHeader.addView(favoritesCount)
         col.addView(pinnedHeader)
 
@@ -495,20 +574,20 @@ class MainActivity : AppCompatActivity() {
                 layoutParams = FrameLayout.LayoutParams(dp(64), dp(64), Gravity.CENTER)
             })
         })
-        col.addView(textView("No favorites yet", 24f, MainColors.text, bold = true).apply {
+        col.addView(textView("No favorites yet", 20f, MainColors.text, bold = true).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(26) }
         })
         col.addView(textView(
-            "Pin your favourite tools here\nfor quick access.", 16f, MainColors.secondary
+            "Pin your favourite tools here\nfor quick access.", 14f, MainColors.secondary
         ).apply {
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(10) }
         })
-        col.addView(textView("+  Add favorite", 17f, Color.WHITE, bold = true).apply {
+        col.addView(textView("+  Add favorite", 15f, Color.WHITE, bold = true).apply {
             gravity = Gravity.CENTER
             background = roundedBg(MainColors.blue, 28f, this@MainActivity)
             setPadding(dp(36), dp(15), dp(36), dp(15))
@@ -520,7 +599,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { showAddFavorite() }
         })
         col.addView(textView(
-            "Long-press a tool to remove it later", 14f, MainColors.grey
+            "Long-press a tool to remove it later", 13f, MainColors.grey
         ).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -623,7 +702,7 @@ class MainActivity : AppCompatActivity() {
             ).apply { topMargin = dp(26) }
         }
         inner.addView(toolTile(tool, tileDp = 62, iconDp = 44, radiusDp = 16f))
-        inner.addView(textView(tool.name, 15f, MainColors.text).apply {
+        inner.addView(textView(tool.name, 15f, MainColors.text, bold = true).apply {
             gravity = Gravity.CENTER
             maxLines = 2
             layoutParams = LinearLayout.LayoutParams(
@@ -687,7 +766,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun buildProfile(): View {
         val col = pageColumn()
-        col.addView(textView("Profile", 30f, MainColors.text, bold = true))
+        col.addView(textView("Profile", 28f, MainColors.text, bold = true))
 
         // App card: H logo, name, real version, on-device pill.
         val appCard = BubbleCard(this, Color.parseColor("#EDF3FE"), heightRatio = 0.34f)
@@ -719,17 +798,17 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { marginStart = dp(16) }
         }
-        appTexts.addView(textView("Hakunaa", 24f, MainColors.text, bold = true))
+        appTexts.addView(textView("Hakunaa", 20f, MainColors.text, bold = true))
         appTexts.addView(textView(
             if (versionName.isNotBlank()) "Version $versionName" else "Version",
-            15f, MainColors.secondary
+            13f, MainColors.secondary
         ).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(3) }
         })
         appTexts.addView(textView(
-            "100% on-device  •  No account needed", 12.5f,
+            "100% on-device  •  No account needed", 12f,
             Color.parseColor("#137333"), bold = true
         ).apply {
             background = roundedBg(Color.parseColor("#E2F2E5"), 12f, this@MainActivity)
@@ -744,13 +823,13 @@ class MainActivity : AppCompatActivity() {
 
         // Settings
         col.addView(sectionTitle("Settings"))
-        themeValue = textView(themeChoice(), 15f, MainColors.secondary)
+        themeValue = textView(themeChoice(), 14f, MainColors.secondary)
         cacheValue = textView(
             CacheManager.durationLabel(CacheManager.getDurationMinutes(this)),
-            15f, MainColors.secondary
+            14f, MainColors.secondary
         )
         notifValue = textView(
-            if (notificationsOn()) "On" else "Off", 15f, MainColors.secondary
+            if (notificationsOn()) "On" else "Off", 14f, MainColors.secondary
         )
         col.addView(settingsCard(Color.parseColor("#FFF7E0"), listOf(
             ProfileRow(R.drawable.ic_main_theme, "#E3EDFD", MainColors.blue,
@@ -830,7 +909,7 @@ class MainActivity : AppCompatActivity() {
                     layoutParams = FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER)
                 })
             })
-            rowLayout.addView(textView(row.title, 16.5f, MainColors.text).apply {
+            rowLayout.addView(textView(row.title, 16f, MainColors.text).apply {
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                     .apply { marginStart = dp(16) }
             })
@@ -927,7 +1006,7 @@ class MainActivity : AppCompatActivity() {
     private fun showRequestToolDialog() {
         val input = EditText(this).apply {
             hint = "Which tool do you want?"
-            textSize = 16f
+            textSize = 15f
             setPadding(dp(20), dp(16), dp(20), dp(16))
         }
         AlertDialog.Builder(this)
@@ -1013,7 +1092,7 @@ class MainActivity : AppCompatActivity() {
             clipChildren = false
             clipToPadding = false
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(66)
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(68)
             )
         }
         // Hairline top border.
@@ -1051,9 +1130,10 @@ class MainActivity : AppCompatActivity() {
     ): LinearLayout {
         val cell = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
+            // Centred vertically in the bar, so icon + label keep a
+            // clear margin above and below on every tab.
+            gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
-            setPadding(0, dp(7), 0, dp(5))
             isClickable = true
             isFocusable = true
             setOnClickListener { onTap() }
@@ -1091,10 +1171,14 @@ class MainActivity : AppCompatActivity() {
             }
         }
         cell.addView(FrameLayout(this).apply {
-            background = ovalBg(MainColors.sky)
+            // White ring + shadow: the raised circle reads as a
+            // complete circle over the hairline and the content
+            // behind it (never clipped — see the clipChildren chain
+            // in onCreate / buildBottomNav).
+            background = ovalBg(MainColors.sky, Color.WHITE, 3, this@MainActivity)
             elevation = dp(6).toFloat()
-            layoutParams = LinearLayout.LayoutParams(dp(56), dp(56)).apply {
-                topMargin = -dp(18)
+            layoutParams = LinearLayout.LayoutParams(dp(58), dp(58)).apply {
+                topMargin = -dp(19)
             }
             addView(iconView(R.drawable.ic_scanner, Color.WHITE, 28).apply {
                 layoutParams = FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER)
@@ -1104,7 +1188,7 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(3) }
+            ).apply { topMargin = dp(4) }
         })
         return cell
     }
