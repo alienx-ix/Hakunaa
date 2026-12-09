@@ -11,6 +11,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
+import android.view.ViewGroup
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -43,6 +44,13 @@ import com.hakunaa.app.whatsapp.WhatsAppOptimizeActivity
  * destination. Navigation only; no tool behaviour reads this.
  */
 const val EXTRA_OPEN_TOOL = "hakunaa_open_tool"
+
+/**
+ * Intent extra naming the Main tab to show ("home" / "favorites" /
+ * "profile") when returning to MainActivity from the Files tab's
+ * bottom navigation. Navigation only.
+ */
+const val EXTRA_MAIN_TAB = "hakunaa_main_tab"
 
 object MainColors {
     val text = Color.parseColor("#111827") // hakunaa_text, app original
@@ -312,3 +320,152 @@ fun Context.toolTile(tool: MainTool, tileDp: Int, iconDp: Int, radiusDp: Float =
         layoutParams = LinearLayout.LayoutParams(dp(tileDp), dp(tileDp))
         addView(toolIconView(tool, iconDp))
     }
+
+
+// ----------------------------------------------------------------------
+// Shared bottom navigation (Main tabs + Files). ONE builder so the bar
+// is pixel-identical on every tab screen — Files is a separate
+// activity, and building its bar separately is how it ended up with
+// NO bottom navigation at all (user phone test 2026-12-09).
+// ----------------------------------------------------------------------
+
+enum class MainNavTab { HOME, FAVORITES, FILES, PROFILE }
+
+/** The built bar plus a way to move the active highlight. */
+class MainBottomNav(
+    val view: View,
+    val setActive: (MainNavTab) -> Unit
+)
+
+/**
+ * Bottom nav: Home / Favorites / Scanner (raised sky-blue circle,
+ * centre) / Files / Profile. [active] starts highlighted; the owner
+ * routes taps through the callbacks (Main switches pages in place,
+ * Files returns to Main with EXTRA_MAIN_TAB). Scanner is an action,
+ * never an active state — it opens the existing Scanner activity.
+ */
+fun Context.buildMainBottomNav(
+    active: MainNavTab,
+    onHome: () -> Unit,
+    onFavorites: () -> Unit,
+    onScanner: () -> Unit,
+    onFiles: () -> Unit,
+    onProfile: () -> Unit
+): MainBottomNav {
+    val items = mutableMapOf<MainNavTab, Pair<FrameLayout, TextView>>()
+
+    fun navItem(
+        tabKey: MainNavTab, icon: Int, label: String, onTap: () -> Unit
+    ): LinearLayout {
+        val cell = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onTap() }
+        }
+        val pill = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(56), dp(30))
+        }
+        pill.addView(iconView(icon, MainColors.grey, 24).apply {
+            layoutParams = FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER)
+        })
+        cell.addView(pill)
+        val labelView = textView(label, 12f, MainColors.grey).apply {
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(3) }
+        }
+        cell.addView(labelView)
+        items[tabKey] = pill to labelView
+        return cell
+    }
+
+    fun scannerItem(): LinearLayout {
+        val cell = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            clipChildren = false
+            clipToPadding = false
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onScanner() }
+        }
+        cell.addView(FrameLayout(this).apply {
+            // Premium face: diagonal sky gradient + white ring +
+            // soft elevation (flat blue read as poor on device).
+            // Icon glyph unchanged pending the user's pick.
+            background = scannerButtonBg()
+            elevation = dp(8).toFloat()
+            layoutParams = LinearLayout.LayoutParams(dp(60), dp(60)).apply {
+                topMargin = -dp(20)
+            }
+            addView(iconView(R.drawable.ic_main_scanner, Color.WHITE, 32).apply {
+                layoutParams = FrameLayout.LayoutParams(dp(32), dp(32), Gravity.CENTER)
+            })
+        })
+        cell.addView(textView("Scanner", 12f, Color.parseColor("#0277BD"), bold = true).apply {
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4) }
+        })
+        return cell
+    }
+
+    val nav = FrameLayout(this).apply {
+        setBackgroundColor(Color.WHITE)
+        clipChildren = false
+        clipToPadding = false
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(68)
+        )
+    }
+    // Hairline top border.
+    nav.addView(View(this).apply {
+        setBackgroundColor(Color.parseColor("#E8ECF2"))
+        layoutParams = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(1), Gravity.TOP
+        )
+    })
+    val row = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        clipChildren = false
+        clipToPadding = false
+        layoutParams = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        )
+    }
+    row.addView(navItem(MainNavTab.HOME, R.drawable.ic_main_home, "Home", onHome))
+    row.addView(navItem(MainNavTab.FAVORITES, R.drawable.ic_main_star_outline, "Favorites", onFavorites))
+    row.addView(scannerItem())
+    row.addView(navItem(MainNavTab.FILES, R.drawable.ic_folder, "Files", onFiles))
+    row.addView(navItem(MainNavTab.PROFILE, R.drawable.ic_main_person, "Profile", onProfile))
+    nav.addView(row)
+
+    fun setActive(activeTab: MainNavTab) {
+        for ((t, views) in items) {
+            val isActive = t == activeTab
+            views.first.background =
+                if (isActive) roundedBg(MainColors.activePill, 15f, this) else null
+            val icon = views.first.getChildAt(0) as? ImageView
+            if (t == MainNavTab.FAVORITES) {
+                icon?.setImageResource(
+                    if (isActive) R.drawable.ic_main_star
+                    else R.drawable.ic_main_star_outline
+                )
+            }
+            icon?.imageTintList = ColorStateList.valueOf(
+                if (isActive) MainColors.text else MainColors.grey
+            )
+            views.second.setTextColor(if (isActive) MainColors.text else MainColors.grey)
+            views.second.typeface =
+                Typeface.create("sans-serif", if (isActive) Typeface.BOLD else Typeface.NORMAL)
+        }
+    }
+    setActive(active)
+    return MainBottomNav(nav, ::setActive)
+}

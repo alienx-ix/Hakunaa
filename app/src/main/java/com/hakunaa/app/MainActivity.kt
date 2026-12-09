@@ -30,16 +30,19 @@ import com.hakunaa.app.core.StatusBar
 import com.hakunaa.app.files.FilesActivity
 import com.hakunaa.app.scanner.ScannerActivity
 import com.hakunaa.app.ui.BubbleCard
+import com.hakunaa.app.ui.EXTRA_MAIN_TAB
 import com.hakunaa.app.ui.EXTRA_OPEN_TOOL
+import com.hakunaa.app.ui.MainBottomNav
 import com.hakunaa.app.ui.MainColors
+import com.hakunaa.app.ui.MainNavTab
 import com.hakunaa.app.ui.MainTool
 import com.hakunaa.app.ui.ToolCatalogue
+import com.hakunaa.app.ui.buildMainBottomNav
 import com.hakunaa.app.ui.chevron
 import com.hakunaa.app.ui.dp
 import com.hakunaa.app.ui.iconView
 import com.hakunaa.app.ui.ovalBg
 import com.hakunaa.app.ui.roundedBg
-import com.hakunaa.app.ui.scannerButtonBg
 import com.hakunaa.app.ui.textView
 import com.hakunaa.app.ui.toolTile
 
@@ -63,14 +66,18 @@ class MainActivity : AppCompatActivity() {
     private lateinit var favoritesEmpty: View
     private lateinit var favoritesCount: TextView
     private lateinit var favoritesSearch: EditText
-    private lateinit var homeSearch: EditText
-    private lateinit var homeSearchClear: View
     private lateinit var homeSections: LinearLayout
-    private lateinit var homeResults: LinearLayout
     private lateinit var favoritesSuggestions: LinearLayout
     private lateinit var favoritesHint: TextView
-    private var homeSearchActive = false
-    private val navItems = mutableMapOf<Tab, Pair<FrameLayout, TextView>>()
+    private lateinit var bottomNav: MainBottomNav
+    // Dedicated full-screen search overlay (professional fix): it
+    // sits ON TOP of Home, which is never hidden or rebuilt, so
+    // closing search restores Home exactly as it was (scroll too).
+    private lateinit var searchOverlay: View
+    private lateinit var searchInput: EditText
+    private lateinit var searchClear: View
+    private lateinit var searchResults: LinearLayout
+    private var searchOpen = false
     private var versionName: String = ""
     private var themeValue: TextView? = null
     private var cacheValue: TextView? = null
@@ -129,8 +136,22 @@ class MainActivity : AppCompatActivity() {
         content.addView(homePage)
         content.addView(favoritesPage)
         content.addView(profilePage)
-        shell.addView(buildBottomNav())
-        showTab(Tab.HOME)
+        bottomNav = buildMainBottomNav(
+            active = MainNavTab.HOME,
+            onHome = { showTab(Tab.HOME) },
+            onFavorites = { showTab(Tab.FAVORITES) },
+            onScanner = {
+                startActivity(Intent(this, ScannerActivity::class.java))
+            },
+            onFiles = { openFiles() },
+            onProfile = { showTab(Tab.PROFILE) }
+        )
+        shell.addView(bottomNav.view)
+        // Search overlay above everything (incl. bottom nav), like
+        // a dedicated search screen; hidden until search is tapped.
+        searchOverlay = buildSearchOverlay()
+        root.addView(searchOverlay)
+        showTab(tabFromIntent(intent))
 
         // Cache cycle (v0.1.249, off-thread since 2026-12-06): delete
         // expired cache files on app start.
@@ -142,6 +163,21 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        // Returning from the Files tab's bottom navigation lands on
+        // the tapped tab (Files finishes itself, Main was underneath).
+        showTab(tabFromIntent(intent))
+    }
+
+    private fun tabFromIntent(intent: Intent?): Tab =
+        when (intent?.getStringExtra(EXTRA_MAIN_TAB)) {
+            "favorites" -> Tab.FAVORITES
+            "profile" -> Tab.PROFILE
+            else -> Tab.HOME
+        }
+
     override fun onResume() {
         super.onResume()
         // Notification state can change in system Settings while away.
@@ -151,9 +187,9 @@ class MainActivity : AppCompatActivity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         when {
-            // Back first leaves Home search (clears query, restores
-            // Quick pick + Categories, drops the keyboard).
-            tab == Tab.HOME && homeSearchActive -> clearHomeSearch()
+            // Back first closes the search screen; Home underneath
+            // was never touched, so it reappears exactly as left.
+            searchOpen -> closeSearch()
             tab != Tab.HOME -> showTab(Tab.HOME)
             else -> super.onBackPressed()
         }
@@ -170,9 +206,18 @@ class MainActivity : AppCompatActivity() {
         // Category boxes carry their category id, which no receiver
         // routes, so they land on their menu exactly as before.
         // Image to PDF's destination IS its tool screen already.
-        startActivity(Intent(this, tool.destination).apply {
+        val intent = Intent(this, tool.destination).apply {
             putExtra(EXTRA_OPEN_TOOL, tool.id)
-        })
+        }
+        if (tool.destination == FilesActivity::class.java) {
+            // Files is a bottom-nav tab: instant switch, no slide.
+            intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
+            startActivity(intent, ActivityOptions.makeCustomAnimation(this, 0, 0).toBundle())
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        } else {
+            startActivity(intent)
+        }
     }
 
     private fun showTab(newTab: Tab) {
@@ -180,26 +225,25 @@ class MainActivity : AppCompatActivity() {
         homePage.visibility = if (newTab == Tab.HOME) View.VISIBLE else View.GONE
         favoritesPage.visibility = if (newTab == Tab.FAVORITES) View.VISIBLE else View.GONE
         profilePage.visibility = if (newTab == Tab.PROFILE) View.VISIBLE else View.GONE
-        for ((t, views) in navItems) {
-            val active = t == newTab
-            views.first.background =
-                if (active) roundedBg(MainColors.activePill, 15f, this) else null
-            if (t == Tab.FAVORITES) {
-                (views.first.getChildAt(0) as? android.widget.ImageView)
-                    ?.setImageResource(
-                        if (active) R.drawable.ic_main_star
-                        else R.drawable.ic_main_star_outline
-                    )
-            }
-            (views.first.getChildAt(0) as? android.widget.ImageView)?.imageTintList =
-                android.content.res.ColorStateList.valueOf(
-                    if (active) MainColors.text else MainColors.grey
-                )
-            views.second.setTextColor(if (active) MainColors.text else MainColors.grey)
-            views.second.typeface =
-                Typeface.create("sans-serif", if (active) Typeface.BOLD else Typeface.NORMAL)
+        if (::bottomNav.isInitialized) {
+            bottomNav.setActive(
+                when (newTab) {
+                    Tab.HOME -> MainNavTab.HOME
+                    Tab.FAVORITES -> MainNavTab.FAVORITES
+                    Tab.PROFILE -> MainNavTab.PROFILE
+                }
+            )
         }
         if (newTab == Tab.FAVORITES) refreshFavorites()
+    }
+
+    /** Files tab: separate activity, instant tab-switch (no slide). */
+    private fun openFiles() {
+        val intent = Intent(this, FilesActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
+        startActivity(intent, ActivityOptions.makeCustomAnimation(this, 0, 0).toBundle())
+        @Suppress("DEPRECATION")
+        overridePendingTransition(0, 0)
     }
 
     private fun pageScroll(content: LinearLayout): ScrollView = ScrollView(this).apply {
@@ -256,18 +300,6 @@ class MainActivity : AppCompatActivity() {
         col.addView(textView("Hakunaa", 24f, MainColors.text, bold = true))
 
         col.addView(buildHomeSearchBar())
-
-        // Live search results live here (hidden until search is
-        // focused / typed in); Quick pick + Categories sit in
-        // homeSections below and hide while searching.
-        homeResults = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-        col.addView(homeResults)
 
         homeSections = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -429,23 +461,74 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ------------------------------------------------------------------
-    // Home live search (functional redesign: type -> matching tools
-    // appear under the search bar -> tap opens the tool directly.
-    // Replaces the old dialog-only search.)
+    // Search screen (professional fix): a dedicated full-screen
+    // overlay ON TOP of Home — back arrow, autofocused field, live
+    // results, tap opens the tool directly. Home is never hidden,
+    // cleared or rebuilt underneath (the old in-Home search hid
+    // Quick pick + Categories and only restored them on exit), so
+    // back/close returns to Home instantly, exactly as left,
+    // scroll position included.
     // ------------------------------------------------------------------
 
+    /** Home search pill: looks like a field, opens the search screen. */
     private fun buildHomeSearchBar(): LinearLayout {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = roundedBg(MainColors.searchBg, 26f, this@MainActivity)
-            setPadding(dp(18), 0, dp(10), 0)
+            setPadding(dp(18), 0, dp(18), 0)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(54)
             ).apply { topMargin = dp(16) }
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { openSearch() }
         }
         row.addView(iconView(R.drawable.ic_main_search, MainColors.grey, 22))
-        homeSearch = EditText(this).apply {
+        row.addView(textView("Search tools", 15f, MainColors.grey).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(12) }
+        })
+        return row
+    }
+
+    private fun buildSearchOverlay(): View {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.WHITE)
+            visibility = View.GONE
+            isClickable = true // consume taps: nothing falls through to Home
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        // Top bar: back arrow + search field (autofocus on open).
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(10), dp(16), dp(10))
+        }
+        topBar.addView(FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Back"
+            addView(iconView(R.drawable.ic_main_back, MainColors.text, 24).apply {
+                layoutParams = FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER)
+            })
+            setOnClickListener { closeSearch() }
+        })
+        val fieldRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBg(MainColors.searchBg, 26f, this@MainActivity)
+            setPadding(dp(18), 0, dp(10), 0)
+            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f)
+                .apply { marginStart = dp(4) }
+        }
+        fieldRow.addView(iconView(R.drawable.ic_main_search, MainColors.grey, 22))
+        searchInput = EditText(this).apply {
             hint = "Search tools"
             textSize = 15f
             typeface = Typeface.create("sans-serif", Typeface.NORMAL)
@@ -456,37 +539,33 @@ class MainActivity : AppCompatActivity() {
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 .apply { marginStart = dp(12) }
-            setOnFocusChangeListener { _, hasFocus ->
-                if (hasFocus) activateHomeSearch()
-            }
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEARCH) {
                     // Open the top match directly.
                     val q = text?.toString()?.trim()?.lowercase().orEmpty()
-                    val first = ToolCatalogue.tools.firstOrNull {
-                        q.isEmpty() || it.name.lowercase().contains(q)
-                    }
-                    if (first != null) openTool(first)
+                    val first = searchMatches(q).firstOrNull()
+                    if (first != null) openFromSearch(first)
                     true
                 } else false
             }
             addTextChangedListener(object : TextWatcher {
                 override fun afterTextChanged(s: Editable?) {
                     val q = s?.toString()?.trim()?.lowercase().orEmpty()
-                    homeSearchClear.visibility = if (q.isEmpty()) View.GONE else View.VISIBLE
-                    if (q.isNotEmpty() || homeSearchActive) refreshHomeResults(q)
+                    searchClear.visibility = if (q.isEmpty()) View.GONE else View.VISIBLE
+                    refreshSearchResults(q)
                 }
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
             })
         }
-        row.addView(homeSearch)
-        // Clear (x) — only while there is text to clear.
-        homeSearchClear = FrameLayout(this).apply {
+        fieldRow.addView(searchInput)
+        // Clear (x) — clears the query, stays on the search screen.
+        searchClear = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
             visibility = View.GONE
             isClickable = true
             isFocusable = true
+            contentDescription = "Clear search"
             addView(textView("✕", 15f, MainColors.grey, bold = true).apply {
                 gravity = Gravity.CENTER
                 layoutParams = FrameLayout.LayoutParams(
@@ -494,30 +573,60 @@ class MainActivity : AppCompatActivity() {
                     Gravity.CENTER
                 )
             })
-            setOnClickListener { clearHomeSearch() }
+            setOnClickListener { searchInput.setText("") }
         }
-        row.addView(homeSearchClear)
-        return row
+        fieldRow.addView(searchClear)
+        topBar.addView(fieldRow)
+        col.addView(topBar)
+
+        searchResults = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(4), dp(20), dp(20))
+        }
+        col.addView(ScrollView(this).apply {
+            setBackgroundColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+            addView(searchResults)
+        })
+        return col
     }
 
-    private fun activateHomeSearch() {
-        if (homeSearchActive) return
-        homeSearchActive = true
-        homeSections.visibility = View.GONE
-        homeResults.visibility = View.VISIBLE
-        refreshHomeResults(homeSearch.text?.toString()?.trim()?.lowercase().orEmpty())
+    private fun openSearch() {
+        searchOpen = true
+        searchOverlay.visibility = View.VISIBLE
+        refreshSearchResults(searchInput.text?.toString()?.trim()?.lowercase().orEmpty())
+        searchInput.requestFocus()
+        searchInput.post {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.showSoftInput(searchInput, InputMethodManager.SHOW_IMPLICIT)
+        }
     }
 
-    private fun clearHomeSearch() {
-        homeSearchActive = false
-        homeSearch.setText("")
-        homeSearchClear.visibility = View.GONE
-        homeResults.visibility = View.GONE
-        homeSections.visibility = View.VISIBLE
-        homeSearch.clearFocus()
+    private fun closeSearch() {
+        searchOpen = false
+        searchOverlay.visibility = View.GONE
+        searchInput.setText("")
+        searchClear.visibility = View.GONE
+        searchInput.clearFocus()
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-        imm?.hideSoftInputFromWindow(homeSearch.windowToken, 0)
+        imm?.hideSoftInputFromWindow(searchInput.windowToken, 0)
+        // Home underneath was never touched: exact state restored.
     }
+
+    /** Tap a result: close search first so Back from the tool lands on Home. */
+    private fun openFromSearch(tool: MainTool) {
+        closeSearch()
+        openTool(tool)
+    }
+
+    private fun searchMatches(query: String): List<MainTool> =
+        if (query.isEmpty()) ToolCatalogue.tools
+        else ToolCatalogue.tools.filter {
+            it.name.lowercase().contains(query) ||
+                toolCategoryLabel(it).lowercase().contains(query)
+        }
 
     /** Category label shown under a tool name in search results. */
     private fun toolCategoryLabel(tool: MainTool): String = when (tool.id) {
@@ -530,57 +639,80 @@ class MainActivity : AppCompatActivity() {
         else -> "Tool"
     }
 
-    private fun refreshHomeResults(query: String) {
-        homeResults.removeAllViews()
-        val matches = if (query.isEmpty()) ToolCatalogue.tools
-        else ToolCatalogue.tools.filter { it.name.lowercase().contains(query) }
-        homeResults.addView(textView(
-            if (query.isEmpty()) "All tools" else "Results",
-            13f, MainColors.grey, bold = true
-        ).apply {
+    private fun searchSectionTitle(text: String): TextView =
+        textView(text, 13f, MainColors.grey, bold = true).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(18); bottomMargin = dp(10) }
+        }
+
+    private fun searchToolRow(tool: MainTool): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = roundedBg(Color.WHITE, 16f, this@MainActivity, MainColors.border)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { openFromSearch(tool) }
+        }
+        row.addView(toolTile(tool, tileDp = 48, iconDp = 34, radiusDp = 14f))
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            ).apply { marginStart = dp(14) }
+        }
+        texts.addView(textView(tool.name, 15f, MainColors.text, bold = true))
+        texts.addView(textView(toolCategoryLabel(tool), 13f, MainColors.secondary).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(2) }
         })
+        row.addView(texts)
+        row.addView(iconView(
+            R.drawable.ic_main_chevron, Color.parseColor("#9AA3B2"), 18
+        ).apply { layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)) })
+        return row
+    }
+
+    private fun refreshSearchResults(query: String) {
+        if (!::searchResults.isInitialized) return
+        searchResults.removeAllViews()
+        if (query.isEmpty()) {
+            // Suggestions: pinned tools first (the user's own quick
+            // access), then Quick tools, Categories and More — the
+            // full catalogue, grouped like the Add-favorite picker.
+            val pinned = favoriteIds().mapNotNull { ToolCatalogue.byId(it) }
+            if (pinned.isNotEmpty()) {
+                searchResults.addView(searchSectionTitle("Pinned"))
+                for (tool in pinned) searchResults.addView(searchToolRow(tool))
+            }
+            val groups = listOf(
+                "Quick tools" to ToolCatalogue.quickPick,
+                "Categories" to listOf("pdf_tools", "video_tools", "image_tools", "whatsapp")
+                    .mapNotNull { ToolCatalogue.byId(it) },
+                "More" to listOf("scanner", "files").mapNotNull { ToolCatalogue.byId(it) }
+            )
+            for ((groupName, tools) in groups) {
+                searchResults.addView(searchSectionTitle(groupName))
+                for (tool in tools) searchResults.addView(searchToolRow(tool))
+            }
+            return
+        }
+        val matches = searchMatches(query)
+        searchResults.addView(searchSectionTitle("Results"))
         if (matches.isEmpty()) {
-            homeResults.addView(textView(
+            searchResults.addView(textView(
                 "No tool matches \"$query\". Try \"compress\", \"merge\" or \"scan\".",
                 14f, MainColors.secondary
             ).apply { setPadding(0, dp(8), 0, dp(8)) })
             return
         }
-        for (tool in matches) {
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(12), dp(10), dp(12), dp(10))
-                background = roundedBg(Color.WHITE, 16f, this@MainActivity, MainColors.border)
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(10) }
-                isClickable = true
-                isFocusable = true
-                setOnClickListener { openTool(tool) }
-            }
-            row.addView(toolTile(tool, tileDp = 48, iconDp = 34, radiusDp = 14f))
-            val texts = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-                ).apply { marginStart = dp(14) }
-            }
-            texts.addView(textView(tool.name, 15f, MainColors.text, bold = true))
-            texts.addView(textView(toolCategoryLabel(tool), 13f, MainColors.secondary).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(2) }
-            })
-            row.addView(texts)
-            row.addView(iconView(
-                R.drawable.ic_main_chevron, Color.parseColor("#9AA3B2"), 18
-            ).apply { layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)) })
-            homeResults.addView(row)
-        }
+        for (tool in matches) searchResults.addView(searchToolRow(tool))
     }
 
     // ------------------------------------------------------------------
@@ -1414,128 +1546,6 @@ class MainActivity : AppCompatActivity() {
             )
             .setPositiveButton("OK", null)
             .show()
-    }
-
-    // ------------------------------------------------------------------
-    // Bottom nav
-    // ------------------------------------------------------------------
-
-    private fun buildBottomNav(): View {
-        val nav = FrameLayout(this).apply {
-            setBackgroundColor(Color.WHITE)
-            clipChildren = false
-            clipToPadding = false
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(68)
-            )
-        }
-        // Hairline top border.
-        nav.addView(View(this).apply {
-            setBackgroundColor(Color.parseColor("#E8ECF2"))
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(1), Gravity.TOP
-            )
-        })
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            clipChildren = false
-            clipToPadding = false
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        }
-        row.addView(navItem(Tab.HOME, R.drawable.ic_main_home, "Home") { showTab(Tab.HOME) })
-        row.addView(navItem(Tab.FAVORITES, R.drawable.ic_main_star_outline, "Favorites") {
-            showTab(Tab.FAVORITES)
-        })
-        row.addView(scannerNavItem())
-        row.addView(navItem(null, R.drawable.ic_folder, "Files") {
-            // Files is a separate activity (other tabs switch
-            // in-place), so the default window animation slid it
-            // in from the right. Launch with NO animation so it
-            // matches the instant tab switch. FilesActivity also
-            // suppresses its exit animation (navigation only).
-            val intent = Intent(this, FilesActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
-            startActivity(intent, ActivityOptions.makeCustomAnimation(this, 0, 0).toBundle())
-            @Suppress("DEPRECATION")
-            overridePendingTransition(0, 0)
-        })
-        row.addView(navItem(Tab.PROFILE, R.drawable.ic_main_person, "Profile") {
-            showTab(Tab.PROFILE)
-        })
-        nav.addView(row)
-        return nav
-    }
-
-    private fun navItem(
-        tabKey: Tab?, icon: Int, label: String, onTap: () -> Unit
-    ): LinearLayout {
-        val cell = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            // Centred vertically in the bar, so icon + label keep a
-            // clear margin above and below on every tab.
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { onTap() }
-        }
-        val pill = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(56), dp(30))
-        }
-        pill.addView(iconView(icon, MainColors.grey, 24).apply {
-            layoutParams = FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER)
-        })
-        cell.addView(pill)
-        val labelView = textView(label, 12f, MainColors.grey).apply {
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(3) }
-        }
-        cell.addView(labelView)
-        if (tabKey != null) navItems[tabKey] = pill to labelView
-        return cell
-    }
-
-    /** Center raised sky-blue Scanner circle + label (mockup). */
-    private fun scannerNavItem(): LinearLayout {
-        val cell = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            clipChildren = false
-            clipToPadding = false
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
-            isClickable = true
-            isFocusable = true
-            setOnClickListener {
-                startActivity(Intent(this@MainActivity, ScannerActivity::class.java))
-            }
-        }
-        cell.addView(FrameLayout(this).apply {
-            // White ring + shadow: the raised circle reads as a
-            // complete circle over the hairline and the content
-            // behind it (never clipped — see the clipChildren chain
-            // in onCreate / buildBottomNav).
-            // Premium face: diagonal sky gradient + white ring +
-            // soft elevation (flat blue read as poor on device).
-            background = scannerButtonBg()
-            elevation = dp(8).toFloat()
-            layoutParams = LinearLayout.LayoutParams(dp(60), dp(60)).apply {
-                topMargin = -dp(20)
-            }
-            addView(iconView(R.drawable.ic_main_scanner, Color.WHITE, 32).apply {
-                layoutParams = FrameLayout.LayoutParams(dp(32), dp(32), Gravity.CENTER)
-            })
-        })
-        cell.addView(textView("Scanner", 12f, Color.parseColor("#0277BD"), bold = true).apply {
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(4) }
-        })
-        return cell
     }
 
     companion object {

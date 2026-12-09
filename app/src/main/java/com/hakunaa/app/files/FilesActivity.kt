@@ -14,6 +14,7 @@ import android.os.ParcelFileDescriptor
 import android.os.StatFs
 import android.provider.MediaStore
 import android.view.Gravity
+import android.view.ViewGroup
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -29,7 +30,12 @@ import com.hakunaa.app.R
 import com.hakunaa.app.core.CacheManager
 import com.hakunaa.app.core.FileUtils
 import com.hakunaa.app.core.MediaStoreSaver
+import com.hakunaa.app.MainActivity
 import com.hakunaa.app.core.StatusBar
+import com.hakunaa.app.scanner.ScannerActivity
+import com.hakunaa.app.ui.EXTRA_MAIN_TAB
+import com.hakunaa.app.ui.MainNavTab
+import com.hakunaa.app.ui.buildMainBottomNav
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -170,15 +176,35 @@ class FilesActivity : AppCompatActivity() {
             pendingSaveAsUri = try { Uri.parse(it) } catch (_: Throwable) { null }
         }
         StatusBar.setup(this, true)
+        // Shell: Files content above, shared bottom navigation
+        // below — the SAME bar as Home/Favorites/Profile (one
+        // builder in ui/MainUi.kt), Files highlighted. Files used
+        // to open with NO bottom nav at all (user phone test
+        // 2026-12-09: "Files Tab pona Bottom Navigation Hide
+        // aaguthu"). Nav UI + tab routing only; Files behaviour
+        // below is unchanged.
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(pageBg)
+            // Raised Scanner circle overlaps the nav top edge:
+            // ancestors must not clip it (same chain as Main).
+            clipChildren = false
+            clipToPadding = false
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.MATCH_PARENT
             )
         }
         setContentView(root)
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+        }
+        root.addView(content)
 
         // Header: X + "Files" (flush below the status bar — perfect top place).
         // v0.1.252: the status-bar-height padding was a DOUBLE gap — the
@@ -213,7 +239,7 @@ class FilesActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { marginStart = dp(16) }
         })
-        root.addView(header)
+        content.addView(header)
 
         // Storage card.
         val storageCard = LinearLayout(this).apply {
@@ -264,7 +290,7 @@ class FilesActivity : AppCompatActivity() {
         }
         barTrack.addView(storageBarFill)
         storageCard.addView(barTrack)
-        root.addView(storageCard)
+        content.addView(storageCard)
 
         // Segmented tabs: Files | Cache.
         tabContainer = LinearLayout(this).apply {
@@ -283,7 +309,7 @@ class FilesActivity : AppCompatActivity() {
         tabCache = tabButton("Cache", false) { showTab(true) }
         tabContainer.addView(tabFiles)
         tabContainer.addView(tabCache)
-        root.addView(tabContainer)
+        content.addView(tabContainer)
 
         // Files tab content.
         filesBox = LinearLayout(this).apply {
@@ -292,8 +318,7 @@ class FilesActivity : AppCompatActivity() {
         }
         filesScroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.MATCH_PARENT
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
             )
             addView(filesBox)
         }
@@ -304,21 +329,51 @@ class FilesActivity : AppCompatActivity() {
         }
         cacheScroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.MATCH_PARENT
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
             )
             addView(cacheBox)
         }
-        root.addView(filesScroll)
-        root.addView(cacheScroll)
+        content.addView(filesScroll)
+        content.addView(cacheScroll)
 
         buildFilesTab()
         buildCacheTab()
         refreshStorage()
         showTab(false)
+        root.addView(buildMainBottomNav(
+            active = MainNavTab.FILES,
+            onHome = { returnToMainTab("home") },
+            onFavorites = { returnToMainTab("favorites") },
+            onScanner = {
+                startActivity(Intent(this, ScannerActivity::class.java))
+            },
+            onFiles = { /* already on Files */ },
+            onProfile = { returnToMainTab("profile") }
+        ).view)
         // 2026-12-06 (L-6): showTab just refreshed — the onResume
         // that follows immediately must not refresh again.
         skipNextResumeRefresh = true
+    }
+
+    /**
+     * Bottom-nav tab tap inside Files: return to Main on that tab.
+     * Main is underneath in the stack (Files was launched from it),
+     * so CLEAR_TOP | SINGLE_TOP brings it forward via onNewIntent
+     * with EXTRA_MAIN_TAB, and Files finishes — no stack growth, no
+     * slide animation, exactly like an in-place tab switch.
+     */
+    private fun returnToMainTab(tab: String) {
+        val intent = Intent(this, MainActivity::class.java)
+            .putExtra(EXTRA_MAIN_TAB, tab)
+            .addFlags(
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_NO_ANIMATION
+            )
+        startActivity(intent)
+        @Suppress("DEPRECATION")
+        overridePendingTransition(0, 0)
+        finish()
     }
 
     // v0.1.260 (audit L-W5): keep the pending Save As source
