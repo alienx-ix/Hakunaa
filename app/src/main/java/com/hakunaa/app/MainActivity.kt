@@ -46,6 +46,7 @@ import com.hakunaa.app.ui.ovalBg
 import com.hakunaa.app.ui.roundedBg
 import com.hakunaa.app.ui.textView
 import com.hakunaa.app.ui.toolTile
+import com.hakunaa.app.ui.waveColor
 
 /**
  * Main UI redesign (Home / Favorites / Profile in one activity,
@@ -839,7 +840,7 @@ class MainActivity : AppCompatActivity() {
 
         favoritesGrid = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            // Star badges overlap each card's top-right corner.
+            // No clipping surprises for card badges/shadows.
             clipChildren = false
             clipToPadding = false
         }
@@ -1059,20 +1060,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun favoriteCard(tool: MainTool): BubbleCard {
-        // User-approved Favorites idea: PERFECT SQUARE equal boxes,
-        // soft tint bubble at the LEFT BOTTOM end, premium gold star
-        // badge on the top-right corner (no bubble there), icon
-        // perfectly centred at one equal size, name centred under it
-        // with the same spacing in every box.
+        // Old taller box style kept (user confirmed OK): equal
+        // boxes, icon tile + name centred, premium gold star
+        // badge fully inside the top-right, and the wave
+        // gradient along the bottom (user pick option 3,
+        // replacing the bubble): pale tint fading into the
+        // tool colour, clear of icon and name text.
         val card = BubbleCard(
-            this, tool.bubble, heightRatio = 1f,
-            // Bubble kept small/soft + centre outside the corner
-            // (see BubbleCard) so it never touches icon or name:
-            // on a 360dp phone the box is ~99dp, r ~18dp, visible
-            // cap reaches ~10dp in from the left/bottom edges,
-            // ~12dp clear of the widest centred name glyphs.
-            bubbleFraction = 0.18f, bubbleAlpha = 130,
-            bubbleBottomLeft = true
+            this, tool.tileBg, heightRatio = 1.30f,
+            waveColor = tool.waveColor()
         )
         card.clipChildren = false
         card.clipToPadding = false
@@ -1092,67 +1088,74 @@ class MainActivity : AppCompatActivity() {
         val inner = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(dp(6), dp(8), dp(6), dp(8))
+            // Extra bottom padding centres the icon/name block
+            // above the wave band, so the wave never touches
+            // the name glyphs even on narrow 3-column boxes.
+            setPadding(dp(6), dp(10), dp(6), dp(18))
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
-        inner.addView(toolTile(tool, tileDp = 44, iconDp = 32, radiusDp = 14f))
-        inner.addView(textView(tool.name, 13f, MainColors.text, bold = true).apply {
+        inner.addView(toolTile(tool, tileDp = 54, iconDp = 38, radiusDp = 16f))
+        inner.addView(textView(tool.name, 13.5f, MainColors.text, bold = true).apply {
             gravity = Gravity.CENTER
             maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
             setLineSpacing(0f, 1.05f)
-            minHeight = dp(32)
+            minHeight = dp(34)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(6) }
+            ).apply { topMargin = dp(8) }
         })
         card.addView(inner)
-        // Premium star badge centred on the top-right corner: gold
-        // star in a soft amber circle with a fine gold ring.
+        // Premium star badge FULLY INSIDE the top-right corner
+        // (10dp padding from both edges — never clipped by the
+        // grid/scroll ancestors like the old corner-overlap badge).
         card.addView(FrameLayout(this).apply {
             background = ovalBg(
-                Color.parseColor("#FFF3D6"),
-                Color.parseColor("#F5D98B"), 1, this@MainActivity
+                Color.parseColor("#FFF1C2"),
+                Color.parseColor("#F0C75E"), 1, this@MainActivity
             )
-            elevation = dp(2).toFloat()
+            elevation = dp(1).toFloat()
             isClickable = false
             isFocusable = false
-            layoutParams = FrameLayout.LayoutParams(dp(26), dp(26), Gravity.TOP or Gravity.END)
-                .apply { topMargin = -dp(9); marginEnd = -dp(9) }
-            addView(iconView(R.drawable.ic_main_star, MainColors.star, 15).apply {
-                layoutParams = FrameLayout.LayoutParams(dp(15), dp(15), Gravity.CENTER)
+            layoutParams = FrameLayout.LayoutParams(dp(28), dp(28), Gravity.TOP or Gravity.END)
+                .apply { topMargin = dp(10); marginEnd = dp(10) }
+            addView(iconView(R.drawable.ic_main_star, MainColors.star, 16).apply {
+                layoutParams = FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER)
             })
         })
         return card
     }
 
     private fun addFavoriteTile(): BubbleCard {
-        // Same perfect square + centred metrics as pinned boxes.
-        val card = BubbleCard(this, Color.TRANSPARENT, heightRatio = 1f, dashed = true)
+        // Same taller box + centred metrics as pinned boxes.
+        val card = BubbleCard(this, Color.TRANSPARENT, heightRatio = 1.30f, dashed = true)
         card.setOnClickListener { showAddFavorite() }
         val inner = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(dp(6), dp(8), dp(6), dp(8))
+            // Same bottom padding as pinned boxes (wave clearance)
+            // so icon/name stay aligned across the grid row.
+            setPadding(dp(6), dp(10), dp(6), dp(18))
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
         inner.addView(FrameLayout(this).apply {
             background = ovalBg(Color.parseColor("#E3EDFD"))
-            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+            layoutParams = LinearLayout.LayoutParams(dp(54), dp(54))
             addView(iconView(R.drawable.ic_main_plus, MainColors.blue, 22).apply {
                 layoutParams = FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER)
             })
         })
-        inner.addView(textView("Add\nfavorite", 13f, MainColors.secondary).apply {
+        inner.addView(textView("Add\nfavorite", 13.5f, MainColors.secondary).apply {
             setLineSpacing(0f, 1.05f)
-            minHeight = dp(32)
+            minHeight = dp(34)
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(6) }
+            ).apply { topMargin = dp(8) }
         })
         card.addView(inner)
         return card

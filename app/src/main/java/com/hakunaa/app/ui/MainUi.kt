@@ -5,9 +5,11 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
@@ -139,26 +141,29 @@ fun Context.iconView(res: Int, tint: Int, sizeDp: Int): ImageView = ImageView(th
 }
 
 /**
- * White card with ONE soft bubble clipped into a corner (top-right,
-or left-bottom on Favorites)
- * (mockup detail) and a thin border. [heightRatio] = height / width,
- * so category boxes are perfect squares (1.0) at any screen width and
- * favorite cards are a little taller (1.18), exactly like the mockups.
+ * White card with ONE soft bubble clipped into the top-right corner
+ * (mockup detail) and a thin border — or, when [waveColor] is set
+ * (Favorites, user pick option 3 "Wave gradient" 2026-12-10), a
+ * gradient wave along the bottom edge instead of the bubble: pale
+ * tint at the left fading into the tool colour at the right.
+ * [heightRatio] = height / width, so category boxes are perfect
+ * squares (1.0) at any screen width and favorite cards are a
+ * little taller (1.30), exactly like the mockups.
  */
 open class BubbleCard(
     context: Context,
     private val bubbleColor: Int,
     private val heightRatio: Float = 1f,
     private val dashed: Boolean = false,
-    // Bubble size as a fraction of card width + its opacity. Defaults
-    // keep Favorites/Profile exactly as before; Home category boxes
-    // pass a smaller, softer bubble (phone-test fix v0.1.287).
+    // Bubble size as a fraction of card width + its opacity. Home
+    // category boxes pass a smaller, softer bubble (phone-test fix
+    // v0.1.287); Profile keeps the defaults.
     private val bubbleFraction: Float = 0.34f,
     private val bubbleAlpha: Int = 255,
-    // Favorites (user-approved idea): bubble at the LEFT BOTTOM end,
-    // star badge takes the top-right corner instead. Default keeps
-    // Home/Profile bubble top-right exactly as before.
-    private val bubbleBottomLeft: Boolean = false
+    // Favorites wave gradient: saturated tool colour the bottom
+    // wave fades into. Null keeps the corner bubble (Home/Profile
+    // exactly as before).
+    private val waveColor: Int? = null
 ) : FrameLayout(context) {
 
     private val radius = context.dpF(20f)
@@ -167,6 +172,10 @@ open class BubbleCard(
         color = bubbleColor
         alpha = bubbleAlpha
     }
+    private val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val wavePath = Path()
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = context.dpF(1f)
@@ -215,29 +224,126 @@ open class BubbleCard(
             color = Color.WHITE
         }
         canvas.drawRect(rect, face)
-        // One soft bubble, clipped by the card corners: top-right by
-        // default, left-bottom end on Favorites cards.
         if (!dashed) {
-            val r = width * bubbleFraction
-            if (bubbleBottomLeft) {
-                // Centre pushed OUTSIDE the corner (user fix: bubble
-                // must never touch the centred icon/name). With the
-                // Favorites fraction (0.18 of width) the visible cap
-                // reaches only ~0.55r into the card, leaving clear
-                // space before the name glyphs on 3-column boxes.
-                canvas.drawCircle(-r * 0.45f, height + r * 0.45f, r, bubblePaint)
+            val wave = waveColor
+            if (wave != null) {
+                drawWaveGradient(canvas, wave)
             } else {
+                // One soft bubble, clipped by the card corners.
+                val r = width * bubbleFraction
                 canvas.drawCircle(width.toFloat(), 0f, r, bubblePaint)
             }
         }
         canvas.restore()
-        // Border on top so the bubble never crosses it.
+        // Border on top so the bubble/wave never crosses it.
         val inset = borderPaint.strokeWidth / 2f
         canvas.drawRoundRect(
             RectF(inset, inset, width - inset, height - inset),
             radius, radius, borderPaint
         )
         super.onDraw(canvas)
+    }
+
+    /**
+     * Favorites wave gradient (option 3): one smooth wave band
+     * along the bottom edge, pale tint at the left fading into
+     * the saturated tool colour at the right, clipped to the
+     * card radius by the caller. The crest is capped in dp (not
+     * a fraction of height) so it stays below the centred name
+     * glyphs on narrow 3-column boxes too — text/icon untouched.
+     */
+    private fun drawWaveGradient(canvas: Canvas, color: Int) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        // Crest (highest, left edge) 13dp above the bottom,
+        // dipping to 7dp mid-card and rising to 10dp at the
+        // right edge — the option-3 silhouette.
+        val crestY = h - context.dpF(13f)
+        val dipY = h - context.dpF(7f)
+        val rightY = h - context.dpF(10f)
+        wavePath.reset()
+        wavePath.moveTo(0f, crestY)
+        wavePath.cubicTo(
+            w * 0.30f, crestY + context.dpF(1f),
+            w * 0.42f, dipY,
+            w * 0.62f, dipY
+        )
+        wavePath.cubicTo(
+            w * 0.80f, dipY,
+            w * 0.88f, rightY,
+            w, rightY
+        )
+        wavePath.lineTo(w, h)
+        wavePath.lineTo(0f, h)
+        wavePath.close()
+        // Soft professional ramp: near-white tint at the left,
+        // gentle mid tint, and the category colour at the right
+        // held slightly translucent so no category shouts louder
+        // than the others and the name above stays calm/readable.
+        wavePaint.shader = LinearGradient(
+            0f, 0f, w, 0f,
+            intArrayOf(
+                lighten(color, 0.90f),
+                lighten(color, 0.58f),
+                withAlpha(color, 198)
+            ),
+            floatArrayOf(0f, 0.55f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawPath(wavePath, wavePaint)
+        wavePaint.shader = null
+    }
+
+    /** Mix [color] toward white by [fraction] (0 = colour, 1 = white). */
+    private fun lighten(color: Int, fraction: Float): Int {
+        fun mix(channel: Int): Int =
+            (channel + (255 - channel) * fraction).toInt().coerceIn(0, 255)
+        return Color.rgb(
+            mix(Color.red(color)), mix(Color.green(color)), mix(Color.blue(color))
+        )
+    }
+
+    private fun withAlpha(color: Int, alpha: Int): Int = Color.argb(
+        alpha, Color.red(color), Color.green(color), Color.blue(color)
+    )
+}
+
+/**
+ * Category colour for the Favorites wave gradient (option 3).
+ *
+ * Curated palette, auto-chosen per category (user 2026-12-10:
+ * "Colors neeya auto va choose pani best aa panitu"). A plain
+ * HSV boost of the pale tile tints made teal/green/amber read
+ * far lighter than blue/pink at the same saturation/value, so
+ * these are hand-balanced to one perceived-lightness band
+ * (relative luminance ~0.22–0.29) and one saturation feel:
+ * every box's wave carries the same visual weight, none too
+ * strong or washed out, and the gradient ramp above keeps the
+ * name text calm and readable.
+ */
+fun MainTool.waveColor(): Int = when {
+    // Shared tool, amber identity (its tile is the yellow one).
+    id == "image_to_pdf" -> Color.parseColor("#D97706")
+    category == "PDF tool" || id == "pdf_tools" ->
+        Color.parseColor("#4F83E3") // PDF blue
+    category == "Video tool" || id == "video_tools" ->
+        Color.parseColor("#D94F8E") // Video pink
+    category == "Image tool" || id == "image_tools" ->
+        Color.parseColor("#0E9F8A") // Image teal
+    category == "WhatsApp" || id == "whatsapp_category" ->
+        Color.parseColor("#22A35F") // WhatsApp green
+    category == "Scanner" ->
+        Color.parseColor("#1B9BD8") // Scanner sky
+    category == "Files" ->
+        Color.parseColor("#8676D8") // Files soft violet
+    else -> {
+        // Unknown future tool: keep its tile hue at the same
+        // soft saturation/value as the curated set.
+        val hsv = FloatArray(3)
+        Color.colorToHSV(tileBg, hsv)
+        hsv[1] = 0.55f
+        hsv[2] = 0.82f
+        Color.HSVToColor(hsv)
     }
 }
 
