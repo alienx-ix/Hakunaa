@@ -662,20 +662,21 @@ fun Context.buildMainBottomNav(
 ): MainBottomNav {
     val items = mutableMapOf<MainNavTab, Pair<FrameLayout, TextView>>()
 
-    // One icon family for every tab: inactive = outline, active =
-    // filled, same 24dp size/optical weight (user correction:
-    // Favorites star outline clashed with filled Home/Files/Profile).
+    // Always FILLED icons, never outline (user correction
+    // 2026-12-09: "Outline yae vendam. Epayu filled ok").
+    // Active state is shown by pill + bold label + dark colour;
+    // inactive tabs keep the same filled glyph in grey.
     val navIcons = mapOf(
-        MainNavTab.HOME to (R.drawable.ic_main_home_outline to R.drawable.ic_main_home),
-        MainNavTab.FAVORITES to (R.drawable.ic_main_star_outline to R.drawable.ic_main_star),
-        MainNavTab.FILES to (R.drawable.ic_main_folder_outline to R.drawable.ic_main_folder),
-        MainNavTab.PROFILE to (R.drawable.ic_main_person_outline to R.drawable.ic_main_person)
+        MainNavTab.HOME to R.drawable.ic_main_home,
+        MainNavTab.FAVORITES to R.drawable.ic_main_star,
+        MainNavTab.FILES to R.drawable.ic_main_folder,
+        MainNavTab.PROFILE to R.drawable.ic_main_person
     )
 
     fun navItem(
         tabKey: MainNavTab, label: String, onTap: () -> Unit
     ): LinearLayout {
-        val icon = navIcons.getValue(tabKey).first
+        val icon = navIcons.getValue(tabKey)
         val cell = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -771,8 +772,7 @@ fun Context.buildMainBottomNav(
             views.first.background =
                 if (isActive) roundedBg(MainColors.activePill, 15f, this) else null
             val icon = views.first.getChildAt(0) as? ImageView
-            val pair = navIcons.getValue(t)
-            icon?.setImageResource(if (isActive) pair.second else pair.first)
+            // Glyph never changes (always filled) — only tint.
             icon?.imageTintList = ColorStateList.valueOf(
                 if (isActive) MainColors.text else MainColors.grey
             )
