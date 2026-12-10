@@ -1,11 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Bottom-nav Home, always filled. Glyph scaled to 90% about the
-     centre (18x15.3 in the 24 viewport vs the stock 20x17) so its
-     optical size matches the star/folder/person icons beside it —
-     the stock home read a few px bigger (user correction
-     2026-12-09). Tint applied in code. -->
+<!-- Bottom-nav Home, always filled. Full stock glyph (20x17 in the
+     24 viewport) so its optical size matches star/folder/person
+     beside it. The 90% shrink (v0.1.294) read too small on device
+     (user correction 2026-12-10). Tint applied in code. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp"
     android:viewportWidth="24" android:viewportHeight="24">
-    <path android:fillColor="#FF000000" android:pathData="M10.2,19.2v-5.4h3.6v5.4h4.5V12h2.7L12,3.9 3,12h2.7v7.2z"/>
+    <path android:fillColor="#FF000000" android:pathData="M10,20v-6h4v6h5v-8h3L12,3 2,12h3v8z"/>
 </vector>
