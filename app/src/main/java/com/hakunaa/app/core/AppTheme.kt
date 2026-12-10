@@ -66,18 +66,22 @@ object AppTheme {
     val TEXT: Int = Color.parseColor("#E8ECEF")
     val SECONDARY: Int = Color.parseColor("#9AA7B4")
 
-    // Rich category card faces (Old UI Dark reference).
-    val CARD_PDF: Int = Color.parseColor("#13233A")
-    val CARD_IMAGE: Int = Color.parseColor("#112A26")
-    val CARD_VIDEO: Int = Color.parseColor("#2B1722")
-    val CARD_WHATSAPP: Int = Color.parseColor("#12291C")
-    // Icon tiles: one elevation step lighter than the card
-    // face, so the tile always reads on top of its card
-    // (v0.1.300 tiles mapped to the card colour and vanished).
-    val TILE_PDF: Int = Color.parseColor("#24466E")
-    val TILE_IMAGE: Int = Color.parseColor("#1F4F45")
-    val TILE_VIDEO: Int = Color.parseColor("#522A3E")
-    val TILE_WHATSAPP: Int = Color.parseColor("#1F5233")
+    // MINIMAL category card faces (user 2026-12-10: menu
+    // backgrounds were too much / saturated — professional
+    // minimal needed). Near-neutral dark surface with only a
+    // slight category hint; the NEON border carries identity.
+    val CARD_PDF: Int = Color.parseColor("#151B24")
+    val CARD_IMAGE: Int = Color.parseColor("#151C1B")
+    val CARD_VIDEO: Int = Color.parseColor("#1B171C")
+    val CARD_WHATSAPP: Int = Color.parseColor("#151C17")
+    // Icon tiles / pale-tint surfaces (menu cards map here):
+    // one subtle elevation step lighter than the card face,
+    // slight category hint only — never saturated, never the
+    // same colour as the card (v0.1.300 tiles vanished).
+    val TILE_PDF: Int = Color.parseColor("#1E2A3C")
+    val TILE_IMAGE: Int = Color.parseColor("#1D2E2A")
+    val TILE_VIDEO: Int = Color.parseColor("#2C2129")
+    val TILE_WHATSAPP: Int = Color.parseColor("#1E2E23")
     // NEON identity outlines (full category colour).
     val BORDER_PDF: Int = Color.parseColor("#2584D6")
     val BORDER_IMAGE: Int = Color.parseColor("#11B7A0")
@@ -393,7 +397,7 @@ object AppTheme {
         val (hue, sat, _) = hsl(color)
         return if (sat < 0.10f) SURFACE
         else categoryCard(hue)
-            ?: withHsl(color, sat.coerceIn(0.30f, 0.55f), 0.13f)
+            ?: withHsl(color, sat.coerceIn(0.16f, 0.30f), 0.11f)
     }
 
     /** Wave/badge accent: full identity hue (neon family),
@@ -413,11 +417,11 @@ object AppTheme {
             light > 0.85f ->
                 if (sat < 0.10f) SURFACE_NEUTRAL
                 else categoryTile(hue)
-                    ?: withHsl(color, sat.coerceIn(0.30f, 0.55f), 0.22f)
+                    ?: withHsl(color, sat.coerceIn(0.18f, 0.34f), 0.15f)
             light > 0.70f ->
                 if (sat < 0.10f) RAISED
                 else categoryTile(hue)
-                    ?: withHsl(color, sat.coerceIn(0.30f, 0.55f), 0.24f)
+                    ?: withHsl(color, sat.coerceIn(0.18f, 0.34f), 0.17f)
             light > 0.55f && sat < 0.15f -> BORDER
             // Saturated action button: keep full identity.
             sat > 0.75f && light in 0.35f..0.65f -> color

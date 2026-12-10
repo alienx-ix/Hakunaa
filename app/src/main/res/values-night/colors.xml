@@ -2,7 +2,7 @@
 <resources>
     <!-- Dark Mode: NEON identity borders/accents with
          professional handling (user 2026-12-10: neon ok,
-         muted poor). Rich Old UI Dark card tints, visible
+         muted poor). Minimal near-neutral card faces, visible
          icon tiles, readable text. Mirrors core/AppTheme.kt.
          Colour only — same names as values/colors.xml. -->
     <color name="hakunaa_primary">#2584D6</color>
@@ -20,8 +20,8 @@
     <color name="hakunaa_blue">#71A4F4</color>
     <color name="whatsapp_green">#25D366</color>
     <color name="whatsapp_green_dark">#128C7E</color>
-    <color name="whatsapp_green_bg">#12291C</color>
+    <color name="whatsapp_green_bg">#151C17</color>
     <color name="hakunaa_warning_bg">#332A17</color>
     <color name="hakunaa_warning_text">#E3C878</color>
-    <color name="image_card_bg">#112A26</color>
+    <color name="image_card_bg">#151C1B</color>
 </resources>
