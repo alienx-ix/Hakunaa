@@ -139,7 +139,8 @@ fun Context.iconView(res: Int, tint: Int, sizeDp: Int): ImageView = ImageView(th
 }
 
 /**
- * White card with ONE soft bubble clipped into the top-right corner
+ * White card with ONE soft bubble clipped into a corner (top-right,
+or left-bottom on Favorites)
  * (mockup detail) and a thin border. [heightRatio] = height / width,
  * so category boxes are perfect squares (1.0) at any screen width and
  * favorite cards are a little taller (1.18), exactly like the mockups.
@@ -153,7 +154,11 @@ open class BubbleCard(
     // keep Favorites/Profile exactly as before; Home category boxes
     // pass a smaller, softer bubble (phone-test fix v0.1.287).
     private val bubbleFraction: Float = 0.34f,
-    private val bubbleAlpha: Int = 255
+    private val bubbleAlpha: Int = 255,
+    // Favorites (user-approved idea): bubble at the LEFT BOTTOM end,
+    // star badge takes the top-right corner instead. Default keeps
+    // Home/Profile bubble top-right exactly as before.
+    private val bubbleBottomLeft: Boolean = false
 ) : FrameLayout(context) {
 
     private val radius = context.dpF(20f)
@@ -210,10 +215,20 @@ open class BubbleCard(
             color = Color.WHITE
         }
         canvas.drawRect(rect, face)
-        // One soft bubble, top-right, clipped by the card corners.
+        // One soft bubble, clipped by the card corners: top-right by
+        // default, left-bottom end on Favorites cards.
         if (!dashed) {
             val r = width * bubbleFraction
-            canvas.drawCircle(width.toFloat(), 0f, r, bubblePaint)
+            if (bubbleBottomLeft) {
+                // Centre pushed OUTSIDE the corner (user fix: bubble
+                // must never touch the centred icon/name). With the
+                // Favorites fraction (0.18 of width) the visible cap
+                // reaches only ~0.55r into the card, leaving clear
+                // space before the name glyphs on 3-column boxes.
+                canvas.drawCircle(-r * 0.45f, height + r * 0.45f, r, bubblePaint)
+            } else {
+                canvas.drawCircle(width.toFloat(), 0f, r, bubblePaint)
+            }
         }
         canvas.restore()
         // Border on top so the bubble never crosses it.
@@ -416,9 +431,12 @@ object ToolCatalogue {
         else inCategory
     }
 
-    /** The 5 Quick-pick tools, in mockup order. */
+    /** The 5 Quick-pick tools, in mockup order. 5th = Convert
+     * Video (user pick 2026-12-10): pink shade tile (video tileBg
+     * #FCE4F1) with the BLUE convert icon (VideoIconView CONVERT
+     * gradient #42A5F5 -> #1565C0), variant 2. */
     val quickPick: List<MainTool> = listOf(
-        "compress_pdf", "merge_pdf", "compress_image", "compress_video", "image_to_pdf"
+        "compress_pdf", "merge_pdf", "compress_image", "compress_video", "video_convert"
     ).mapNotNull { byId(it) }
 }
 

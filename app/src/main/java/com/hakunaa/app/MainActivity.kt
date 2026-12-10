@@ -365,7 +365,7 @@ class MainActivity : AppCompatActivity() {
                 "merge_pdf" -> "Merge\nPDF"
                 "compress_image" -> "Compress\nImage"
                 "compress_video" -> "Compress\nVideo"
-                "image_to_pdf" -> "Image to\nPDF"
+                "video_convert" -> "Convert\nVideo"
                 else -> tool.name
             }
             cell.addView(textView(quickLabel, 13f, MainColors.text).apply {
@@ -837,7 +837,12 @@ class MainActivity : AppCompatActivity() {
         pinnedHeader.addView(favoritesCount)
         col.addView(pinnedHeader)
 
-        favoritesGrid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        favoritesGrid = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            // Star badges overlap each card's top-right corner.
+            clipChildren = false
+            clipToPadding = false
+        }
         col.addView(favoritesGrid)
         favoritesEmpty = buildFavoritesEmpty()
         col.addView(favoritesEmpty)
@@ -956,9 +961,11 @@ class MainActivity : AppCompatActivity() {
         while (i < cells.size) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
+                clipChildren = false
+                clipToPadding = false
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { if (i > 0) topMargin = dp(12) }
+                ).apply { if (i > 0) topMargin = dp(14) }
             }
             for (c in 0..2) {
                 if (i < cells.size) {
@@ -1052,7 +1059,23 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun favoriteCard(tool: MainTool): BubbleCard {
-        val card = BubbleCard(this, tool.bubble, heightRatio = 1.30f, bubbleFraction = 0.24f, bubbleAlpha = 150)
+        // User-approved Favorites idea: PERFECT SQUARE equal boxes,
+        // soft tint bubble at the LEFT BOTTOM end, premium gold star
+        // badge on the top-right corner (no bubble there), icon
+        // perfectly centred at one equal size, name centred under it
+        // with the same spacing in every box.
+        val card = BubbleCard(
+            this, tool.bubble, heightRatio = 1f,
+            // Bubble kept small/soft + centre outside the corner
+            // (see BubbleCard) so it never touches icon or name:
+            // on a 360dp phone the box is ~99dp, r ~18dp, visible
+            // cap reaches ~10dp in from the left/bottom edges,
+            // ~12dp clear of the widest centred name glyphs.
+            bubbleFraction = 0.18f, bubbleAlpha = 130,
+            bubbleBottomLeft = true
+        )
+        card.clipChildren = false
+        card.clipToPadding = false
         card.setOnClickListener { openTool(tool) }
         card.setOnLongClickListener {
             AlertDialog.Builder(this)
@@ -1066,68 +1089,70 @@ class MainActivity : AppCompatActivity() {
                 .show()
             true
         }
-        // Premium star badge, top-RIGHT: gold star centred in a soft
-        // amber circle with a fine gold ring. No chevron on pinned
-        // cards (user correction) — the badge is the only corner mark.
+        val inner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(6), dp(8), dp(6), dp(8))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        inner.addView(toolTile(tool, tileDp = 44, iconDp = 32, radiusDp = 14f))
+        inner.addView(textView(tool.name, 13f, MainColors.text, bold = true).apply {
+            gravity = Gravity.CENTER
+            maxLines = 2
+            setLineSpacing(0f, 1.05f)
+            minHeight = dp(32)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        })
+        card.addView(inner)
+        // Premium star badge centred on the top-right corner: gold
+        // star in a soft amber circle with a fine gold ring.
         card.addView(FrameLayout(this).apply {
             background = ovalBg(
                 Color.parseColor("#FFF3D6"),
                 Color.parseColor("#F5D98B"), 1, this@MainActivity
             )
             elevation = dp(2).toFloat()
-            layoutParams = FrameLayout.LayoutParams(dp(28), dp(28), Gravity.TOP or Gravity.END)
-                .apply { topMargin = dp(10); marginEnd = dp(10) }
-            addView(iconView(R.drawable.ic_main_star, MainColors.star, 16).apply {
-                layoutParams = FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER)
+            isClickable = false
+            isFocusable = false
+            layoutParams = FrameLayout.LayoutParams(dp(26), dp(26), Gravity.TOP or Gravity.END)
+                .apply { topMargin = -dp(9); marginEnd = -dp(9) }
+            addView(iconView(R.drawable.ic_main_star, MainColors.star, 15).apply {
+                layoutParams = FrameLayout.LayoutParams(dp(15), dp(15), Gravity.CENTER)
             })
         })
-        val inner = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(6), dp(16), dp(6), dp(10))
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        }
-        inner.addView(toolTile(tool, tileDp = 56, iconDp = 40, radiusDp = 16f))
-        inner.addView(textView(tool.name, 14f, MainColors.text, bold = true).apply {
-            gravity = Gravity.CENTER
-            maxLines = 2
-            setLineSpacing(0f, 1.05f)
-            minHeight = dp(38)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(10) }
-        })
-        card.addView(inner)
         return card
     }
 
     private fun addFavoriteTile(): BubbleCard {
-        val card = BubbleCard(this, Color.TRANSPARENT, heightRatio = 1.30f, dashed = true)
+        // Same perfect square + centred metrics as pinned boxes.
+        val card = BubbleCard(this, Color.TRANSPARENT, heightRatio = 1f, dashed = true)
         card.setOnClickListener { showAddFavorite() }
         val inner = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(6), dp(18), dp(6), dp(10))
+            gravity = Gravity.CENTER
+            setPadding(dp(6), dp(8), dp(6), dp(8))
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
         inner.addView(FrameLayout(this).apply {
             background = ovalBg(Color.parseColor("#E3EDFD"))
-            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
-            addView(iconView(R.drawable.ic_main_plus, MainColors.blue, 24).apply {
-                layoutParams = FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER)
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+            addView(iconView(R.drawable.ic_main_plus, MainColors.blue, 22).apply {
+                layoutParams = FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER)
             })
         })
-        inner.addView(textView("Add\nfavorite", 14f, MainColors.secondary).apply {
+        inner.addView(textView("Add\nfavorite", 13f, MainColors.secondary).apply {
             setLineSpacing(0f, 1.05f)
-            minHeight = dp(38)
+            minHeight = dp(32)
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(14) }
+            ).apply { topMargin = dp(6) }
         })
         card.addView(inner)
         return card
