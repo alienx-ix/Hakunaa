@@ -5,6 +5,8 @@ import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.drawable.ColorDrawable
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
@@ -69,7 +71,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var favoritesCount: TextView
     private lateinit var favoritesSearch: EditText
     private lateinit var homeSections: LinearLayout
-    private lateinit var favoritesSuggestions: LinearLayout
     private lateinit var favoritesHint: TextView
     private lateinit var bottomNav: MainBottomNav
     // Dropdown search (user direction): tapping the Home search bar
@@ -200,11 +201,6 @@ class MainActivity : AppCompatActivity() {
     // ------------------------------------------------------------------
 
     private fun openTool(tool: MainTool) {
-        // Recent-tool tracking (UI state only): feeds Favorites
-        // "Suggested tools" so the tools the user actually opened
-        // most recently are easiest to pin. Category boxes are not
-        // tools, so they are not recorded.
-        if (tool.direct) recordRecentTool(tool.id)
         // Quick-pick / Favorites / search tools open DIRECTLY: the
         // tool id rides along and the receiving activity routes to
         // that tool's existing entry instead of its category menu.
@@ -713,40 +709,6 @@ class MainActivity : AppCompatActivity() {
         prefs.edit().putString(KEY_FAVORITES, ids.joinToString(",")).apply()
     }
 
-    /**
-     * Recent tool opens, newest first: "id:timestamp" pairs in
-     * SharedPreferences (UI state only). Re-opening a tool moves it
-     * to the front with a fresh timestamp; capped at 20 entries.
-     */
-    private fun recordRecentTool(id: String) {
-        val now = System.currentTimeMillis()
-        val entries = recentToolEntries()
-            .filter { it.first != id }
-            .toMutableList()
-        entries.add(0, id to now)
-        prefs.edit().putString(
-            KEY_RECENT_TOOLS,
-            entries.take(20).joinToString(",") { "${it.first}:${it.second}" }
-        ).apply()
-    }
-
-    private fun recentToolEntries(): List<Pair<String, Long>> {
-        val raw = prefs.getString(KEY_RECENT_TOOLS, "") ?: ""
-        return raw.split(",").mapNotNull { part ->
-            val sep = part.lastIndexOf(':')
-            if (sep <= 0) null
-            else {
-                val id = part.substring(0, sep)
-                val ts = part.substring(sep + 1).toLongOrNull()
-                if (ts == null || ToolCatalogue.byId(id) == null) null else id to ts
-            }
-        }.sortedByDescending { it.second }
-    }
-
-    /** Most recently opened tools, newest first. */
-    private fun recentTools(): List<MainTool> =
-        recentToolEntries().mapNotNull { ToolCatalogue.byId(it.first) }
-
     private fun buildFavorites(): View {
         val col = pageColumn()
 
@@ -847,12 +809,6 @@ class MainActivity : AppCompatActivity() {
         col.addView(favoritesGrid)
         favoritesEmpty = buildFavoritesEmpty()
         col.addView(favoritesEmpty)
-        // Suggested tools fill the page usefully when few tools are
-        // pinned (dead-space fix) and pin in one tap.
-        favoritesSuggestions = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        col.addView(favoritesSuggestions)
         // Flexible gap so the hint rests near the bottom on tall
         // phones instead of floating under the grid.
         col.addView(View(this).apply {
@@ -942,20 +898,22 @@ class MainActivity : AppCompatActivity() {
             favoritesHint.visibility = if (ids.isEmpty()) View.GONE else View.VISIBLE
         }
         if (ids.isEmpty()) {
-            refreshFavoriteSuggestions(ids, query)
             return
         }
 
         // 3-column grid of pinned cards + dashed Add tile at the end
         // (the Add tile shows only when not filtering).
+        // One auto-fit name size for the WHOLE grid (based on all
+        // pinned names, so it stays stable while searching) —
+        // every box keeps equal metrics, no name is cut.
+        val nameSize = favoriteNameSize(pinnedAll.map { it.name } + "Add favorite")
         val cells = mutableListOf<View>()
-        for (tool in pinned) cells.add(favoriteCard(tool))
-        if (query.isEmpty()) cells.add(addFavoriteTile())
+        for (tool in pinned) cells.add(favoriteCard(tool, nameSize))
+        if (query.isEmpty()) cells.add(addFavoriteTile(nameSize))
         if (pinned.isEmpty()) {
             favoritesGrid.addView(textView(
                 "No pinned tool matches \"$query\".", 15f, MainColors.secondary
             ))
-            refreshFavoriteSuggestions(ids, query)
             return
         }
         var i = 0
@@ -986,80 +944,165 @@ class MainActivity : AppCompatActivity() {
             }
             favoritesGrid.addView(row)
         }
-        refreshFavoriteSuggestions(ids, query)
     }
 
+
     /**
-     * Suggested tools under the pinned grid: the user's MOST
-     * RECENTLY opened unpinned tools first (easy pin), then popular
-     * tools fill the rest. One-tap Pin on each row. Fills the page
-     * when few tools are pinned (instead of a dead white pool).
-     * Hidden while filtering or when everything is already pinned.
+     * Favorites card metrics, responsive by screen width so the
+     * star badge NEVER touches the icon tile: the badge sits a
+     * little higher/right (6dp from both edges, fully inside,
+     * never clipped) and the icon/name block is anchored below
+     * it with a clear 4dp gap (badge bottom 30dp, tile top 34dp
+     * on normal phones; 27dp / 31dp on narrow <350dp phones,
+     * where the tile also scales down so the name still clears
+     * the bottom wave).
+     * Returns [tile, icon, contentTop, badge, badgePad,
+     * nameMargin, nameMinHeight] in dp.
      */
-    private fun refreshFavoriteSuggestions(ids: List<String>, query: String) {
-        if (!::favoritesSuggestions.isInitialized) return
-        favoritesSuggestions.removeAllViews()
-        if (query.isNotEmpty()) return
-        val recent = recentTools().filter { it.id !in ids }
-        val popular = (ToolCatalogue.quickPick +
-            ToolCatalogue.searchable.sortedBy { it.rank })
-            .distinctBy { it.id }
-            .filter { it.id !in ids && it !in recent }
-        val suggested = (recent + popular).take(5)
-        if (suggested.isEmpty()) return
-        favoritesSuggestions.addView(textView(
-            "Suggested tools", 18f, MainColors.text, bold = true
-        ).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(28); bottomMargin = dp(12) }
-        })
-        for (tool in suggested) {
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(12), dp(10), dp(12), dp(10))
-                background = roundedBg(Color.WHITE, 16f, this@MainActivity, MainColors.border)
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(10) }
-                isClickable = true
-                isFocusable = true
-                setOnClickListener { openTool(tool) }
-            }
-            row.addView(toolTile(tool, tileDp = 48, iconDp = 34, radiusDp = 14f))
-            val texts = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-                ).apply { marginStart = dp(14) }
-            }
-            texts.addView(textView(tool.name, 15f, MainColors.text, bold = true))
-            texts.addView(textView(toolCategoryLabel(tool), 13f, MainColors.secondary).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(2) }
-            })
-            row.addView(texts)
-            row.addView(textView("＋ Pin", 13f, MainColors.blue, bold = true).apply {
-                setPadding(dp(12), dp(8), dp(12), dp(8))
-                background = roundedBg(Color.parseColor("#E3EDFD"), 16f, this@MainActivity)
-                isClickable = true
-                isFocusable = true
-                setOnClickListener {
-                    val idsNow = favoriteIds()
-                    if (tool.id !in idsNow) {
-                        idsNow.add(tool.id)
-                        saveFavoriteIds(idsNow)
-                        refreshFavorites()
-                    }
-                }
-            })
-            favoritesSuggestions.addView(row)
+    private fun favoriteMetrics(): IntArray {
+        val screenDp = resources.configuration.screenWidthDp
+        val boxDp = (screenDp - 64) / 3
+        return if (screenDp < 350) {
+            intArrayOf(40, 30, 31, 22, 5, 5, 26)
+        } else {
+            val tile = (boxDp * 0.46f).toInt().coerceIn(44, 50)
+            intArrayOf(tile, tile * 72 / 100, 34, 24, 6, 6, 30)
         }
     }
 
-    private fun favoriteCard(tool: MainTool): BubbleCard {
+    /**
+     * Auto-fit pinned-name size: ONE uniform size for every box
+     * (equal metrics), measured with the real bold typeface at
+     * the user's font scale. Starts at the normal size and steps
+     * down 0.5sp at a time until EVERY name fits inside the box
+     * padding in at most 2 centred lines (greedy word wrap, the
+     * same way TextView breaks it). Ellipsize in the card is
+     * only a last resort if even the minimum size cannot fit.
+     */
+    private fun favoriteNameSize(names: List<String>): Float {
+        val screenDp = resources.configuration.screenWidthDp
+        val base = if (screenDp < 350) 12.5f else 13.5f
+        // Box width minus inner padding (8dp x2) and name padding
+        // (2dp x2): the width glyphs may actually use.
+        val boxDp = (screenDp - 64) / 3f
+        val availPx = (boxDp - 20f) * resources.displayMetrics.density
+        val paint = Paint().apply {
+            typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            letterSpacing = 0f
+        }
+        fun fits(name: String): Boolean {
+            val space = paint.measureText(" ")
+            var lines = 1
+            var lineWidth = 0f
+            for (word in name.split(' ', '\n')) {
+                if (word.isEmpty()) continue
+                val wordWidth = paint.measureText(word)
+                if (wordWidth > availPx) return false
+                lineWidth = when {
+                    lineWidth == 0f -> wordWidth
+                    lineWidth + space + wordWidth <= availPx ->
+                        lineWidth + space + wordWidth
+                    else -> {
+                        lines++
+                        if (lines > 2) return false
+                        wordWidth
+                    }
+                }
+            }
+            return true
+        }
+        var size = base
+        while (size > 10f) {
+            paint.textSize = size * resources.displayMetrics.scaledDensity
+            if (names.all { fits(it) }) return size
+            size -= 0.5f
+        }
+        return 10f
+    }
+
+    /**
+     * Professional remove-favorite dialog matching the app theme
+     * (rounded white card, app font/colours, tool icon + name,
+     * styled Cancel / Remove buttons) instead of the default
+     * Android dialog look.
+     */
+    private fun showRemoveFavorite(tool: MainTool) {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(Color.WHITE, 24f, this@MainActivity, MainColors.border)
+            setPadding(dp(24), dp(24), dp(24), dp(20))
+        }
+        container.addView(textView("Remove favorite?", 19f, MainColors.text, bold = true))
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(18) }
+        }
+        row.addView(toolTile(tool, tileDp = 48, iconDp = 34, radiusDp = 14f))
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            ).apply { marginStart = dp(14) }
+        }
+        texts.addView(textView(tool.name, 16f, MainColors.text, bold = true))
+        texts.addView(textView(toolCategoryLabel(tool), 13f, MainColors.secondary).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(2) }
+        })
+        row.addView(texts)
+        container.addView(row)
+        container.addView(textView(
+            "Remove \"${tool.name}\" from your pinned tools?",
+            14f, MainColors.secondary
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(16) }
+        })
+        val buttons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(22) }
+        }
+        lateinit var dialog: AlertDialog
+        fun dialogButton(label: String, bg: Int, fg: Int, stroke: Int?, action: () -> Unit) =
+            textView(label, 15f, fg, bold = true).apply {
+                gravity = Gravity.CENTER
+                background = roundedBg(bg, 14f, this@MainActivity, stroke)
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
+                setOnClickListener { action() }
+            }
+        buttons.addView(dialogButton(
+            "Cancel", MainColors.searchBg, MainColors.text, MainColors.border
+        ) { dialog.dismiss() })
+        buttons.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(12), dp(1))
+        })
+        buttons.addView(dialogButton(
+            "Remove", Color.parseColor("#D32F2F"), Color.WHITE, null
+        ) {
+            saveFavoriteIds(favoriteIds().filter { it != tool.id })
+            refreshFavorites()
+            dialog.dismiss()
+        })
+        container.addView(buttons)
+        dialog = AlertDialog.Builder(this).setView(container).create()
+        dialog.show()
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            val widthDp = minOf(340, resources.configuration.screenWidthDp - 48)
+            setLayout(dp(widthDp), ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+    }
+
+    private fun favoriteCard(tool: MainTool, nameSize: Float): BubbleCard {
         // Old taller box style kept (user confirmed OK): equal
         // boxes, icon tile + name centred, premium gold star
         // badge fully inside the top-right, and the wave
@@ -1074,43 +1117,40 @@ class MainActivity : AppCompatActivity() {
         card.clipToPadding = false
         card.setOnClickListener { openTool(tool) }
         card.setOnLongClickListener {
-            AlertDialog.Builder(this)
-                .setTitle("Remove favorite?")
-                .setMessage("Remove \"${tool.name}\" from your pinned tools?")
-                .setPositiveButton("Remove") { _, _ ->
-                    saveFavoriteIds(favoriteIds().filter { it != tool.id })
-                    refreshFavorites()
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
+            showRemoveFavorite(tool)
             true
         }
+        val m = favoriteMetrics()
         val inner = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            // Extra bottom padding centres the icon/name block
-            // above the wave band, so the wave never touches
-            // the name glyphs even on narrow 3-column boxes.
-            setPadding(dp(6), dp(10), dp(6), dp(18))
+            gravity = Gravity.CENTER_HORIZONTAL
+            // Anchored below the star badge (clear gap, badge
+            // never touches the tile) and above the wave band,
+            // so neither touches icon or name glyphs.
+            setPadding(dp(8), dp(m[2]), dp(8), dp(8))
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
-        inner.addView(toolTile(tool, tileDp = 54, iconDp = 38, radiusDp = 16f))
-        inner.addView(textView(tool.name, 13.5f, MainColors.text, bold = true).apply {
+        inner.addView(toolTile(tool, tileDp = m[0], iconDp = m[1], radiusDp = 16f))
+        inner.addView(textView(tool.name, nameSize, MainColors.text, bold = true).apply {
             gravity = Gravity.CENTER
             maxLines = 2
+            // Auto-fit size already guarantees the fit; ellipsize
+            // is only a last resort at the minimum size.
             ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(dp(2), 0, dp(2), 0)
             setLineSpacing(0f, 1.05f)
-            minHeight = dp(34)
+            minHeight = dp(m[6])
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
+            ).apply { topMargin = dp(m[5]) }
         })
         card.addView(inner)
-        // Premium star badge FULLY INSIDE the top-right corner
-        // (10dp padding from both edges — never clipped by the
-        // grid/scroll ancestors like the old corner-overlap badge).
+        // Premium star badge FULLY INSIDE the top-right corner,
+        // a little higher/right than before (6dp from both edges
+        // on normal phones) with a clear gap above the icon
+        // tile — never touching it, never clipped.
         card.addView(FrameLayout(this).apply {
             background = ovalBg(
                 Color.parseColor("#FFF1C2"),
@@ -1119,43 +1159,46 @@ class MainActivity : AppCompatActivity() {
             elevation = dp(1).toFloat()
             isClickable = false
             isFocusable = false
-            layoutParams = FrameLayout.LayoutParams(dp(28), dp(28), Gravity.TOP or Gravity.END)
-                .apply { topMargin = dp(10); marginEnd = dp(10) }
-            addView(iconView(R.drawable.ic_main_star, MainColors.star, 16).apply {
-                layoutParams = FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER)
+            layoutParams = FrameLayout.LayoutParams(dp(m[3]), dp(m[3]), Gravity.TOP or Gravity.END)
+                .apply { topMargin = dp(m[4]); marginEnd = dp(m[4]) }
+            val starDp = if (m[3] >= 24) 14 else 13
+            addView(iconView(R.drawable.ic_main_star, MainColors.star, starDp).apply {
+                layoutParams = FrameLayout.LayoutParams(dp(starDp), dp(starDp), Gravity.CENTER)
             })
         })
         return card
     }
 
-    private fun addFavoriteTile(): BubbleCard {
+    private fun addFavoriteTile(nameSize: Float): BubbleCard {
         // Same taller box + centred metrics as pinned boxes.
         val card = BubbleCard(this, Color.TRANSPARENT, heightRatio = 1.30f, dashed = true)
         card.setOnClickListener { showAddFavorite() }
+        val m = favoriteMetrics()
         val inner = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            // Same bottom padding as pinned boxes (wave clearance)
-            // so icon/name stay aligned across the grid row.
-            setPadding(dp(6), dp(10), dp(6), dp(18))
+            gravity = Gravity.CENTER_HORIZONTAL
+            // Same anchored metrics as pinned boxes so icon/name
+            // stay aligned across the grid row.
+            setPadding(dp(8), dp(m[2]), dp(8), dp(8))
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
         inner.addView(FrameLayout(this).apply {
             background = ovalBg(Color.parseColor("#E3EDFD"))
-            layoutParams = LinearLayout.LayoutParams(dp(54), dp(54))
+            layoutParams = LinearLayout.LayoutParams(dp(m[0]), dp(m[0]))
             addView(iconView(R.drawable.ic_main_plus, MainColors.blue, 22).apply {
                 layoutParams = FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER)
             })
         })
-        inner.addView(textView("Add\nfavorite", 13.5f, MainColors.secondary).apply {
+        inner.addView(textView("Add\nfavorite", nameSize, MainColors.secondary).apply {
+            setPadding(dp(2), 0, dp(2), 0)
             setLineSpacing(0f, 1.05f)
-            minHeight = dp(34)
+            minHeight = dp(m[6])
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
+            ).apply { topMargin = dp(m[5]) }
         })
         card.addView(inner)
         return card
@@ -1679,7 +1722,6 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val PREFS = "hakunaa_main"
         private const val KEY_FAVORITES = "favorite_tool_ids"
-        private const val KEY_RECENT_TOOLS = "recent_tool_opens"
         private const val KEY_THEME = "theme_choice"
     }
 }
