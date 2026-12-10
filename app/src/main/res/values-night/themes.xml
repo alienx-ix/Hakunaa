@@ -2,7 +2,7 @@
 <resources>
     <!-- Dark variant of Theme.Hakunaa: same structure, professional
          Material dark colours (elevation = lighter surface
-         #171C22/#1B2129 over page #0F1216, muted accents,
+         #171C22/#1B2129 over page #0F1216, neon identity accents,
          subtle outline, desaturated primary, readable error,
          soft control highlight). Dialogs/menus/pickers/inputs/
          switches/sliders inherit this automatically. -->

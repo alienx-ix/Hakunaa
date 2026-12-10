@@ -50,15 +50,14 @@ object AppTheme {
     private const val KEY_THEME_MIGRATED = "theme_default_light_migrated"
     private const val SCANNER_PACKAGE = "com.hakunaa.app.scanner"
 
-    // Professional dark palette (Material dark principles,
-    // 2026-12-10 phone test: sampled Old UI Dark read "full
-    // neon"). Elevation = lighter neutral surface over page;
-    // category identity survives only as a MUTED tint in the
-    // card face, a clearly LIGHTER muted icon tile on top of
-    // it, and a soft desaturated outline (identity colour
-    // blended ~55% toward the surface — no full-saturation
-    // neon border). Primary text is off-white, not pure white
-    // (no glare); secondary stays >= 6.5:1 on every card.
+    // Professional dark palette with NEON category borders
+    // (user 2026-12-10: v0.1.300 neon was right, v0.1.301
+    // muted was poor — neon border back, handled
+    // professionally everywhere else). Rich category-tinted
+    // card faces sampled from the approved Old UI Dark
+    // reference, full-identity neon outlines, icon tiles one
+    // clearly LIGHTER rich step above the card (never
+    // invisible), readable text/secondary on every card.
     val BG: Int = Color.parseColor("#0F1216")
     val SURFACE: Int = Color.parseColor("#171C22")
     val SURFACE_NEUTRAL: Int = Color.parseColor("#1B2129")
@@ -67,23 +66,23 @@ object AppTheme {
     val TEXT: Int = Color.parseColor("#E8ECEF")
     val SECONDARY: Int = Color.parseColor("#9AA7B4")
 
-    // Muted category card faces (hue hint only).
-    val CARD_PDF: Int = Color.parseColor("#16202E")
-    val CARD_IMAGE: Int = Color.parseColor("#152420")
-    val CARD_VIDEO: Int = Color.parseColor("#241A20")
-    val CARD_WHATSAPP: Int = Color.parseColor("#16241B")
+    // Rich category card faces (Old UI Dark reference).
+    val CARD_PDF: Int = Color.parseColor("#13233A")
+    val CARD_IMAGE: Int = Color.parseColor("#112A26")
+    val CARD_VIDEO: Int = Color.parseColor("#2B1722")
+    val CARD_WHATSAPP: Int = Color.parseColor("#12291C")
     // Icon tiles: one elevation step lighter than the card
     // face, so the tile always reads on top of its card
     // (v0.1.300 tiles mapped to the card colour and vanished).
-    val TILE_PDF: Int = Color.parseColor("#2A405C")
-    val TILE_IMAGE: Int = Color.parseColor("#29463F")
-    val TILE_VIDEO: Int = Color.parseColor("#45303D")
-    val TILE_WHATSAPP: Int = Color.parseColor("#2A4634")
-    // Soft desaturated outlines (never neon).
-    val BORDER_PDF: Int = Color.parseColor("#33506E")
-    val BORDER_IMAGE: Int = Color.parseColor("#2E5A50")
-    val BORDER_VIDEO: Int = Color.parseColor("#6E4356")
-    val BORDER_WHATSAPP: Int = Color.parseColor("#35604A")
+    val TILE_PDF: Int = Color.parseColor("#24466E")
+    val TILE_IMAGE: Int = Color.parseColor("#1F4F45")
+    val TILE_VIDEO: Int = Color.parseColor("#522A3E")
+    val TILE_WHATSAPP: Int = Color.parseColor("#1F5233")
+    // NEON identity outlines (full category colour).
+    val BORDER_PDF: Int = Color.parseColor("#2584D6")
+    val BORDER_IMAGE: Int = Color.parseColor("#11B7A0")
+    val BORDER_VIDEO: Int = Color.parseColor("#E66992")
+    val BORDER_WHATSAPP: Int = Color.parseColor("#25D366")
 
     /**
      * Current effective dark state, kept in sync by [install],
@@ -394,13 +393,13 @@ object AppTheme {
         val (hue, sat, _) = hsl(color)
         return if (sat < 0.10f) SURFACE
         else categoryCard(hue)
-            ?: withHsl(color, sat.coerceIn(0.18f, 0.32f), 0.12f)
+            ?: withHsl(color, sat.coerceIn(0.30f, 0.55f), 0.13f)
     }
 
-    /** Muted wave/badge accent: identity hue, professional
-     *  saturation cap (no neon) at readable lightness. */
+    /** Wave/badge accent: full identity hue (neon family),
+     *  readable lightness. */
     fun mapAccent(color: Int): Int =
-        withHsl(color, hsl(color)[1].coerceIn(0.30f, 0.48f), 0.52f)
+        withHsl(color, hsl(color)[1].coerceIn(0.55f, 0.85f), 0.55f)
 
     fun mapBackground(color: Int): Int {
         if (Color.alpha(color) < 10) return color
@@ -414,16 +413,14 @@ object AppTheme {
             light > 0.85f ->
                 if (sat < 0.10f) SURFACE_NEUTRAL
                 else categoryTile(hue)
-                    ?: withHsl(color, sat.coerceIn(0.18f, 0.34f), 0.19f)
+                    ?: withHsl(color, sat.coerceIn(0.30f, 0.55f), 0.22f)
             light > 0.70f ->
                 if (sat < 0.10f) RAISED
                 else categoryTile(hue)
-                    ?: withHsl(color, sat.coerceIn(0.18f, 0.34f), 0.21f)
+                    ?: withHsl(color, sat.coerceIn(0.30f, 0.55f), 0.24f)
             light > 0.55f && sat < 0.15f -> BORDER
-            // Saturated action button: keep identity, cap the
-            // neon edge (Material dark desaturates accents).
-            sat > 0.75f && light in 0.35f..0.65f ->
-                withHsl(color, 0.62f, light)
+            // Saturated action button: keep full identity.
+            sat > 0.75f && light in 0.35f..0.65f -> color
             else -> color // identity / already dark: keep
         }
     }
@@ -437,11 +434,11 @@ object AppTheme {
             light > 0.80f ->
                 if (sat < 0.12f) BORDER
                 else categoryBorder(hue)
-                    ?: withHsl(color, sat.coerceIn(0.25f, 0.42f), 0.34f)
+                    ?: withHsl(color, sat.coerceIn(0.55f, 0.85f), 0.55f)
             light in 0.55f..0.80f && sat < 0.15f ->
                 BORDER
             light < 0.35f && sat > 0.40f ->
-                categoryBorder(hue) ?: withHsl(color, sat.coerceIn(0.25f, 0.42f), 0.34f)
+                categoryBorder(hue) ?: withHsl(color, sat.coerceIn(0.55f, 0.85f), 0.55f)
             else -> color
         }
     }
@@ -453,10 +450,10 @@ object AppTheme {
             light > 0.90f -> color // white text on coloured buttons
             light < 0.30f ->
                 if (sat < 0.55f) TEXT
-                else withHsl(color, sat.coerceIn(0.35f, 0.55f), 0.73f)
+                else withHsl(color, sat.coerceIn(0.55f, 0.80f), 0.72f)
             light <= 0.62f ->
                 if (sat < 0.30f) SECONDARY
-                else withHsl(color, sat.coerceIn(0.32f, 0.52f), 0.71f)
+                else withHsl(color, sat.coerceIn(0.50f, 0.78f), 0.70f)
             else -> color
         }
     }
@@ -468,10 +465,10 @@ object AppTheme {
             light > 0.90f -> color
             light < 0.30f ->
                 if (sat < 0.55f) Color.parseColor("#D7DEE6")
-                else withHsl(color, sat.coerceIn(0.38f, 0.58f), 0.67f)
+                else withHsl(color, sat.coerceIn(0.55f, 0.82f), 0.66f)
             light <= 0.62f && sat < 0.30f -> SECONDARY
             light <= 0.50f && sat >= 0.30f ->
-                withHsl(color, sat.coerceIn(0.38f, 0.58f), 0.64f)
+                withHsl(color, sat.coerceIn(0.55f, 0.82f), 0.63f)
             else -> color
         }
     }

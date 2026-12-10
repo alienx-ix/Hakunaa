@@ -73,7 +73,7 @@ object MainColors {
         Color.parseColor("#DCE9FD"), Color.parseColor("#2A405C")
     )
     val blue: Int get() = AppTheme.pick(
-        Color.parseColor("#0B57D0"), Color.parseColor("#7FA8D9")
+        Color.parseColor("#0B57D0"), Color.parseColor("#71A4F4")
     )
     val sky = Color.parseColor("#03A9F4")
     val star = Color.parseColor("#F59E0B")
@@ -328,7 +328,7 @@ open class BubbleCard(
                 com.hakunaa.app.core.AppTheme.mapCardFace(lighten(color, 0.82f)),
                 com.hakunaa.app.core.AppTheme.mapBackground(lighten(color, 0.55f)),
                 withAlpha(
-                    com.hakunaa.app.core.AppTheme.mapAccent(color), 170
+                    com.hakunaa.app.core.AppTheme.mapAccent(color), 215
                 )
             ) else intArrayOf(
                 lighten(color, 0.90f),
