@@ -179,7 +179,7 @@ open class BubbleCard(
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = context.dpF(1f)
-        color = MainColors.border
+        color = MainColors.border // dark resolved in onDraw
         if (dashed) {
             pathEffect = android.graphics.DashPathEffect(
                 floatArrayOf(context.dpF(6f), context.dpF(5f)), 0f
@@ -218,12 +218,40 @@ open class BubbleCard(
         clipPath.addRoundRect(rect, radius, radius, Path.Direction.CW)
         canvas.save()
         canvas.clipPath(clipPath)
-        // Card face.
+        // Card face. Dark Mode (colour only): category-tinted dark
+        // face + coloured border, Old UI Dark style; light unchanged.
+        val dark = com.hakunaa.app.core.AppTheme.isDark(context)
         val face = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = Color.WHITE
+            color = if (!dark) Color.WHITE else when {
+                waveColor != null ->
+                    com.hakunaa.app.core.AppTheme.mapBackground(
+                        lighten(waveColor, 0.88f)
+                    )
+                bubbleColor != Color.TRANSPARENT ->
+                    com.hakunaa.app.core.AppTheme.mapBackground(bubbleColor)
+                else -> com.hakunaa.app.core.AppTheme.SURFACE
+            }
         }
         canvas.drawRect(rect, face)
+        if (dark) {
+            // Bubble becomes a slightly lighter tint of the face hue;
+            // border takes the category colour (wave/bubble hue).
+            val hueSource = waveColor ?: bubbleColor
+            if (hueSource != Color.TRANSPARENT) {
+                bubblePaint.color =
+                    com.hakunaa.app.core.AppTheme.mapBackground(
+                        lighten(hueSource, 0.72f)
+                    )
+                bubblePaint.alpha = bubbleAlpha
+                borderPaint.color =
+                    com.hakunaa.app.core.AppTheme.mapBorder(
+                        lighten(hueSource, 0.80f)
+                    )
+            } else {
+                borderPaint.color = com.hakunaa.app.core.AppTheme.BORDER
+            }
+        }
         if (!dashed) {
             val wave = waveColor
             if (wave != null) {
@@ -280,9 +308,14 @@ open class BubbleCard(
         // gentle mid tint, and the category colour at the right
         // held slightly translucent so no category shouts louder
         // than the others and the name above stays calm/readable.
+        val dark = com.hakunaa.app.core.AppTheme.isDark(context)
         wavePaint.shader = LinearGradient(
             0f, 0f, w, 0f,
-            intArrayOf(
+            if (dark) intArrayOf(
+                com.hakunaa.app.core.AppTheme.mapBackground(lighten(color, 0.82f)),
+                com.hakunaa.app.core.AppTheme.mapBackground(lighten(color, 0.55f)),
+                withAlpha(color, 198)
+            ) else intArrayOf(
                 lighten(color, 0.90f),
                 lighten(color, 0.58f),
                 withAlpha(color, 198)

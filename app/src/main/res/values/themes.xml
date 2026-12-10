@@ -9,4 +9,16 @@
         <item name="android:textColorPrimary">@color/hakunaa_text</item>
         <item name="android:textColorSecondary">@color/hakunaa_text_secondary</item>
     </style>
+    <!-- Scanner is always dark by design (user rule): pin the exact
+         light Material theme it has always had so Dark Mode changes
+         nothing there, dialogs included. -->
+    <style name="Theme.Hakunaa.ScannerFixed" parent="Theme.Material3.Light.NoActionBar">
+        <item name="colorPrimary">#0B57D0</item>
+        <item name="colorPrimaryDark">#0842A0</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="android:windowBackground">#F6F7F9</item>
+        <item name="colorSurface">#FFFFFF</item>
+        <item name="android:textColorPrimary">#111827</item>
+        <item name="android:textColorSecondary">#5B6472</item>
+    </style>
 </resources>

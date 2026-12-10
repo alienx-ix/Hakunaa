@@ -951,7 +951,7 @@ class FilesActivity : AppCompatActivity() {
      *  user's permanent saves, not expiring cache. MediaStore
      *  delete via the file's own URI (app-owned, so allowed). */
     private fun deleteSavedFile(f: SavedFile) {
-        android.app.AlertDialog.Builder(this)
+        com.hakunaa.app.core.AppTheme.platformAlertBuilder(this)
             .setTitle("Delete file?")
             .setMessage("Delete \"${f.name}\" permanently?")
             .setPositiveButton("Delete") { _, _ ->
@@ -985,7 +985,7 @@ class FilesActivity : AppCompatActivity() {
             inputType = android.text.InputType.TYPE_CLASS_TEXT
             setPadding(dp(16), dp(12), dp(16), dp(12))
         }
-        android.app.AlertDialog.Builder(this)
+        com.hakunaa.app.core.AppTheme.platformAlertBuilder(this)
             .setTitle("Rename file")
             .setView(input)
             .setPositiveButton("Rename") { _, _ ->
@@ -1447,7 +1447,7 @@ class FilesActivity : AppCompatActivity() {
             inputType = android.text.InputType.TYPE_CLASS_TEXT
             setPadding(dp(16), dp(12), dp(16), dp(12))
         }
-        android.app.AlertDialog.Builder(this)
+        com.hakunaa.app.core.AppTheme.platformAlertBuilder(this)
             .setTitle("Rename file")
             .setView(input)
             .setPositiveButton("Rename") { _, _ ->

@@ -1093,7 +1093,7 @@ class MainActivity : AppCompatActivity() {
             dialog.dismiss()
         })
         container.addView(buttons)
-        dialog = AlertDialog.Builder(this).setView(container).create()
+        dialog = com.hakunaa.app.core.AppTheme.platformAlertBuilder(this).setView(container).create()
         dialog.show()
         dialog.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
@@ -1390,7 +1390,7 @@ class MainActivity : AppCompatActivity() {
             scroll.scrollTo(0, 0)
         }
         rebuild()
-        AlertDialog.Builder(this)
+        com.hakunaa.app.core.AppTheme.platformAlertBuilder(this)
             .setTitle("Add favorite")
             .setView(container)
             .setPositiveButton("Done", null)
@@ -1565,24 +1565,25 @@ class MainActivity : AppCompatActivity() {
 
     // --- Profile actions (real where a mechanism exists) ---
 
-    private fun themeChoice(): String = prefs.getString(KEY_THEME, "System") ?: "System"
+    // Default LIGHT (user rule); Dark only if user picks it here.
+    private fun themeChoice(): String =
+        com.hakunaa.app.core.AppTheme.choice(this)
 
     /**
-     * Theme is PREFERENCE-ONLY for now: the app theme is fixed light
-     * (Theme.Hakunaa) and no dark theme exists yet, so the choice is
-     * saved and shown, but not applied. The dialog says so honestly.
+     * Theme (Dark Mode, 2026-12-10): System / Light / Dark, applied
+     * immediately app-wide via AppTheme (colour only; Scanner is
+     * always dark and unchanged). Activities recreate on change.
      */
     private fun showThemeDialog() {
         val options = arrayOf("System", "Light", "Dark")
         val checked = options.indexOf(themeChoice()).coerceAtLeast(0)
-        AlertDialog.Builder(this)
+        com.hakunaa.app.core.AppTheme.platformAlertBuilder(this)
             .setTitle("Theme")
             .setSingleChoiceItems(options, checked) { dialog, which ->
-                prefs.edit().putString(KEY_THEME, options[which]).apply()
                 themeValue?.text = options[which]
                 dialog.dismiss()
+                com.hakunaa.app.core.AppTheme.setChoice(this, options[which])
             }
-            .setMessage("Saved as your preference. Dark theme is not applied yet.")
             .setNegativeButton("Cancel", null)
             .show()
     }
@@ -1593,7 +1594,7 @@ class MainActivity : AppCompatActivity() {
         val labels = durations.map { CacheManager.durationLabel(it) }.toTypedArray()
         val checked = durations.indexOf(CacheManager.getDurationMinutes(this))
             .coerceAtLeast(0)
-        AlertDialog.Builder(this)
+        com.hakunaa.app.core.AppTheme.platformAlertBuilder(this)
             .setTitle("Cache auto-clear")
             .setSingleChoiceItems(labels, checked) { dialog, which ->
                 CacheManager.setDurationMinutes(this, durations[which])
@@ -1625,7 +1626,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showHelpDialog() {
-        AlertDialog.Builder(this)
+        com.hakunaa.app.core.AppTheme.platformAlertBuilder(this)
             .setTitle("Help & FAQ")
             .setMessage(
                 "• Everything runs 100% on your device. Files are never uploaded.\n\n" +
@@ -1646,7 +1647,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 15f
             setPadding(dp(20), dp(16), dp(20), dp(16))
         }
-        AlertDialog.Builder(this)
+        com.hakunaa.app.core.AppTheme.platformAlertBuilder(this)
             .setTitle("Request a Tool")
             .setView(input)
             .setPositiveButton("Send") { _, _ ->
@@ -1705,7 +1706,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showPrivacyDialog() {
-        AlertDialog.Builder(this)
+        com.hakunaa.app.core.AppTheme.platformAlertBuilder(this)
             .setTitle("Privacy & About")
             .setMessage(
                 "Hakunaa" +

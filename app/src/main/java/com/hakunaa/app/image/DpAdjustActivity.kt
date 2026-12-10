@@ -667,7 +667,7 @@ class DpAdjustActivity : AppCompatActivity() {
         // runOnUiThread — the user may have left by then.
         if (!isAlive()) return
         val density = resources.displayMetrics.density
-        val dialog = Dialog(this)
+        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.setCancelable(true)
         dialog.setOnDismissListener {

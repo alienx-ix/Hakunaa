@@ -959,7 +959,7 @@ class VideoToolsActivity : AppCompatActivity() {
     // ------------------------------------------------------------------
 
     private fun showToolPopup(tool: Tool) {
-        val dialog = Dialog(this)
+        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
         val outer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), 0, dp(20), 0)
@@ -1425,7 +1425,7 @@ class VideoToolsActivity : AppCompatActivity() {
      * Leave (filled). Shown on system Back OR a tool screen's X.
      * Done buttons and save-success paths do NOT ask. */
     private fun attemptLeaveVideo(onLeave: () -> Unit) {
-        val dialog = Dialog(this)
+        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
         val outer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), 0, dp(20), 0)
@@ -1841,7 +1841,7 @@ class VideoToolsActivity : AppCompatActivity() {
         // through here, and saveVideoAndShow's background copy can
         // finish after the user has left.
         if (isDestroyed || isFinishing) return
-        val dialog = Dialog(this)
+        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.setCancelable(true)
@@ -2497,7 +2497,7 @@ class VideoToolsActivity : AppCompatActivity() {
         onUseH264: () -> Unit,
         onKeepH265: () -> Unit
     ) {
-        val dialog = Dialog(this)
+        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.setCancelable(true)
@@ -2849,7 +2849,7 @@ class VideoToolsActivity : AppCompatActivity() {
         showCancel: Boolean = false,
         onCancel: (() -> Unit)? = null
     ): CompressLoadingDialog {
-        val dialog = Dialog(this)
+        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.setCancelable(false)
@@ -3236,7 +3236,7 @@ class VideoToolsActivity : AppCompatActivity() {
         // progress); pv.status still updates (it shows "Done" after
         // the popup dismisses). Notification is hidden in
         // finalizeResults, in every path.
-        val smartDialog = Dialog(this)
+        val smartDialog = com.hakunaa.app.core.AppTheme.dialog(this)
         smartDialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         smartDialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         smartDialog.setCancelable(false)
@@ -4114,7 +4114,7 @@ class VideoToolsActivity : AppCompatActivity() {
      *  list 19–32 + a short description. Tapping a value picks
      *  CRF mode with that value. */
     private fun showCrfPopup(onDone: () -> Unit) {
-        val dialog = Dialog(this)
+        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.setCancelable(true)
@@ -4250,7 +4250,7 @@ class VideoToolsActivity : AppCompatActivity() {
      *  the 9 resolutions as a scrollable list — NOT always visible
      *  on the Advanced screen. Tapping a value picks it. */
     private fun showResolutionPopup(onDone: () -> Unit) {
-        val dialog = Dialog(this)
+        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.setCancelable(true)
@@ -4382,7 +4382,7 @@ class VideoToolsActivity : AppCompatActivity() {
         expandable: Boolean = false,
         onPick: (Int) -> Unit
     ) {
-        val dialog = Dialog(this)
+        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.setCancelable(true)
@@ -4670,7 +4670,7 @@ class VideoToolsActivity : AppCompatActivity() {
         message: String,
         onOk: () -> Unit = {}
     ) {
-        val dialog = Dialog(this)
+        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.setCancelable(true)
@@ -4801,7 +4801,7 @@ class VideoToolsActivity : AppCompatActivity() {
         val durationMs = probeInfo?.durationMs ?: 0L
         val durationSec = (durationMs / 1000.0).coerceAtLeast(1.0)
         val originalMbps = if (durationMs > 0) inputSize * 8.0 / 1_000_000.0 / durationSec else -1.0
-        val dialog = Dialog(this)
+        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.setCancelable(true)
@@ -5208,7 +5208,7 @@ class VideoToolsActivity : AppCompatActivity() {
         // v0.1.206: progress shows in a POPUP (user 2026-11-30) —
         // not inline. The dialog appears immediately on Compress tap.
         val modeText = if (effUseBitrate) "${formatMbps(advBitrateMbps)} Mbps" else "CRF $effAdvCrf"
-        val progDialog = Dialog(this)
+        val progDialog = com.hakunaa.app.core.AppTheme.dialog(this)
         progDialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         progDialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         progDialog.setCancelable(false)
@@ -8908,7 +8908,7 @@ class VideoToolsActivity : AppCompatActivity() {
      *  bullet, then OK. Balance does NOT show it. It does NOT
      *  change the selection — the chip stays selected. */
     private fun showMultiSpeedWarning(presetName: String) {
-        val dialog = Dialog(this)
+        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.setCancelable(true)
@@ -9098,7 +9098,7 @@ class VideoToolsActivity : AppCompatActivity() {
      *  nothing is running, Back proceeds directly
      *  (multiBackStart). */
     private fun showMultiBackWarning() {
-        val dialog = Dialog(this)
+        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.setCancelable(true)
@@ -9573,7 +9573,7 @@ class VideoToolsActivity : AppCompatActivity() {
      *  include "Original" — the best option, keep the video's own
      *  resolution (user 2026-12-01 12:41 IST). */
     private fun showMultiPerVideoPopup(item: MultiItem, onDone: () -> Unit) {
-        val dialog = Dialog(this)
+        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.setCancelable(true)

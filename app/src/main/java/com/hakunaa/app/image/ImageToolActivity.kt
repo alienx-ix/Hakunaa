@@ -1764,7 +1764,7 @@ class ImageToolActivity : AppCompatActivity() {
         // C-4 (2026-12-06): never post a dialog to a finished activity.
         if (!isAlive()) return
         val density = resources.displayMetrics.density
-        val dialog = Dialog(this)
+        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.setCancelable(true)
@@ -2542,7 +2542,7 @@ class ImageToolActivity : AppCompatActivity() {
         // runOnUiThread — the user may have left by then.
         if (!isAlive()) return
         setStatusText("That size is too low — the photo will look poor.")
-        androidx.appcompat.app.AlertDialog.Builder(this)
+        com.hakunaa.app.core.AppTheme.alertBuilder(this)
             .setTitle("Very low target?")
             .setMessage("The smallest this photo can be is ${com.hakunaa.app.core.FileUtils.formatSize(minBytes)}. A ${com.hakunaa.app.core.FileUtils.formatSize(targetBytes)} target will look very poor. Continue anyway?")
             .setPositiveButton("Continue anyway") { _, _ -> runTargetCompress(targetBytes) }
@@ -2741,7 +2741,7 @@ class ImageToolActivity : AppCompatActivity() {
         // C-4 (2026-12-06): never post a dialog to a finished activity.
         if (!isAlive()) return
         val density = resources.displayMetrics.density
-        val dialog = Dialog(this)
+        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.setCancelable(true)

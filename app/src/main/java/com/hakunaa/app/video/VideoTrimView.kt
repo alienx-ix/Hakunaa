@@ -65,7 +65,14 @@ class VideoTrimView @JvmOverloads constructor(
     }
 
     private val stripPaint = Paint().apply { color = Color.parseColor("#CFD8DC") }
-    private val dimPaint = Paint().apply { color = Color.argb(170, 255, 255, 255) }
+    private val dimPaint = Paint().apply {
+        // Dark Mode (colour only): dim with black on dark, white on light.
+        color = if (com.hakunaa.app.core.AppTheme.isDark(context)) {
+            Color.argb(170, 0, 0, 0)
+        } else {
+            Color.argb(170, 255, 255, 255)
+        }
+    }
     private val handlePaint = Paint().apply { color = 0xFFEC407A.toInt() }
     private val gripPaint = Paint().apply { color = Color.WHITE }
     private val borderPaint = Paint().apply {

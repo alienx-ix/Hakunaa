@@ -48,7 +48,7 @@ object SavedDialog {
         // as WhatsAppOptimizeActivity, here on the passed activity.
         if (activity.isDestroyed || activity.isFinishing) return
         val density = activity.resources.displayMetrics.density
-        val dialog = Dialog(activity)
+        val dialog = com.hakunaa.app.core.AppTheme.dialog(activity)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.setCancelable(true)

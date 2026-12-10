@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Dark Mode (2026-12-10): Old UI Dark palette SAMPLED
+         pixel-exact from the user's reference images (38169 PDF /
+         38170 Image / 38171 Video, dark side): page #0E1116,
+         header/surface #131A22, plain card #161D27, PDF card
+         #13233A, Image card #112A26, Video card #2B1722, borders
+         PDF #2584D6 / Image #11B7A0 / Video #E66992, text
+         #F5F8FA, secondary #9AA8B5. Colour only — same names as
+         values/colors.xml; layouts/elements unchanged. -->
+    <color name="hakunaa_primary">#2584D6</color>
+    <color name="hakunaa_primary_dark">#0B57D0</color>
+    <color name="hakunaa_on_primary">#FFFFFF</color>
+    <color name="hakunaa_surface">#131A22</color>
+    <color name="hakunaa_background">#0E1116</color>
+    <color name="hakunaa_text">#F5F8FA</color>
+    <color name="hakunaa_text_secondary">#9AA8B5</color>
+    <color name="hakunaa_outline">#232E3B</color>
+    <color name="hakunaa_success">#66BB6A</color>
+    <color name="hakunaa_teal">#11B7A0</color>
+    <color name="scanner_sky_blue">#03A9F4</color>
+    <color name="hakunaa_teal_dark">#11B7A0</color>
+    <color name="hakunaa_blue">#2584D6</color>
+    <color name="whatsapp_green">#25D366</color>
+    <color name="whatsapp_green_dark">#25D366</color>
+    <color name="whatsapp_green_bg">#12291C</color>
+</resources>

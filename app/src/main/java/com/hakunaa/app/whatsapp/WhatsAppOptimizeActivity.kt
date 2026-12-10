@@ -641,7 +641,7 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         if (!isAlive()) return
         val density = resources.displayMetrics.density
         val accent = getColor(R.color.whatsapp_green_dark)
-        val dialog = Dialog(this)
+        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.setCancelable(true)

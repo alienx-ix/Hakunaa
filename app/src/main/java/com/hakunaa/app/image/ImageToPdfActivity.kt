@@ -1067,7 +1067,7 @@ class ImageToPdfActivity : AppCompatActivity() {
     private fun attemptLeave(onLeave: () -> Unit) {
         if (!isAlive()) return
         val density = resources.displayMetrics.density
-        val dialog = Dialog(this)
+        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
         val outer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding((20 * density).toInt(), 0, (20 * density).toInt(), 0)
@@ -1192,7 +1192,7 @@ class ImageToPdfActivity : AppCompatActivity() {
     private fun showSavedDialog(file: File, uri: Uri) {
         if (!isAlive()) return
         val density = resources.displayMetrics.density
-        val dialog = Dialog(this)
+        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.setCancelable(false)

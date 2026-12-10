@@ -89,17 +89,17 @@
             android:screenOrientation="portrait" />
         <activity android:name=".files.FilesActivity" android:exported="false"
             android:screenOrientation="portrait" />
-        <activity android:name=".scanner.ScannerActivity" android:exported="false"
+        <activity android:name=".scanner.ScannerActivity" android:theme="@style/Theme.Hakunaa.ScannerFixed" android:exported="false"
             android:screenOrientation="portrait" />
         <activity
-            android:name=".scanner.BookScannerActivity"
+            android:name=".scanner.BookScannerActivity" android:theme="@style/Theme.Hakunaa.ScannerFixed"
             android:exported="false"
             android:screenOrientation="landscape" />
-        <activity android:name=".scanner.CropActivity" android:exported="false" android:screenOrientation="portrait" />
-        <activity android:name=".scanner.EnhanceActivity" android:exported="false" android:screenOrientation="portrait" />
-        <activity android:name=".scanner.PagesActivity" android:exported="false" />
-        <activity android:name=".scanner.PagePreviewActivity" android:exported="false" />
-        <activity android:name=".scanner.PdfExportActivity" android:exported="false" android:screenOrientation="portrait" />
+        <activity android:name=".scanner.CropActivity" android:theme="@style/Theme.Hakunaa.ScannerFixed" android:exported="false" android:screenOrientation="portrait" />
+        <activity android:name=".scanner.EnhanceActivity" android:theme="@style/Theme.Hakunaa.ScannerFixed" android:exported="false" android:screenOrientation="portrait" />
+        <activity android:name=".scanner.PagesActivity" android:theme="@style/Theme.Hakunaa.ScannerFixed" android:exported="false" />
+        <activity android:name=".scanner.PagePreviewActivity" android:theme="@style/Theme.Hakunaa.ScannerFixed" android:exported="false" />
+        <activity android:name=".scanner.PdfExportActivity" android:theme="@style/Theme.Hakunaa.ScannerFixed" android:exported="false" android:screenOrientation="portrait" />
         <activity android:name=".CrashReportActivity" android:exported="false" />
         <!-- Installs the crash handler before anything else starts,
              so even an early startup crash leaves a report. -->

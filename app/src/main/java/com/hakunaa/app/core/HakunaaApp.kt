@@ -29,6 +29,8 @@ class HakunaaApp : Application() {
     override fun onCreate() {
         super.onCreate()
         install(this)
+        // Dark Mode: night mode + colour-remap walker (colour only).
+        AppTheme.install(this)
     }
 
     companion object {

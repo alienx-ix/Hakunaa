@@ -555,7 +555,7 @@ class PdfToolsActivity : AppCompatActivity() {
      * finished. Buttons are the PDF-proven plain TextView pills
      * (v0.1.151), never MaterialButtons. */
     private fun attemptLeavePdf(onLeave: () -> Unit) {
-        val dialog = Dialog(this)
+        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
         val outer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), 0, dp(20), 0)
@@ -1174,7 +1174,7 @@ class PdfToolsActivity : AppCompatActivity() {
     // ------------------------------------------------------------------
 
     private fun showToolPopup(tool: Tool) {
-        val dialog = Dialog(this)
+        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
         // v0.1.153, Fix #21: the popup card used to stretch to the
         // screen edges (window MATCH_PARENT + card MATCH_PARENT),
         // which made the content look cramped and the alignment
@@ -1396,7 +1396,7 @@ class PdfToolsActivity : AppCompatActivity() {
         outFile: File, savedUri: Uri?,
         displayName: String? = null, displaySize: Long? = null
     ) {
-        val dialog = Dialog(this)
+        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.setCancelable(true)
@@ -7862,7 +7862,7 @@ private fun deletePagesPdf() {
     private fun showSmartCustomSizePopup() {
         smartCustomDialog?.dismiss()
         smartCustomDialog = null
-        val dialog = Dialog(this)
+        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
         smartCustomDialog = dialog
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
