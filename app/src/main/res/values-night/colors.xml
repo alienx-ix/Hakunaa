@@ -1,30 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Dark Mode (2026-12-10): Old UI Dark palette SAMPLED
-         pixel-exact from the user's reference images (38169 PDF /
-         38170 Image / 38171 Video, dark side): page #0E1116,
-         header/surface #131A22, plain card #161D27, PDF card
-         #13233A, Image card #112A26, Video card #2B1722, borders
-         PDF #2584D6 / Image #11B7A0 / Video #E66992, text
-         #F5F8FA, secondary #9AA8B5. Colour only — same names as
-         values/colors.xml; layouts/elements unchanged. -->
-    <color name="hakunaa_primary">#2584D6</color>
-    <color name="hakunaa_primary_dark">#0B57D0</color>
-    <color name="hakunaa_on_primary">#FFFFFF</color>
-    <color name="hakunaa_surface">#131A22</color>
-    <color name="hakunaa_background">#0E1116</color>
-    <color name="hakunaa_text">#F5F8FA</color>
-    <color name="hakunaa_text_secondary">#9AA8B5</color>
-    <color name="hakunaa_outline">#232E3B</color>
-    <color name="hakunaa_success">#66BB6A</color>
-    <color name="hakunaa_teal">#11B7A0</color>
+    <!-- Dark Mode professional palette (2026-12-10 phone test:
+         sampled Old UI Dark read "full neon" — retuned to
+         Material dark principles: elevation surfaces, muted
+         desaturated accents, soft outlines, off-white text.
+         Mirrors core/AppTheme.kt exactly. Colour only — same
+         names as values/colors.xml; layouts unchanged. -->
+    <color name="hakunaa_primary">#7FA8D9</color>
+    <color name="hakunaa_primary_dark">#33506E</color>
+    <color name="hakunaa_on_primary">#0F1216</color>
+    <color name="hakunaa_surface">#171C22</color>
+    <color name="hakunaa_background">#0F1216</color>
+    <color name="hakunaa_text">#E8ECEF</color>
+    <color name="hakunaa_text_secondary">#9AA7B4</color>
+    <color name="hakunaa_outline">#2A333F</color>
+    <color name="hakunaa_success">#7FB98A</color>
+    <color name="hakunaa_teal">#4FA79B</color>
     <color name="scanner_sky_blue">#03A9F4</color>
-    <color name="hakunaa_teal_dark">#11B7A0</color>
-    <color name="hakunaa_blue">#2584D6</color>
-    <color name="whatsapp_green">#25D366</color>
-    <color name="whatsapp_green_dark">#25D366</color>
-    <color name="whatsapp_green_bg">#12291C</color>
-    <color name="hakunaa_warning_bg">#3A2A0B</color>
-    <color name="hakunaa_warning_text">#FCD34D</color>
-    <color name="image_card_bg">#112A26</color>
+    <color name="hakunaa_teal_dark">#4FA79B</color>
+    <color name="hakunaa_blue">#7FA8D9</color>
+    <color name="whatsapp_green">#4CAF7D</color>
+    <color name="whatsapp_green_dark">#35604A</color>
+    <color name="whatsapp_green_bg">#16241B</color>
+    <color name="hakunaa_warning_bg">#332A17</color>
+    <color name="hakunaa_warning_text">#E3C878</color>
+    <color name="image_card_bg">#152420</color>
 </resources>

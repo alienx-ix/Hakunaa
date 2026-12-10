@@ -65,15 +65,15 @@ object MainColors {
     val grey: Int get() = AppTheme.pick(Color.parseColor("#5B6472"), AppTheme.SECONDARY)
     val border: Int get() = AppTheme.pick(Color.parseColor("#D9DEE6"), AppTheme.BORDER)
     val searchBg: Int get() = AppTheme.pick(
-        Color.parseColor("#EEF2F7"), Color.parseColor("#1C232E")
+        Color.parseColor("#EEF2F7"), Color.parseColor("#1B2129")
     )
     // Active nav pill: dark blue-grey in Dark, with the white
     // active glyph/label on top (was white pill + invisible icon).
     val activePill: Int get() = AppTheme.pick(
-        Color.parseColor("#DCE9FD"), Color.parseColor("#1D3A5F")
+        Color.parseColor("#DCE9FD"), Color.parseColor("#2A405C")
     )
     val blue: Int get() = AppTheme.pick(
-        Color.parseColor("#0B57D0"), Color.parseColor("#71A4F4")
+        Color.parseColor("#0B57D0"), Color.parseColor("#7FA8D9")
     )
     val sky = Color.parseColor("#03A9F4")
     val star = Color.parseColor("#F59E0B")
@@ -238,11 +238,11 @@ open class BubbleCard(
             style = Paint.Style.FILL
             color = if (!dark) Color.WHITE else when {
                 waveColor != null ->
-                    com.hakunaa.app.core.AppTheme.mapBackground(
+                    com.hakunaa.app.core.AppTheme.mapCardFace(
                         lighten(waveColor, 0.88f)
                     )
                 bubbleColor != Color.TRANSPARENT ->
-                    com.hakunaa.app.core.AppTheme.mapBackground(bubbleColor)
+                    com.hakunaa.app.core.AppTheme.mapCardFace(bubbleColor)
                 else -> com.hakunaa.app.core.AppTheme.SURFACE
             }
         }
@@ -325,9 +325,11 @@ open class BubbleCard(
         wavePaint.shader = LinearGradient(
             0f, 0f, w, 0f,
             if (dark) intArrayOf(
-                com.hakunaa.app.core.AppTheme.mapBackground(lighten(color, 0.82f)),
+                com.hakunaa.app.core.AppTheme.mapCardFace(lighten(color, 0.82f)),
                 com.hakunaa.app.core.AppTheme.mapBackground(lighten(color, 0.55f)),
-                withAlpha(color, 198)
+                withAlpha(
+                    com.hakunaa.app.core.AppTheme.mapAccent(color), 170
+                )
             ) else intArrayOf(
                 lighten(color, 0.90f),
                 lighten(color, 0.58f),

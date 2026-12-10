@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Dark variant of Theme.Hakunaa: same structure, sampled
-         Old UI Dark colours + Material dark principles (elevation
-         = lighter surface #131A22/#161D27 over page #0E1116,
+    <!-- Dark variant of Theme.Hakunaa: same structure, professional
+         Material dark colours (elevation = lighter surface
+         #171C22/#1B2129 over page #0F1216, muted accents,
          subtle outline, desaturated primary, readable error,
          soft control highlight). Dialogs/menus/pickers/inputs/
          switches/sliders inherit this automatically. -->
@@ -12,11 +12,11 @@
         <item name="colorOnPrimary">@color/hakunaa_on_primary</item>
         <item name="android:windowBackground">@color/hakunaa_background</item>
         <item name="colorSurface">@color/hakunaa_surface</item>
-        <item name="colorSurfaceVariant">#161D27</item>
+        <item name="colorSurfaceVariant">#1B2129</item>
         <item name="colorOnSurface">@color/hakunaa_text</item>
         <item name="colorOnSurfaceVariant">@color/hakunaa_text_secondary</item>
         <item name="colorOutline">@color/hakunaa_outline</item>
-        <item name="colorOutlineVariant">#1D2632</item>
+        <item name="colorOutlineVariant">#232B35</item>
         <item name="colorError">#F2B8B5</item>
         <item name="colorOnError">#601410</item>
         <item name="colorErrorContainer">#8C1D18</item>
@@ -26,7 +26,7 @@
         <item name="android:textColorHint">@color/hakunaa_text_secondary</item>
         <item name="android:colorControlActivated">@color/hakunaa_primary</item>
         <item name="android:colorControlNormal">@color/hakunaa_text_secondary</item>
-        <item name="android:colorControlHighlight">#29F5F8FA</item>
+        <item name="android:colorControlHighlight">#24E8ECEF</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
     </style>
