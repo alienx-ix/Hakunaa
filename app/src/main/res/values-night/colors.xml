@@ -24,4 +24,7 @@
     <color name="whatsapp_green">#25D366</color>
     <color name="whatsapp_green_dark">#25D366</color>
     <color name="whatsapp_green_bg">#12291C</color>
+    <color name="hakunaa_warning_bg">#3A2A0B</color>
+    <color name="hakunaa_warning_text">#FCD34D</color>
+    <color name="image_card_bg">#112A26</color>
 </resources>

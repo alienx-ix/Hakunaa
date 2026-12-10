@@ -11,6 +11,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.card.MaterialCardView
 import com.hakunaa.app.R
+import com.hakunaa.app.core.AppTheme
 import com.hakunaa.app.core.FileUtils
 import com.hakunaa.app.core.StatusBar
 import com.hakunaa.app.ui.EXTRA_OPEN_TOOL
@@ -227,6 +228,12 @@ class ImageCompressActivity : AppCompatActivity() {
 
     private fun makeToolCard(tool: ToolDef): View {
         val card = layoutInflater.inflate(R.layout.item_image_tool, null) as MaterialCardView
+        // Dark: the layout card fill is a light teal (#EFF8F4) —
+        // set it at creation through AppTheme (Light = exact
+        // #EFF8F4, Dark = sampled Image card) so the night-aware
+        // white title is never on a light card. Stroke likewise.
+        card.setCardBackgroundColor(AppTheme.bg(0xFFEFF8F4.toInt()))
+        card.strokeColor = AppTheme.border(0xFF00BFA5.toInt())
         val icon = card.findViewById<ImageIconView>(R.id.ivIcon)
         icon.kind = tool.iconKind
         card.findViewById<TextView>(R.id.tvTitle).text = tool.title

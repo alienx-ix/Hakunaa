@@ -1,6 +1,8 @@
 package com.hakunaa.app.image
 
 import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.net.Uri
@@ -15,6 +17,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import com.hakunaa.app.R
+import com.hakunaa.app.core.AppTheme
 import com.hakunaa.app.core.CacheManager
 import com.hakunaa.app.core.FileUtils
 import com.hakunaa.app.core.MediaStoreSaver
@@ -236,6 +239,27 @@ class ImageEditActivity : AppCompatActivity() {
             .setOnClickListener { save() }
     }
 
+    /** Chip pill, same shapes as the drawables it replaces
+     *  (selected = bg_teal_button: 8dp teal; unselected =
+     *  bg_search: 24dp white pill, 1dp #D9DEE6 outline), with
+     *  colours chosen through AppTheme at creation — Light is
+     *  exact, Dark gets the sampled surface/border instead of a
+     *  white pill under the night-aware white chip text. */
+    private fun chipBackground(selected: Boolean): GradientDrawable {
+        val density = resources.displayMetrics.density
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            if (selected) {
+                cornerRadius = 8f * density
+                setColor(AppTheme.bg(0xFF00BFA5.toInt()))
+            } else {
+                cornerRadius = 24f * density
+                setColor(AppTheme.bg(Color.WHITE))
+                setStroke((1 * density).toInt(), AppTheme.border(0xFFD9DEE6.toInt()))
+            }
+        }
+    }
+
     /** The tool chips row — Auto first, then every Adjust tool. */
     private fun buildToolRow() {
         val row = findViewById<LinearLayout>(R.id.toolRow)
@@ -249,7 +273,7 @@ class ImageEditActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
             setPadding((16 * density).toInt(), (10 * density).toInt(), (16 * density).toInt(), (10 * density).toInt())
             setTextColor(getColor(R.color.hakunaa_text))
-            setBackgroundResource(R.drawable.bg_search)
+            background = chipBackground(selected = false)
             val lp = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -271,9 +295,7 @@ class ImageEditActivity : AppCompatActivity() {
                     if (selected) getColor(android.R.color.white)
                     else getColor(R.color.hakunaa_text)
                 )
-                setBackgroundResource(
-                    if (selected) R.drawable.bg_teal_button else R.drawable.bg_search
-                )
+                background = chipBackground(selected)
                 val lp = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT

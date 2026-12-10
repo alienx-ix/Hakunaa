@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.os.Bundle
 import android.widget.ScrollView
 import android.widget.TextView
+import com.hakunaa.app.core.AppTheme
 import com.hakunaa.app.core.StatusBar
 
 /**
@@ -24,8 +25,11 @@ class CrashReportActivity : Activity() {
         val text = TextView(this).apply {
             text = "Hakunaa crashed. Please screenshot this screen and send it.\n\n$detail"
             textSize = 14f
-            setTextColor(Color.BLACK)
-            setBackgroundColor(Color.YELLOW)
+            // Dark: deep-amber page + light text (black-on-yellow
+            // identity kept exact in Light; white-on-yellow would
+            // be invisible, so this pair is picked, not mapped).
+            setTextColor(AppTheme.pick(Color.BLACK, AppTheme.TEXT))
+            setBackgroundColor(AppTheme.pick(Color.YELLOW, 0xFF332A00.toInt()))
             setPadding(32, 32, 32, 32)
         }
         val scroll = ScrollView(this).apply { addView(text) }

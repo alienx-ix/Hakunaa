@@ -28,6 +28,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.hakunaa.app.R
+import com.hakunaa.app.core.AppTheme
 import com.hakunaa.app.core.CacheManager
 import com.hakunaa.app.core.FileUtils
 import com.hakunaa.app.core.MediaStoreSaver
@@ -174,7 +175,7 @@ class ImageToPdfActivity : AppCompatActivity() {
     // menu (blueTheme extra), teal when opened from the Image menu.
     private val blueTheme by lazy { intent.getBooleanExtra("blueTheme", false) }
     private fun accent() = getColor(if (blueTheme) R.color.hakunaa_blue else R.color.hakunaa_teal)
-    private fun accentBg() = if (blueTheme) 0xFFF5F8FF.toInt() else 0xFFE0F2F1.toInt()
+    private fun accentBg() = AppTheme.bg(if (blueTheme) 0xFFF5F8FF.toInt() else 0xFFE0F2F1.toInt())
 
     private val pickMultiple =
         registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
@@ -1081,7 +1082,7 @@ class ImageToPdfActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 20f * density
-                setColor(Color.WHITE)
+                setColor(AppTheme.bg(Color.WHITE))
             }
             setPadding(
                 (20 * density).toInt(), (20 * density).toInt(),
@@ -1149,7 +1150,7 @@ class ImageToPdfActivity : AppCompatActivity() {
                     if (filled) {
                         setColor(accent())
                     } else {
-                        setColor(Color.WHITE)
+                        setColor(AppTheme.bg(Color.WHITE))
                         setStroke((1 * density).toInt(), accent())
                     }
                 }
@@ -1223,7 +1224,7 @@ class ImageToPdfActivity : AppCompatActivity() {
             setTextColor(getColor(android.R.color.white))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(0xFF2E7D32.toInt())
+                setColor(AppTheme.bg(0xFF2E7D32.toInt()))
             }
             layoutParams = LinearLayout.LayoutParams(
                 (56 * density).toInt(), (56 * density).toInt()

@@ -23,6 +23,7 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import com.hakunaa.app.R
+import com.hakunaa.app.core.AppTheme
 import com.hakunaa.app.core.CacheManager
 import com.hakunaa.app.core.FileUtils
 import com.hakunaa.app.core.MediaStoreSaver
@@ -293,12 +294,21 @@ class ImageToolActivity : AppCompatActivity() {
             override fun handleOnBackPressed() { backStep() }
         })
 
+        // Dark: bg_search is a white pill; the input text/hint
+        // are night-aware, so the pill is set through AppTheme
+        // at creation (Light = exact bg_search shape/colours).
+        findViewById<android.widget.EditText>(R.id.etTargetSize).apply {
+            background = searchPillBackground()
+            setTextColor(getColor(R.color.hakunaa_text))
+            setHintTextColor(getColor(R.color.hakunaa_text_secondary))
+        }
+        findViewById<View>(R.id.unitContainer).background = searchPillBackground()
         findViewById<android.widget.EditText>(R.id.etTargetSize).addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: android.text.Editable?) {
                 findViewById<android.widget.EditText>(R.id.etTargetSize)
-                    .setBackgroundResource(R.drawable.bg_search)
+                    .background = searchPillBackground()
             }
         })
 
@@ -448,6 +458,25 @@ class ImageToolActivity : AppCompatActivity() {
             showBetterButton = mode == MODE_SMART
         )
         return true
+    }
+
+    /** Input pill, same shape as bg_search / bg_input_error
+     *  (24dp radius, white fill, 1dp #D9DEE6 outline; error =
+     *  2dp #D32F2F outline), colours through AppTheme at
+     *  creation — Light exact, Dark sampled surface/border
+     *  (red error outline kept) under night-aware input text. */
+    private fun searchPillBackground(error: Boolean = false): GradientDrawable {
+        val density = resources.displayMetrics.density
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 24f * density
+            setColor(AppTheme.bg(android.graphics.Color.WHITE))
+            if (error) {
+                setStroke((2 * density).toInt(), AppTheme.border(0xFFD32F2F.toInt()))
+            } else {
+                setStroke((1 * density).toInt(), AppTheme.border(0xFFD9DEE6.toInt()))
+            }
+        }
     }
 
     private fun renderStep() {
@@ -784,7 +813,9 @@ class ImageToolActivity : AppCompatActivity() {
                         shape = GradientDrawable.RECTANGLE
                         cornerRadius = 16f * density
                         setColor(
-                            if (isSelected) 0xFFE0F2F1.toInt() else 0xFFFFFFFF.toInt()
+                            AppTheme.bg(
+                                if (isSelected) 0xFFE0F2F1.toInt() else 0xFFFFFFFF.toInt()
+                            )
                         )
                         if (isSelected) {
                             setStroke((2 * density).toInt(), getColor(R.color.hakunaa_teal))
@@ -800,7 +831,8 @@ class ImageToolActivity : AppCompatActivity() {
                     radius = 16f * density
                     cardElevation = 2f * density
                     setCardBackgroundColor(
-                        if (isSelected) 0xFFE0F2F1.toInt() else getColor(R.color.hakunaa_surface)
+                        if (isSelected) AppTheme.bg(0xFFE0F2F1.toInt())
+                        else getColor(R.color.hakunaa_surface)
                     )
                     strokeWidth = if (isSelected) (2 * density).toInt() else 0
                     strokeColor = getColor(R.color.hakunaa_teal)
@@ -1413,7 +1445,7 @@ class ImageToolActivity : AppCompatActivity() {
                     setStroke(
                         (2 * density).toInt(),
                         if (color == dpBgColor) getColor(R.color.hakunaa_teal)
-                        else 0xFFD0D5DD.toInt()
+                        else AppTheme.border(0xFFD0D5DD.toInt())
                     )
                 }
                 contentDescription = name
@@ -1505,7 +1537,7 @@ class ImageToolActivity : AppCompatActivity() {
                     setStroke(
                         (2 * density).toInt(),
                         if (color == dpBgColor) getColor(R.color.hakunaa_teal)
-                        else 0xFFD0D5DD.toInt()
+                        else AppTheme.border(0xFFD0D5DD.toInt())
                     )
                 }
             }
@@ -1728,8 +1760,14 @@ class ImageToolActivity : AppCompatActivity() {
             tile * 2, tile * 2, android.graphics.Bitmap.Config.ARGB_8888
         )
         val canvas = android.graphics.Canvas(bmp)
-        val light = android.graphics.Paint().apply { color = 0xFFFFFFFF.toInt() }
-        val grey = android.graphics.Paint().apply { color = 0xFFE8EAED.toInt() }
+        // Dark: dark checker pair (white/grey would be a light
+        // slab behind the DP preview); Light exact.
+        val light = android.graphics.Paint().apply {
+            color = AppTheme.pick(0xFFFFFFFF.toInt(), 0xFF2A3442.toInt())
+        }
+        val grey = android.graphics.Paint().apply {
+            color = AppTheme.pick(0xFFE8EAED.toInt(), 0xFF1D2632.toInt())
+        }
         canvas.drawRect(0f, 0f, (tile * 2).toFloat(), (tile * 2).toFloat(), light)
         canvas.drawRect(0f, 0f, tile.toFloat(), tile.toFloat(), grey)
         canvas.drawRect(
@@ -1797,7 +1835,7 @@ class ImageToolActivity : AppCompatActivity() {
             setTextColor(getColor(R.color.hakunaa_teal))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(0xFFE0F2F1.toInt())
+                setColor(AppTheme.bg(0xFFE0F2F1.toInt()))
             }
             layoutParams = LinearLayout.LayoutParams(
                 (40 * density).toInt(), (40 * density).toInt()
@@ -2043,11 +2081,11 @@ class ImageToolActivity : AppCompatActivity() {
                         return
                     }
                     if (targetBytes >= inputSize) {
-                        etTarget.setBackgroundResource(R.drawable.bg_input_error)
+                        etTarget.background = searchPillBackground(error = true)
                         setStatusText("Target must be smaller than the original (${com.hakunaa.app.core.FileUtils.formatSize(inputSize)})")
                         return
                     }
-                    etTarget.setBackgroundResource(R.drawable.bg_search)
+                    etTarget.background = searchPillBackground()
                     setStatusText("Checking…")
                     val nextBtn = findViewById<com.google.android.material.button.MaterialButton>(R.id.btnNext)
                     nextBtn.isEnabled = false
@@ -2188,7 +2226,7 @@ class ImageToolActivity : AppCompatActivity() {
                                 "${FileUtils.formatSize(inputSize)} → ${FileUtils.formatSize(after)} " +
                                     if (after > inputSize) "(bigger than original)" else "(same size — not smaller)"
                             )
-                            findViewById<TextView>(R.id.tvResult).setTextColor(Color.parseColor("#D32F2F"))
+                            findViewById<TextView>(R.id.tvResult).setTextColor(AppTheme.text(Color.parseColor("#D32F2F")))
                         } else {
                         setResultText("${FileUtils.formatSize(inputSize)} → ${FileUtils.formatSize(after)} (${FileUtils.savedPercent(inputSize, after)})")
                         setStatusText("")
@@ -2307,7 +2345,7 @@ class ImageToolActivity : AppCompatActivity() {
                 setColorFilter(getColor(R.color.hakunaa_teal))
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(0xFFE0F2F1.toInt())
+                    setColor(AppTheme.bg(0xFFE0F2F1.toInt()))
                 }
                 setPadding(
                     (10 * density).toInt(), (10 * density).toInt(),
@@ -2786,7 +2824,9 @@ class ImageToolActivity : AppCompatActivity() {
             inputType = android.text.InputType.TYPE_CLASS_NUMBER
             setText(inputW.toString())
             gravity = Gravity.CENTER
-            setBackgroundResource(R.drawable.bg_search)
+            background = searchPillBackground()
+            setTextColor(getColor(R.color.hakunaa_text))
+            setHintTextColor(getColor(R.color.hakunaa_text_secondary))
             setPadding(0, (16 * density).toInt(), 0, (16 * density).toInt())
             layoutParams = LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
@@ -2805,7 +2845,9 @@ class ImageToolActivity : AppCompatActivity() {
             inputType = android.text.InputType.TYPE_CLASS_NUMBER
             setText(inputH.toString())
             gravity = Gravity.CENTER
-            setBackgroundResource(R.drawable.bg_search)
+            background = searchPillBackground()
+            setTextColor(getColor(R.color.hakunaa_text))
+            setHintTextColor(getColor(R.color.hakunaa_text_secondary))
             setPadding(0, (16 * density).toInt(), 0, (16 * density).toInt())
             layoutParams = LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
@@ -2989,7 +3031,7 @@ class ImageToolActivity : AppCompatActivity() {
                                 "${FileUtils.formatSize(inputSize)} → ${FileUtils.formatSize(after)} " +
                                     if (after > inputSize) "(bigger than original)" else "(same size — not smaller)"
                             )
-                            findViewById<TextView>(R.id.tvResult).setTextColor(Color.parseColor("#D32F2F"))
+                            findViewById<TextView>(R.id.tvResult).setTextColor(AppTheme.text(Color.parseColor("#D32F2F")))
                             setStatusText("")
                         } else {
                         setResultText("${FileUtils.formatSize(inputSize)} → ${FileUtils.formatSize(after)} (${FileUtils.savedPercent(inputSize, after)})")
@@ -3105,7 +3147,9 @@ class ImageToolActivity : AppCompatActivity() {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = 12f * density
                     setColor(
-                        if (isSelected) 0xFFE0F2F1.toInt() else 0xFFECF3FB.toInt()
+                        AppTheme.bg(
+                            if (isSelected) 0xFFE0F2F1.toInt() else 0xFFECF3FB.toInt()
+                        )
                     )
                     if (isSelected) {
                         setStroke((2 * density).toInt(), getColor(R.color.hakunaa_teal))
@@ -3119,7 +3163,8 @@ class ImageToolActivity : AppCompatActivity() {
                 radius = 12f * density
                 cardElevation = 2f * density
                 setCardBackgroundColor(
-                    if (isSelected) 0xFFE0F2F1.toInt() else getColor(R.color.hakunaa_surface)
+                    if (isSelected) AppTheme.bg(0xFFE0F2F1.toInt())
+                    else getColor(R.color.hakunaa_surface)
                 )
                 strokeWidth = if (isSelected) (2 * density).toInt() else 0
                 strokeColor = getColor(R.color.hakunaa_teal)
@@ -3221,7 +3266,7 @@ class ImageToolActivity : AppCompatActivity() {
                 minWidth = (56 * density).toInt()
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
-                    setColor(0xFF1E88E5.toInt())
+                    setColor(AppTheme.bg(0xFF1E88E5.toInt()))
                     cornerRadius = 6f * density
                 }
                 setPadding((8 * density).toInt(), (3 * density).toInt(), (8 * density).toInt(), (3 * density).toInt())
@@ -3684,7 +3729,7 @@ class ImageToolActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 12f * density
-                setColor(0xFFECF3FB.toInt())
+                setColor(AppTheme.bg(0xFFECF3FB.toInt()))
             }
             elevation = 2f * density
             clipToOutline = true

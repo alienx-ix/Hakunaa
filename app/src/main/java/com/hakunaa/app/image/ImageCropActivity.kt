@@ -16,6 +16,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import com.hakunaa.app.R
+import com.hakunaa.app.core.AppTheme
 import com.hakunaa.app.core.CacheManager
 import com.hakunaa.app.core.FileUtils
 import com.hakunaa.app.core.MediaStoreSaver
@@ -110,8 +111,10 @@ class ImageCropActivity : AppCompatActivity() {
                 tvAngle.text = "${degrees.toInt()}°"
                 // Angle stands out (teal) whenever a rotation is applied.
                 tvAngle.setTextColor(
-                    if (degrees == 0f) Color.parseColor("#FFFFFF")
-                    else Color.parseColor("#00BFA5")
+                    AppTheme.text(
+                        if (degrees == 0f) Color.parseColor("#FFFFFF")
+                        else Color.parseColor("#00BFA5")
+                    )
                 )
                 cropView.setCropRotation(degrees)
             }
@@ -395,15 +398,17 @@ class ImageCropActivity : AppCompatActivity() {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = 20f * d
             if (selected) {
-                setColor(Color.parseColor("#00BFA5"))
+                setColor(AppTheme.bg(Color.parseColor("#00BFA5")))
             } else {
-                setColor(Color.parseColor("#1E1E1E"))
-                setStroke((1 * d).toInt(), Color.parseColor("#4D4D4D"))
+                setColor(AppTheme.bg(Color.parseColor("#1E1E1E")))
+                setStroke((1 * d).toInt(), AppTheme.border(Color.parseColor("#4D4D4D")))
             }
         }
         chip.setTextColor(
-            if (selected) Color.parseColor("#FFFFFF")
-            else Color.parseColor("#E0E0E0")
+            AppTheme.text(
+                if (selected) Color.parseColor("#FFFFFF")
+                else Color.parseColor("#E0E0E0")
+            )
         )
         chip.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
     }

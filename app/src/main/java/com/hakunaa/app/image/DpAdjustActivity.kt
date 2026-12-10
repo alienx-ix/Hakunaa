@@ -18,6 +18,7 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.button.MaterialButton
 import com.hakunaa.app.R
+import com.hakunaa.app.core.AppTheme
 import com.hakunaa.app.core.CacheManager
 import com.hakunaa.app.core.FileUtils
 import com.hakunaa.app.core.MediaStoreSaver
@@ -241,7 +242,7 @@ class DpAdjustActivity : AppCompatActivity() {
                     setStroke(
                         (2 * density).toInt(),
                         if (color == dpBgColor) getColor(R.color.hakunaa_teal)
-                        else 0xFFD0D5DD.toInt()
+                        else AppTheme.border(0xFFD0D5DD.toInt())
                     )
                 }
                 contentDescription = name
@@ -488,7 +489,7 @@ class DpAdjustActivity : AppCompatActivity() {
                 setStroke(
                     (2 * density).toInt(),
                     if (color == dpBgColor) getColor(R.color.hakunaa_teal)
-                    else 0xFFD0D5DD.toInt()
+                    else AppTheme.border(0xFFD0D5DD.toInt())
                 )
             }
         }

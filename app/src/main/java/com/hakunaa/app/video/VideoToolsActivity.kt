@@ -57,6 +57,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.hakunaa.app.R
+import com.hakunaa.app.core.AppTheme
 import com.hakunaa.app.core.CacheManager
 import com.hakunaa.app.core.FileUtils
 import com.hakunaa.app.core.MediaStoreSaver
@@ -325,8 +326,16 @@ class VideoToolsActivity : AppCompatActivity() {
         // Status bar (v0.1.97): keep it visible, no overlap.
         // Must be called AFTER setContentView (v0.1.133).
         StatusBar.setup(this, true)
-        findViewById<com.google.android.material.appbar.MaterialToolbar>(R.id.toolbar)
-            .setNavigationOnClickListener { finish() }
+        val toolbar =
+            findViewById<com.google.android.material.appbar.MaterialToolbar>(R.id.toolbar)
+        toolbar.setNavigationOnClickListener { finish() }
+        // Dark Mode header (colour only): title + back arrow follow
+        // the night-aware text colour, bar follows the surface —
+        // never a dark title/arrow on the dark header.
+        toolbar.setBackgroundColor(getColor(R.color.hakunaa_surface))
+        toolbar.setTitleTextColor(getColor(R.color.hakunaa_text))
+        toolbar.navigationIcon?.mutate()
+            ?.setTint(AppTheme.tint(getColor(R.color.hakunaa_text)))
 
         buildMenu()
 
@@ -426,13 +435,13 @@ class VideoToolsActivity : AppCompatActivity() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(12).toFloat()
                 if (filled) {
-                    setColor(pinkDark)
+                    setColor(AppTheme.bg(pinkDark))
                 } else {
-                    setColor(Color.WHITE)
-                    setStroke(dp(1), pinkDark)
+                    setColor(AppTheme.bg(Color.WHITE))
+                    setStroke(dp(1), AppTheme.border(pinkDark))
                 }
             }
-            setTextColor(if (filled) Color.WHITE else pinkDark)
+            setTextColor(if (filled) AppTheme.text(Color.WHITE) else AppTheme.text(pinkDark))
             setOnClickListener { onClick() }
         }
     }
@@ -461,13 +470,13 @@ class VideoToolsActivity : AppCompatActivity() {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(20).toFloat()
             if (selected) {
-                setColor(pinkDark)
+                setColor(AppTheme.bg(pinkDark))
             } else {
-                setColor(Color.WHITE)
-                setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
             }
         }
-        tv.setTextColor(if (selected) Color.WHITE else getColor(R.color.hakunaa_text))
+        tv.setTextColor(if (selected) AppTheme.text(Color.WHITE) else getColor(R.color.hakunaa_text))
     }
 
     /** A chip group that wraps into several rows (max 5 chips per
@@ -615,7 +624,7 @@ class VideoToolsActivity : AppCompatActivity() {
             text = if (selected) "✓" else ""
             textSize = 20f
             setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(pinkDark)
+            setTextColor(AppTheme.text(pinkDark))
         }
         row.addView(texts)
         row.addView(check)
@@ -629,11 +638,11 @@ class VideoToolsActivity : AppCompatActivity() {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(12).toFloat()
             if (selected) {
-                setColor(pinkCard)
-                setStroke(dp(2), pinkBorder)
+                setColor(AppTheme.bg(pinkCard))
+                setStroke(dp(2), AppTheme.border(pinkBorder))
             } else {
-                setColor(Color.WHITE)
-                setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
             }
         }
         (row.tag as? TextView)?.text = if (selected) "✓" else ""
@@ -667,7 +676,7 @@ class VideoToolsActivity : AppCompatActivity() {
         val valView = TextView(this).apply {
             text = formatValue(progress)
             textSize = 14f
-            setTextColor(pinkDark)
+            setTextColor(AppTheme.text(pinkDark))
             setTypeface(null, android.graphics.Typeface.BOLD)
         }
         top.addView(lab)
@@ -699,8 +708,8 @@ class VideoToolsActivity : AppCompatActivity() {
         return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(10).toFloat()
-            setColor(Color.WHITE)
-            setStroke(dp(1), Color.parseColor("#CFD8DC"))
+            setColor(AppTheme.bg(Color.WHITE))
+            setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
         }
     }
 
@@ -898,8 +907,8 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 16f * resources.displayMetrics.density
-                setColor(pinkCard)
-                setStroke((2 * resources.displayMetrics.density).toInt(), pinkBorder)
+                setColor(AppTheme.bg(pinkCard))
+                setStroke((2 * resources.displayMetrics.density).toInt(), AppTheme.border(pinkBorder))
             }
             val params = LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.MATCH_PARENT, 1f
@@ -959,7 +968,7 @@ class VideoToolsActivity : AppCompatActivity() {
     // ------------------------------------------------------------------
 
     private fun showToolPopup(tool: Tool) {
-        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
+        val dialog = AppTheme.dialog(this)
         val outer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), 0, dp(20), 0)
@@ -973,7 +982,7 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 20f * resources.displayMetrics.density
-                setColor(Color.WHITE)
+                setColor(AppTheme.bg(Color.WHITE))
             }
             setPadding(dp(24), dp(24), dp(24), dp(24))
             layoutParams = LinearLayout.LayoutParams(
@@ -986,7 +995,7 @@ class VideoToolsActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(pinkCard)
+                setColor(AppTheme.bg(pinkCard))
             }
             layoutParams = LinearLayout.LayoutParams(dp(76), dp(76)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
@@ -1071,7 +1080,7 @@ class VideoToolsActivity : AppCompatActivity() {
         dismissToolOverlay()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(getColor(R.color.hakunaa_surface))
+            setBackgroundColor(AppTheme.page(Color.WHITE))
             setPadding(dp(16), statusBarHeightPx() + dp(topExtraDp), dp(16), dp(16))
             // 2026-12-07: bottom bar above the nav bar
             // (3-button nav is tall — see StatusBar doc).
@@ -1138,7 +1147,7 @@ class VideoToolsActivity : AppCompatActivity() {
         dismissToolOverlay()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(getColor(R.color.hakunaa_surface))
+            setBackgroundColor(AppTheme.page(Color.WHITE))
             setPadding(dp(16), statusBarHeightPx() + dp(topExtraDp), dp(16), dp(16))
             // 2026-12-07: bottom bar above the nav bar
             // (3-button nav is tall — see StatusBar doc).
@@ -1311,13 +1320,13 @@ class VideoToolsActivity : AppCompatActivity() {
         val playPause = TextView(this).apply {
             text = "❚❚"
             textSize = 22f
-            setTextColor(Color.WHITE)
+            setTextColor(AppTheme.text(Color.WHITE))
             setPadding(dp(8), dp(4), dp(16), dp(4))
         }
         val time = TextView(this).apply {
             text = "00:00 / 00:00"
             textSize = 14f
-            setTextColor(Color.WHITE)
+            setTextColor(AppTheme.text(Color.WHITE))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         bottomRow.addView(playPause)
@@ -1330,7 +1339,7 @@ class VideoToolsActivity : AppCompatActivity() {
             text = "✕"
             textSize = 26f
             setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(Color.WHITE)
+            setTextColor(AppTheme.text(Color.WHITE))
             setPadding(dp(16), dp(12), dp(16), dp(12))
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -1425,7 +1434,7 @@ class VideoToolsActivity : AppCompatActivity() {
      * Leave (filled). Shown on system Back OR a tool screen's X.
      * Done buttons and save-success paths do NOT ask. */
     private fun attemptLeaveVideo(onLeave: () -> Unit) {
-        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
+        val dialog = AppTheme.dialog(this)
         val outer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), 0, dp(20), 0)
@@ -1439,7 +1448,7 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 20f * resources.displayMetrics.density
-                setColor(Color.WHITE)
+                setColor(AppTheme.bg(Color.WHITE))
             }
             setPadding(dp(20), dp(20), dp(20), dp(20))
             layoutParams = LinearLayout.LayoutParams(
@@ -1456,10 +1465,10 @@ class VideoToolsActivity : AppCompatActivity() {
             textSize = 20f
             setTypeface(null, android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER
-            setTextColor(pinkDark)
+            setTextColor(AppTheme.text(pinkDark))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(pinkCard)
+                setColor(AppTheme.bg(pinkCard))
             }
             layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
         }
@@ -1603,8 +1612,8 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(12).toFloat()
-                setColor(Color.WHITE)
-                setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
             }
             setPadding(dp(14), dp(12), dp(14), dp(12))
             layoutParams = LinearLayout.LayoutParams(
@@ -1645,8 +1654,8 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(12).toFloat()
-                setColor(Color.WHITE)
-                setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
             }
             setPadding(dp(12), dp(12), dp(12), dp(12))
             layoutParams = LinearLayout.LayoutParams(
@@ -1841,7 +1850,7 @@ class VideoToolsActivity : AppCompatActivity() {
         // through here, and saveVideoAndShow's background copy can
         // finish after the user has left.
         if (isDestroyed || isFinishing) return
-        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
+        val dialog = AppTheme.dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.setCancelable(true)
@@ -1868,7 +1877,7 @@ class VideoToolsActivity : AppCompatActivity() {
             textSize = 24f
             setTypeface(null, android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
+            setTextColor(AppTheme.text(Color.WHITE))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(getColor(R.color.hakunaa_success))
@@ -2277,8 +2286,8 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(16).toFloat()
-                setColor(pinkCard)
-                setStroke(dp(1), pinkBorder)
+                setColor(AppTheme.bg(pinkCard))
+                setStroke(dp(1), AppTheme.border(pinkBorder))
             }
         }
         infoCard.addView(TextView(this).apply {
@@ -2305,10 +2314,10 @@ class VideoToolsActivity : AppCompatActivity() {
                 textSize = 13f
                 setTypeface(null, android.graphics.Typeface.BOLD)
                 gravity = Gravity.CENTER
-                setTextColor(Color.WHITE)
+                setTextColor(AppTheme.text(Color.WHITE))
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(pinkDark)
+                    setColor(AppTheme.bg(pinkDark))
                 }
                 layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply {
                     marginEnd = dp(10)
@@ -2497,7 +2506,7 @@ class VideoToolsActivity : AppCompatActivity() {
         onUseH264: () -> Unit,
         onKeepH265: () -> Unit
     ) {
-        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
+        val dialog = AppTheme.dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.setCancelable(true)
@@ -2515,7 +2524,7 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 20f * resources.displayMetrics.density
-                setColor(Color.WHITE)
+                setColor(AppTheme.bg(Color.WHITE))
             }
             setPadding(dp(24), dp(24), dp(24), dp(20))
             layoutParams = LinearLayout.LayoutParams(
@@ -2526,7 +2535,7 @@ class VideoToolsActivity : AppCompatActivity() {
         // Amber warning icon.
         val iconBg = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(0xFFFFF3E0.toInt())
+            setColor(AppTheme.bg(0xFFFFF3E0.toInt()))
         }
         val iconWrap = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -2538,7 +2547,7 @@ class VideoToolsActivity : AppCompatActivity() {
             text = "!"
             textSize = 30f
             setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(0xFFFF9800.toInt())
+            setTextColor(AppTheme.text(0xFFFF9800.toInt()))
             gravity = Gravity.CENTER
         })
         card.addView(iconWrap)
@@ -2569,11 +2578,11 @@ class VideoToolsActivity : AppCompatActivity() {
             textSize = 16f
             setTypeface(null, android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
+            setTextColor(AppTheme.text(Color.WHITE))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 12f * resources.displayMetrics.density
-                setColor(pinkDark)
+                setColor(AppTheme.bg(pinkDark))
             }
             setPadding(dp(16), dp(14), dp(16), dp(14))
             layoutParams = LinearLayout.LayoutParams(
@@ -2595,8 +2604,8 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 12f * resources.displayMetrics.density
-                setColor(Color.WHITE)
-                setStroke(dp(1), 0xFFCFD8DC.toInt())
+                setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), AppTheme.border(0xFFCFD8DC.toInt()))
             }
             setPadding(dp(16), dp(14), dp(16), dp(14))
             layoutParams = LinearLayout.LayoutParams(
@@ -2849,7 +2858,7 @@ class VideoToolsActivity : AppCompatActivity() {
         showCancel: Boolean = false,
         onCancel: (() -> Unit)? = null
     ): CompressLoadingDialog {
-        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
+        val dialog = AppTheme.dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.setCancelable(false)
@@ -2864,7 +2873,7 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(20).toFloat()
-                setColor(Color.WHITE)
+                setColor(AppTheme.bg(Color.WHITE))
             }
             setPadding(dp(24), dp(24), dp(24), dp(24))
         }
@@ -2889,8 +2898,8 @@ class VideoToolsActivity : AppCompatActivity() {
             // Determinate pink bar on a light track, no stop dot at
             // the end — the default theme bar looked empty with
             // dots at both ends at low % (user screenshot).
-            setIndicatorColor(pinkDark)
-            trackColor = 0xFFF8BBD0.toInt()
+            setIndicatorColor(AppTheme.tint(pinkDark))
+            trackColor = AppTheme.bg(0xFFF8BBD0.toInt())
             trackStopIndicatorSize = 0
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -2901,7 +2910,7 @@ class VideoToolsActivity : AppCompatActivity() {
             text = "0%"
             textSize = 14f
             setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(pinkDark)
+            setTextColor(AppTheme.text(pinkDark))
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -3130,8 +3139,8 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(12).toFloat()
-                setColor(pinkCard)
-                setStroke(dp(2), pinkBorder)
+                setColor(AppTheme.bg(pinkCard))
+                setStroke(dp(2), AppTheme.border(pinkBorder))
             }
             setPadding(dp(16), dp(14), dp(16), dp(14))
             layoutParams = LinearLayout.LayoutParams(
@@ -3149,7 +3158,7 @@ class VideoToolsActivity : AppCompatActivity() {
         val saved = TextView(this).apply {
             if (isBigger) {
                 text = "Bigger than original"
-                setTextColor(Color.parseColor("#D32F2F"))
+                setTextColor(AppTheme.text(Color.parseColor("#D32F2F")))
             } else {
                 text = FileUtils.savedPercent(inputSize, after)
                 setTextColor(getColor(R.color.hakunaa_success))
@@ -3236,7 +3245,7 @@ class VideoToolsActivity : AppCompatActivity() {
         // progress); pv.status still updates (it shows "Done" after
         // the popup dismisses). Notification is hidden in
         // finalizeResults, in every path.
-        val smartDialog = com.hakunaa.app.core.AppTheme.dialog(this)
+        val smartDialog = AppTheme.dialog(this)
         smartDialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         smartDialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         smartDialog.setCancelable(false)
@@ -3253,7 +3262,7 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 20f * resources.displayMetrics.density
-                setColor(Color.WHITE)
+                setColor(AppTheme.bg(Color.WHITE))
             }
             setPadding(dp(24), dp(24), dp(24), dp(20))
             layoutParams = LinearLayout.LayoutParams(
@@ -3289,7 +3298,7 @@ class VideoToolsActivity : AppCompatActivity() {
             text = "0%"
             textSize = 14f
             setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(pinkDark)
+            setTextColor(AppTheme.text(pinkDark))
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -3698,11 +3707,11 @@ class VideoToolsActivity : AppCompatActivity() {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(12).toFloat()
             if (selected) {
-                setColor(pinkCard)
-                setStroke(dp(2), pinkBorder)
+                setColor(AppTheme.bg(pinkCard))
+                setStroke(dp(2), AppTheme.border(pinkBorder))
             } else {
-                setColor(Color.WHITE)
-                setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
             }
         }
     }
@@ -3725,8 +3734,8 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(20).toFloat()
-                setColor(Color.WHITE)
-                setStroke(dp(1), Color.parseColor("#E0E0E0"))
+                setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), AppTheme.border(Color.parseColor("#E0E0E0")))
             }
             setPadding(dp(16), dp(10), dp(16), dp(10))
             layoutParams = LinearLayout.LayoutParams(
@@ -3769,10 +3778,10 @@ class VideoToolsActivity : AppCompatActivity() {
         return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(16).toFloat()
-            if (selected) setColor(pinkDark)
+            if (selected) setColor(AppTheme.bg(pinkDark))
             else {
-                setColor(Color.WHITE)
-                setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
             }
         }
     }
@@ -3867,11 +3876,11 @@ class VideoToolsActivity : AppCompatActivity() {
             textSize = 13f
             setTypeface(null, android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER
-            setTextColor(pinkDark)
+            setTextColor(AppTheme.text(pinkDark))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.WHITE)
-                setStroke(dp(2), pinkDark)
+                setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(2), AppTheme.border(pinkDark))
             }
             layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply {
                 marginStart = dp(6)
@@ -3901,12 +3910,12 @@ class VideoToolsActivity : AppCompatActivity() {
             // Label + subtitle are soft (subPink on pink, grey on
             // white); the value is the hero (white on pink, dark
             // on white).
-            crfTitle.setTextColor(if (advUseBitrate) getColor(R.color.hakunaa_text_secondary) else subPink)
-            crfValue.setTextColor(if (advUseBitrate) getColor(R.color.hakunaa_text) else onPink)
-            crfSub.setTextColor(if (advUseBitrate) getColor(R.color.hakunaa_text_secondary) else subPink)
-            brTitle.setTextColor(if (advUseBitrate) subPink else getColor(R.color.hakunaa_text_secondary))
-            brValue.setTextColor(if (advUseBitrate) onPink else getColor(R.color.hakunaa_text))
-            brSub.setTextColor(if (advUseBitrate) subPink else getColor(R.color.hakunaa_text_secondary))
+            crfTitle.setTextColor(if (advUseBitrate) getColor(R.color.hakunaa_text_secondary) else AppTheme.text(subPink))
+            crfValue.setTextColor(if (advUseBitrate) getColor(R.color.hakunaa_text) else AppTheme.text(onPink))
+            crfSub.setTextColor(if (advUseBitrate) getColor(R.color.hakunaa_text_secondary) else AppTheme.text(subPink))
+            brTitle.setTextColor(if (advUseBitrate) AppTheme.text(subPink) else getColor(R.color.hakunaa_text_secondary))
+            brValue.setTextColor(if (advUseBitrate) AppTheme.text(onPink) else getColor(R.color.hakunaa_text))
+            brSub.setTextColor(if (advUseBitrate) AppTheme.text(subPink) else getColor(R.color.hakunaa_text_secondary))
             crfValue.text = advCrf.toString()
             // v0.1.213: "- Mbps" until the user enters a bitrate.
             brValue.text = if (advBitrateEntered) "${formatMbps(advBitrateMbps)} Mbps" else "- Mbps"
@@ -4114,7 +4123,7 @@ class VideoToolsActivity : AppCompatActivity() {
      *  list 19–32 + a short description. Tapping a value picks
      *  CRF mode with that value. */
     private fun showCrfPopup(onDone: () -> Unit) {
-        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
+        val dialog = AppTheme.dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.setCancelable(true)
@@ -4131,7 +4140,7 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 20f * resources.displayMetrics.density
-                setColor(Color.WHITE)
+                setColor(AppTheme.bg(Color.WHITE))
             }
             setPadding(dp(24), dp(24), dp(24), dp(20))
             layoutParams = LinearLayout.LayoutParams(
@@ -4177,15 +4186,15 @@ class VideoToolsActivity : AppCompatActivity() {
                 row.background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(20).toFloat()
-                    setColor(pinkDark)
+                    setColor(AppTheme.bg(pinkDark))
                 }
-                row.setTextColor(Color.WHITE)
+                row.setTextColor(AppTheme.text(Color.WHITE))
             } else {
                 row.background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(20).toFloat()
-                    setColor(Color.WHITE)
-                    setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                    setColor(AppTheme.bg(Color.WHITE))
+                    setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
                 }
                 row.setTextColor(getColor(R.color.hakunaa_text))
             }
@@ -4250,7 +4259,7 @@ class VideoToolsActivity : AppCompatActivity() {
      *  the 9 resolutions as a scrollable list — NOT always visible
      *  on the Advanced screen. Tapping a value picks it. */
     private fun showResolutionPopup(onDone: () -> Unit) {
-        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
+        val dialog = AppTheme.dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.setCancelable(true)
@@ -4267,7 +4276,7 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 20f * resources.displayMetrics.density
-                setColor(Color.WHITE)
+                setColor(AppTheme.bg(Color.WHITE))
             }
             setPadding(dp(24), dp(24), dp(24), dp(20))
             layoutParams = LinearLayout.LayoutParams(
@@ -4313,15 +4322,15 @@ class VideoToolsActivity : AppCompatActivity() {
                 row.background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(20).toFloat()
-                    setColor(pinkDark)
+                    setColor(AppTheme.bg(pinkDark))
                 }
-                row.setTextColor(Color.WHITE)
+                row.setTextColor(AppTheme.text(Color.WHITE))
             } else {
                 row.background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(20).toFloat()
-                    setColor(Color.WHITE)
-                    setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                    setColor(AppTheme.bg(Color.WHITE))
+                    setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
                 }
                 row.setTextColor(getColor(R.color.hakunaa_text))
             }
@@ -4382,7 +4391,7 @@ class VideoToolsActivity : AppCompatActivity() {
         expandable: Boolean = false,
         onPick: (Int) -> Unit
     ) {
-        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
+        val dialog = AppTheme.dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.setCancelable(true)
@@ -4399,7 +4408,7 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 20f * resources.displayMetrics.density
-                setColor(Color.WHITE)
+                setColor(AppTheme.bg(Color.WHITE))
             }
             setPadding(dp(24), dp(24), dp(24), dp(20))
             layoutParams = LinearLayout.LayoutParams(
@@ -4449,8 +4458,8 @@ class VideoToolsActivity : AppCompatActivity() {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(12).toFloat()
-                    setColor(Color.parseColor("#FFF3F6"))
-                    setStroke(dp(1), Color.parseColor("#F8BBD0"))
+                    setColor(AppTheme.bg(Color.parseColor("#FFF3F6")))
+                    setStroke(dp(1), AppTheme.border(Color.parseColor("#F8BBD0")))
                 }
                 setPadding(dp(16), dp(12), dp(16), dp(12))
                 layoutParams = LinearLayout.LayoutParams(
@@ -4472,15 +4481,15 @@ class VideoToolsActivity : AppCompatActivity() {
                         row.background = GradientDrawable().apply {
                             shape = GradientDrawable.RECTANGLE
                             cornerRadius = dp(20).toFloat()
-                            setColor(pinkDark)
+                            setColor(AppTheme.bg(pinkDark))
                         }
-                        row.setTextColor(Color.WHITE)
+                        row.setTextColor(AppTheme.text(Color.WHITE))
                     } else {
                         row.background = GradientDrawable().apply {
                             shape = GradientDrawable.RECTANGLE
                             cornerRadius = dp(20).toFloat()
-                            setColor(Color.WHITE)
-                            setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                            setColor(AppTheme.bg(Color.WHITE))
+                            setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
                         }
                         row.setTextColor(getColor(R.color.hakunaa_text))
                     }
@@ -4534,10 +4543,10 @@ class VideoToolsActivity : AppCompatActivity() {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(12).toFloat()
-                    setColor(Color.WHITE)
-                    setStroke(dp(1), pinkDark)
+                    setColor(AppTheme.bg(Color.WHITE))
+                    setStroke(dp(1), AppTheme.border(pinkDark))
                 }
-                setTextColor(pinkDark)
+                setTextColor(AppTheme.text(pinkDark))
                 setOnClickListener { dialog.dismiss() }
                 layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
                     marginEnd = dp(6)
@@ -4558,10 +4567,10 @@ class VideoToolsActivity : AppCompatActivity() {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(12).toFloat()
-                    setColor(Color.WHITE)
-                    setStroke(dp(1), pinkDark)
+                    setColor(AppTheme.bg(Color.WHITE))
+                    setStroke(dp(1), AppTheme.border(pinkDark))
                 }
-                setTextColor(pinkDark)
+                setTextColor(AppTheme.text(pinkDark))
                 setOnClickListener {
                     onPick(currentSelected)
                     dialog.dismiss()
@@ -4592,15 +4601,15 @@ class VideoToolsActivity : AppCompatActivity() {
                     row.background = GradientDrawable().apply {
                         shape = GradientDrawable.RECTANGLE
                         cornerRadius = dp(20).toFloat()
-                        setColor(pinkDark)
+                        setColor(AppTheme.bg(pinkDark))
                     }
-                    row.setTextColor(Color.WHITE)
+                    row.setTextColor(AppTheme.text(Color.WHITE))
                 } else {
                     row.background = GradientDrawable().apply {
                         shape = GradientDrawable.RECTANGLE
                         cornerRadius = dp(20).toFloat()
-                        setColor(Color.WHITE)
-                        setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                        setColor(AppTheme.bg(Color.WHITE))
+                        setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
                     }
                     row.setTextColor(getColor(R.color.hakunaa_text))
                 }
@@ -4670,7 +4679,7 @@ class VideoToolsActivity : AppCompatActivity() {
         message: String,
         onOk: () -> Unit = {}
     ) {
-        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
+        val dialog = AppTheme.dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.setCancelable(true)
@@ -4687,7 +4696,7 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 20f * resources.displayMetrics.density
-                setColor(Color.WHITE)
+                setColor(AppTheme.bg(Color.WHITE))
             }
             setPadding(dp(24), dp(24), dp(24), dp(20))
             layoutParams = LinearLayout.LayoutParams(
@@ -4744,8 +4753,8 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(16).toFloat()
-                setColor(Color.WHITE)
-                setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
             }
             setPadding(dp(14), dp(10), dp(14), dp(10))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -4770,7 +4779,7 @@ class VideoToolsActivity : AppCompatActivity() {
             text = "›"
             textSize = 18f
             setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(pinkDark)
+            setTextColor(AppTheme.text(pinkDark))
         })
         box.addView(valueRow)
         box.setOnClickListener { onClick(valueTv) }
@@ -4801,7 +4810,7 @@ class VideoToolsActivity : AppCompatActivity() {
         val durationMs = probeInfo?.durationMs ?: 0L
         val durationSec = (durationMs / 1000.0).coerceAtLeast(1.0)
         val originalMbps = if (durationMs > 0) inputSize * 8.0 / 1_000_000.0 / durationSec else -1.0
-        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
+        val dialog = AppTheme.dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.setCancelable(true)
@@ -4818,7 +4827,7 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 20f * resources.displayMetrics.density
-                setColor(Color.WHITE)
+                setColor(AppTheme.bg(Color.WHITE))
             }
             setPadding(dp(24), dp(24), dp(24), dp(20))
             layoutParams = LinearLayout.LayoutParams(
@@ -4890,7 +4899,7 @@ class VideoToolsActivity : AppCompatActivity() {
             } else ""
             textSize = 14f
             setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(Color.parseColor("#D32F2F"))
+            setTextColor(AppTheme.text(Color.parseColor("#D32F2F")))
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -5014,8 +5023,8 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(12).toFloat()
-                setColor(pinkCard)
-                setStroke(dp(2), pinkBorder)
+                setColor(AppTheme.bg(pinkCard))
+                setStroke(dp(2), AppTheme.border(pinkBorder))
             }
             setPadding(dp(16), dp(14), dp(16), dp(14))
             layoutParams = LinearLayout.LayoutParams(
@@ -5033,7 +5042,7 @@ class VideoToolsActivity : AppCompatActivity() {
         val saved = TextView(this).apply {
             if (isBigger) {
                 text = "Bigger than original"
-                setTextColor(Color.parseColor("#D32F2F"))
+                setTextColor(AppTheme.text(Color.parseColor("#D32F2F")))
             } else {
                 text = FileUtils.savedPercent(inputSize, after)
                 setTextColor(getColor(R.color.hakunaa_success))
@@ -5208,7 +5217,7 @@ class VideoToolsActivity : AppCompatActivity() {
         // v0.1.206: progress shows in a POPUP (user 2026-11-30) —
         // not inline. The dialog appears immediately on Compress tap.
         val modeText = if (effUseBitrate) "${formatMbps(advBitrateMbps)} Mbps" else "CRF $effAdvCrf"
-        val progDialog = com.hakunaa.app.core.AppTheme.dialog(this)
+        val progDialog = AppTheme.dialog(this)
         progDialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         progDialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         progDialog.setCancelable(false)
@@ -5225,7 +5234,7 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 20f * resources.displayMetrics.density
-                setColor(Color.WHITE)
+                setColor(AppTheme.bg(Color.WHITE))
             }
             setPadding(dp(24), dp(24), dp(24), dp(20))
             layoutParams = LinearLayout.LayoutParams(
@@ -5260,7 +5269,7 @@ class VideoToolsActivity : AppCompatActivity() {
             text = "0%"
             textSize = 14f
             setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(pinkDark)
+            setTextColor(AppTheme.text(pinkDark))
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -5409,8 +5418,8 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(12).toFloat()
-                setColor(Color.WHITE)
-                setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
             }
             setPadding(dp(12), dp(12), dp(12), dp(12))
             layoutParams = LinearLayout.LayoutParams(
@@ -5476,12 +5485,12 @@ class VideoToolsActivity : AppCompatActivity() {
             text = ext
             textSize = 12f
             setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(pinkDark)
+            setTextColor(AppTheme.text(pinkDark))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(10).toFloat()
-                setColor(Color.WHITE)
-                setStroke(dp(1), pinkBorder)
+                setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), AppTheme.border(pinkBorder))
             }
             setPadding(dp(10), dp(4), dp(10), dp(4))
             layoutParams = LinearLayout.LayoutParams(
@@ -5568,8 +5577,8 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(12).toFloat()
-                setColor(pinkCard)
-                setStroke(dp(2), pinkBorder)
+                setColor(AppTheme.bg(pinkCard))
+                setStroke(dp(2), AppTheme.border(pinkBorder))
             }
             setPadding(dp(16), dp(12), dp(16), dp(12))
             layoutParams = LinearLayout.LayoutParams(
@@ -5763,8 +5772,8 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(12).toFloat()
-                setColor(pinkCard)
-                setStroke(dp(2), pinkBorder)
+                setColor(AppTheme.bg(pinkCard))
+                setStroke(dp(2), AppTheme.border(pinkBorder))
             }
             setPadding(dp(16), dp(14), dp(16), dp(14))
             layoutParams = LinearLayout.LayoutParams(
@@ -5782,7 +5791,7 @@ class VideoToolsActivity : AppCompatActivity() {
         val saved = TextView(this).apply {
             if (isBigger) {
                 text = "Bigger than original"
-                setTextColor(Color.parseColor("#D32F2F"))
+                setTextColor(AppTheme.text(Color.parseColor("#D32F2F")))
             } else {
                 text = FileUtils.savedPercent(inputSize, after)
                 setTextColor(getColor(R.color.hakunaa_success))
@@ -5899,13 +5908,13 @@ class VideoToolsActivity : AppCompatActivity() {
             val d = resources.displayMetrics.density
             val col = if (selected) pinkDark else getColor(R.color.hakunaa_text)
             val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = col
+                color = AppTheme.tint(col)
                 style = Paint.Style.STROKE
                 strokeWidth = 5f * d
                 strokeCap = Paint.Cap.ROUND
             }
             val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = col
+                color = AppTheme.tint(col)
                 style = Paint.Style.FILL
             }
             val cx = width / 2f
@@ -5953,7 +5962,7 @@ class VideoToolsActivity : AppCompatActivity() {
                     arrowhead(canvas, x0, y, -1f, 0f, r * 0.45f, r * 0.32f, fill)
                     arrowhead(canvas, x1, y, 1f, 0f, r * 0.45f, r * 0.32f, fill)
                     val div = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = 0xFFBDBDBD.toInt()
+                        color = AppTheme.border(0xFFBDBDBD.toInt())
                         style = Paint.Style.STROKE
                         strokeWidth = 3f * d
                     }
@@ -5968,7 +5977,7 @@ class VideoToolsActivity : AppCompatActivity() {
                     arrowhead(canvas, x, y0, 0f, -1f, r * 0.45f, r * 0.32f, fill)
                     arrowhead(canvas, x, y1, 0f, 1f, r * 0.45f, r * 0.32f, fill)
                     val div = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = 0xFFBDBDBD.toInt()
+                        color = AppTheme.border(0xFFBDBDBD.toInt())
                         style = Paint.Style.STROKE
                         strokeWidth = 3f * d
                     }
@@ -6006,18 +6015,18 @@ class VideoToolsActivity : AppCompatActivity() {
             val cy = height / 2f
             val r = Math.min(width, height) / 2f
             val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = pinkCard
+                color = AppTheme.bg(pinkCard)
                 style = Paint.Style.FILL
             }
             canvas.drawCircle(cx, cy, r, bg)
             val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = pinkDark
+                color = AppTheme.border(pinkDark)
                 style = Paint.Style.STROKE
                 strokeWidth = 2f * d
             }
             canvas.drawCircle(cx, cy, r - d, border)
             val icon = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = pinkDark
+                color = AppTheme.tint(pinkDark)
                 style = Paint.Style.FILL
             }
             if (!playing) {
@@ -6087,12 +6096,12 @@ class VideoToolsActivity : AppCompatActivity() {
         val badge = TextView(this).apply {
             textSize = 13f
             setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(Color.WHITE)
+            setTextColor(AppTheme.text(Color.WHITE))
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(14).toFloat()
-                setColor(pinkDark)
+                setColor(AppTheme.bg(pinkDark))
             }
             setPadding(dp(12), dp(6), dp(12), dp(6))
             layoutParams = FrameLayout.LayoutParams(
@@ -6209,15 +6218,15 @@ class VideoToolsActivity : AppCompatActivity() {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(16).toFloat()
                     if (sel) {
-                        setColor(pinkCard)
-                        setStroke(dp(2), pinkBorder)
+                        setColor(AppTheme.bg(pinkCard))
+                        setStroke(dp(2), AppTheme.border(pinkBorder))
                     } else {
-                        setColor(Color.WHITE)
-                        setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                        setColor(AppTheme.bg(Color.WHITE))
+                        setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
                     }
                 }
                 glyph.setSelectedState(sel)
-                lab.setTextColor(if (sel) pinkDark else getColor(R.color.hakunaa_text))
+                lab.setTextColor(if (sel) AppTheme.text(pinkDark) else getColor(R.color.hakunaa_text))
             }
         }
         fun refreshRotateUI() {
@@ -6559,8 +6568,8 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(12).toFloat()
-                setColor(pinkCard)
-                setStroke(dp(2), pinkBorder)
+                setColor(AppTheme.bg(pinkCard))
+                setStroke(dp(2), AppTheme.border(pinkBorder))
             }
             setPadding(dp(16), dp(14), dp(16), dp(14))
             layoutParams = LinearLayout.LayoutParams(
@@ -6577,7 +6586,7 @@ class VideoToolsActivity : AppCompatActivity() {
         val detail = TextView(this).apply {
             if (isBigger) {
                 text = "${rotateTransformLabel()}  •  bigger than original"
-                setTextColor(Color.parseColor("#D32F2F"))
+                setTextColor(AppTheme.text(Color.parseColor("#D32F2F")))
             } else {
                 val saved = FileUtils.savedPercent(inputSize, after)
                 text = "${rotateTransformLabel()}  •  $saved saved"
@@ -6712,8 +6721,8 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(12).toFloat()
-                setColor(pinkCard)
-                setStroke(dp(2), pinkBorder)
+                setColor(AppTheme.bg(pinkCard))
+                setStroke(dp(2), AppTheme.border(pinkBorder))
             }
             setPadding(dp(14), dp(14), dp(14), dp(14))
             layoutParams = LinearLayout.LayoutParams(
@@ -6725,11 +6734,11 @@ class VideoToolsActivity : AppCompatActivity() {
             text = "♪"
             textSize = 34f
             gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
+            setTextColor(AppTheme.text(Color.WHITE))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(12).toFloat()
-                setColor(Color.parseColor("#7E57C2"))
+                setColor(AppTheme.bg(Color.parseColor("#7E57C2")))
             }
             layoutParams = LinearLayout.LayoutParams(dp(72), dp(72))
         }
@@ -6769,8 +6778,8 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(12).toFloat()
-                setColor(Color.WHITE)
-                setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
             }
             setPadding(dp(16), dp(16), dp(16), dp(16))
             layoutParams = LinearLayout.LayoutParams(
@@ -6782,10 +6791,10 @@ class VideoToolsActivity : AppCompatActivity() {
             text = "▶"
             textSize = 22f
             gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
+            setTextColor(AppTheme.text(Color.WHITE))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(pinkDark)
+                setColor(AppTheme.bg(pinkDark))
             }
             layoutParams = LinearLayout.LayoutParams(dp(56), dp(56))
         }
@@ -7015,8 +7024,8 @@ class VideoToolsActivity : AppCompatActivity() {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(24).toFloat()
-                    setColor(Color.WHITE)
-                    setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                    setColor(AppTheme.bg(Color.WHITE))
+                    setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
                 }
                 setPadding(dp(20), dp(8), dp(20), dp(8))
                 isClickable = true
@@ -7100,7 +7109,7 @@ class VideoToolsActivity : AppCompatActivity() {
             text = "Clip  ${formatClock(durationMs)}"
             textSize = 14f
             setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(pinkDark)
+            setTextColor(AppTheme.text(pinkDark))
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
@@ -7387,8 +7396,8 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(12).toFloat()
-                setColor(pinkCard)
-                setStroke(dp(2), pinkBorder)
+                setColor(AppTheme.bg(pinkCard))
+                setStroke(dp(2), AppTheme.border(pinkBorder))
             }
             setPadding(dp(16), dp(14), dp(16), dp(14))
             layoutParams = LinearLayout.LayoutParams(
@@ -7520,11 +7529,11 @@ class VideoToolsActivity : AppCompatActivity() {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(12).toFloat()
                     if (sel) {
-                        setColor(pinkCard)
-                        setStroke(dp(2), pinkBorder)
+                        setColor(AppTheme.bg(pinkCard))
+                        setStroke(dp(2), AppTheme.border(pinkBorder))
                     } else {
-                        setColor(Color.WHITE)
-                        setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                        setColor(AppTheme.bg(Color.WHITE))
+                        setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
                     }
                 }
             }
@@ -7548,7 +7557,7 @@ class VideoToolsActivity : AppCompatActivity() {
                 text = icon
                 textSize = 26f
                 gravity = Gravity.CENTER
-                setTextColor(pinkDark)
+                setTextColor(AppTheme.text(pinkDark))
             })
             col.addView(TextView(this).apply {
                 text = title
@@ -7570,7 +7579,7 @@ class VideoToolsActivity : AppCompatActivity() {
                     text = "NEW"
                     textSize = 10f
                     setTypeface(null, android.graphics.Typeface.BOLD)
-                    setTextColor(Color.WHITE)
+                    setTextColor(AppTheme.text(Color.WHITE))
                     gravity = Gravity.CENTER
                     background = GradientDrawable().apply {
                         shape = GradientDrawable.RECTANGLE
@@ -7976,13 +7985,13 @@ class VideoToolsActivity : AppCompatActivity() {
             textSize = 15f
             setTypeface(null, android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER
-            setTextColor(pinkDark)
+            setTextColor(AppTheme.text(pinkDark))
             setPadding(dp(16), dp(8), dp(16), dp(8))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(18).toFloat()
-                setColor(Color.WHITE)
-                setStroke(dp(2), pinkBorder)
+                setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(2), AppTheme.border(pinkBorder))
             }
         }
         outputRow.addView(aspectChip)
@@ -8529,8 +8538,8 @@ class VideoToolsActivity : AppCompatActivity() {
         val bg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(12).toFloat()
-            setColor(Color.WHITE)
-            setStroke(dp(1), Color.parseColor("#E0E0E0"))
+            setColor(AppTheme.bg(Color.WHITE))
+            setStroke(dp(1), AppTheme.border(Color.parseColor("#E0E0E0")))
         }
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -8553,7 +8562,7 @@ class VideoToolsActivity : AppCompatActivity() {
      *  a rectangle — now a perfect square, same width.) */
     private fun multiThumbBox(item: MultiItem, onPlay: () -> Unit): Triple<FrameLayout, ImageView, TextView> {
         val box = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#37474F"))
+            setBackgroundColor(AppTheme.bg(Color.parseColor("#37474F")))
             layoutParams = LinearLayout.LayoutParams(dp(64), dp(64))
             isClickable = true
             isFocusable = true
@@ -8578,7 +8587,7 @@ class VideoToolsActivity : AppCompatActivity() {
             text = "▶"
             textSize = 18f
             gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
+            setTextColor(AppTheme.text(Color.WHITE))
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -8655,12 +8664,12 @@ class VideoToolsActivity : AppCompatActivity() {
             textSize = 15f
             setTypeface(null, android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER
-            setTextColor(pinkDark)
+            setTextColor(AppTheme.text(pinkDark))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(12).toFloat()
-                setColor(Color.WHITE)
-                setStroke(dp(1), Color.parseColor("#F8BBD0"), dp(6).toFloat(), dp(4).toFloat())
+                setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), AppTheme.border(Color.parseColor("#F8BBD0")), dp(6).toFloat(), dp(4).toFloat())
             }
             setPadding(dp(12), dp(14), dp(12), dp(14))
             layoutParams = LinearLayout.LayoutParams(
@@ -8764,12 +8773,12 @@ class VideoToolsActivity : AppCompatActivity() {
             text = multiEffectiveQuality(item)
             textSize = 12f
             setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(pinkDark)
+            setTextColor(AppTheme.text(pinkDark))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(10).toFloat()
-                setColor(pinkCard)
-                setStroke(dp(1), pinkBorder)
+                setColor(AppTheme.bg(pinkCard))
+                setStroke(dp(1), AppTheme.border(pinkBorder))
             }
             setPadding(dp(8), dp(3), dp(8), dp(3))
             layoutParams = LinearLayout.LayoutParams(
@@ -8840,15 +8849,15 @@ class VideoToolsActivity : AppCompatActivity() {
                     true
                 }
                 DragEvent.ACTION_DRAG_ENTERED -> {
-                    cardBg.setColor(pinkCard)
+                    cardBg.setColor(AppTheme.bg(pinkCard))
                     true
                 }
                 DragEvent.ACTION_DRAG_EXITED -> {
-                    cardBg.setColor(Color.WHITE)
+                    cardBg.setColor(AppTheme.bg(Color.WHITE))
                     true
                 }
                 DragEvent.ACTION_DROP -> {
-                    cardBg.setColor(Color.WHITE)
+                    cardBg.setColor(AppTheme.bg(Color.WHITE))
                     val from = event.clipData?.getItemAt(0)?.text?.toString()?.toIntOrNull()
                     val to = multiItems.indexOf(item)
                     if (from != null && from in multiItems.indices && to in multiItems.indices && from != to) {
@@ -8860,7 +8869,7 @@ class VideoToolsActivity : AppCompatActivity() {
                 }
                 DragEvent.ACTION_DRAG_ENDED -> {
                     row.alpha = 1f
-                    cardBg.setColor(Color.WHITE)
+                    cardBg.setColor(AppTheme.bg(Color.WHITE))
                     true
                 }
                 else -> false
@@ -8908,7 +8917,7 @@ class VideoToolsActivity : AppCompatActivity() {
      *  bullet, then OK. Balance does NOT show it. It does NOT
      *  change the selection — the chip stays selected. */
     private fun showMultiSpeedWarning(presetName: String) {
-        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
+        val dialog = AppTheme.dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.setCancelable(true)
@@ -8925,7 +8934,7 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(20).toFloat()
-                setColor(Color.WHITE)
+                setColor(AppTheme.bg(Color.WHITE))
             }
             setPadding(dp(20), dp(20), dp(20), dp(16))
             layoutParams = LinearLayout.LayoutParams(
@@ -8945,7 +8954,7 @@ class VideoToolsActivity : AppCompatActivity() {
         val halo = FrameLayout(this).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#FFF3E0"))
+                setColor(AppTheme.bg(Color.parseColor("#FFF3E0")))
             }
             layoutParams = LinearLayout.LayoutParams(dp(64), dp(64))
         }
@@ -8954,10 +8963,10 @@ class VideoToolsActivity : AppCompatActivity() {
             textSize = 26f
             setTypeface(null, android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
+            setTextColor(AppTheme.text(Color.WHITE))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#FFA000"))
+                setColor(AppTheme.bg(Color.parseColor("#FFA000")))
             }
             layoutParams = FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER)
         }
@@ -8990,12 +8999,12 @@ class VideoToolsActivity : AppCompatActivity() {
             textSize = 12f
             setTypeface(null, android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER
-            setTextColor(pinkDark)
+            setTextColor(AppTheme.text(pinkDark))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(15).toFloat()
-                setColor(Color.WHITE)
-                setStroke(dp(1), pinkDark)
+                setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), AppTheme.border(pinkDark))
             }
             setPadding(dp(14), dp(5), dp(14), dp(5))
         })
@@ -9005,11 +9014,11 @@ class VideoToolsActivity : AppCompatActivity() {
             text = "Takes extra time — much slower than Fast & Ultra Fast"
             textSize = 14f
             setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(Color.parseColor("#E65100"))
+            setTextColor(AppTheme.text(Color.parseColor("#E65100")))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(12).toFloat()
-                setColor(Color.parseColor("#FFF3E0"))
+                setColor(AppTheme.bg(Color.parseColor("#FFF3E0")))
             }
             setPadding(dp(14), dp(12), dp(14), dp(12))
             layoutParams = LinearLayout.LayoutParams(
@@ -9025,11 +9034,11 @@ class VideoToolsActivity : AppCompatActivity() {
             text = "But it's worth it — you'll get the best result"
             textSize = 14f
             setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(pinkDark)
+            setTextColor(AppTheme.text(pinkDark))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(12).toFloat()
-                setColor(Color.parseColor("#FCE4EC"))
+                setColor(AppTheme.bg(Color.parseColor("#FCE4EC")))
             }
             setPadding(dp(14), dp(12), dp(14), dp(12))
             layoutParams = LinearLayout.LayoutParams(
@@ -9055,7 +9064,7 @@ class VideoToolsActivity : AppCompatActivity() {
             brow.addView(TextView(this).apply {
                 text = "•"
                 textSize = 14f
-                setTextColor(pinkDark)
+                setTextColor(AppTheme.text(pinkDark))
                 layoutParams = LinearLayout.LayoutParams(dp(22), LinearLayout.LayoutParams.WRAP_CONTENT)
             })
             brow.addView(TextView(this).apply {
@@ -9098,7 +9107,7 @@ class VideoToolsActivity : AppCompatActivity() {
      *  nothing is running, Back proceeds directly
      *  (multiBackStart). */
     private fun showMultiBackWarning() {
-        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
+        val dialog = AppTheme.dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.setCancelable(true)
@@ -9115,7 +9124,7 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(20).toFloat()
-                setColor(Color.WHITE)
+                setColor(AppTheme.bg(Color.WHITE))
             }
             setPadding(dp(20), dp(20), dp(20), dp(16))
             layoutParams = LinearLayout.LayoutParams(
@@ -9135,7 +9144,7 @@ class VideoToolsActivity : AppCompatActivity() {
         val halo = FrameLayout(this).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#FFF3E0"))
+                setColor(AppTheme.bg(Color.parseColor("#FFF3E0")))
             }
             layoutParams = LinearLayout.LayoutParams(dp(64), dp(64))
         }
@@ -9144,10 +9153,10 @@ class VideoToolsActivity : AppCompatActivity() {
             textSize = 26f
             setTypeface(null, android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
+            setTextColor(AppTheme.text(Color.WHITE))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#FFA000"))
+                setColor(AppTheme.bg(Color.parseColor("#FFA000")))
             }
             layoutParams = FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER)
         }
@@ -9171,11 +9180,11 @@ class VideoToolsActivity : AppCompatActivity() {
             text = "Going back will stop the running compression."
             textSize = 14f
             setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(Color.parseColor("#E65100"))
+            setTextColor(AppTheme.text(Color.parseColor("#E65100")))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(12).toFloat()
-                setColor(Color.parseColor("#FFF3E0"))
+                setColor(AppTheme.bg(Color.parseColor("#FFF3E0")))
             }
             setPadding(dp(14), dp(12), dp(14), dp(12))
             layoutParams = LinearLayout.LayoutParams(
@@ -9192,11 +9201,11 @@ class VideoToolsActivity : AppCompatActivity() {
                 text = "Completed videos not saved yet — save them before leaving."
                 textSize = 14f
                 setTypeface(null, android.graphics.Typeface.BOLD)
-                setTextColor(pinkDark)
+                setTextColor(AppTheme.text(pinkDark))
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(12).toFloat()
-                    setColor(Color.parseColor("#FCE4EC"))
+                    setColor(AppTheme.bg(Color.parseColor("#FCE4EC")))
                 }
                 setPadding(dp(14), dp(12), dp(14), dp(12))
                 layoutParams = LinearLayout.LayoutParams(
@@ -9414,8 +9423,8 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(12).toFloat()
-                setColor(Color.WHITE)
-                setStroke(dp(1), pinkBorder)
+                setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), AppTheme.border(pinkBorder))
             }
             setPadding(dp(14), dp(10), dp(14), dp(10))
             layoutParams = LinearLayout.LayoutParams(
@@ -9437,7 +9446,7 @@ class VideoToolsActivity : AppCompatActivity() {
             text = "›"
             textSize = 22f
             setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(pinkDark)
+            setTextColor(AppTheme.text(pinkDark))
         })
         box.addView(perVideoRow)
         // Bottom bar — FIXED: Back + Apply To All.
@@ -9547,7 +9556,7 @@ class VideoToolsActivity : AppCompatActivity() {
             text = multiSettingsSummary(item)
             textSize = 13f
             setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(pinkDark)
+            setTextColor(AppTheme.text(pinkDark))
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
@@ -9573,7 +9582,7 @@ class VideoToolsActivity : AppCompatActivity() {
      *  include "Original" — the best option, keep the video's own
      *  resolution (user 2026-12-01 12:41 IST). */
     private fun showMultiPerVideoPopup(item: MultiItem, onDone: () -> Unit) {
-        val dialog = com.hakunaa.app.core.AppTheme.dialog(this)
+        val dialog = AppTheme.dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.setCancelable(true)
@@ -9590,7 +9599,7 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(20).toFloat()
-                setColor(Color.WHITE)
+                setColor(AppTheme.bg(Color.WHITE))
             }
             setPadding(dp(20), dp(20), dp(20), dp(16))
             layoutParams = LinearLayout.LayoutParams(
@@ -9621,7 +9630,7 @@ class VideoToolsActivity : AppCompatActivity() {
         // v0.1.222 (user 2026-12-01 20:08 IST): divider under the
         // name/meta — separates the header from the options.
         card.addView(View(this).apply {
-            setBackgroundColor(0xFFE0E0E0.toInt())
+            setBackgroundColor(AppTheme.border(0xFFE0E0E0.toInt()))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 dp(1)
@@ -9655,7 +9664,7 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(10).toFloat()
-                setColor(pinkCard)
+                setColor(AppTheme.bg(pinkCard))
             }
             setPadding(dp(12), dp(10), dp(12), dp(10))
             layoutParams = LinearLayout.LayoutParams(
@@ -9884,8 +9893,8 @@ class VideoToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(12).toFloat()
-                setColor(pinkCard)
-                setStroke(dp(1), pinkBorder)
+                setColor(AppTheme.bg(pinkCard))
+                setStroke(dp(1), AppTheme.border(pinkBorder))
             }
             setPadding(dp(14), dp(12), dp(14), dp(12))
             layoutParams = LinearLayout.LayoutParams(
@@ -9908,7 +9917,7 @@ class VideoToolsActivity : AppCompatActivity() {
         val bar = com.google.android.material.progressindicator.LinearProgressIndicator(this).apply {
             max = 100
             progress = 0
-            setIndicatorColor(pinkDark)
+            setIndicatorColor(AppTheme.tint(pinkDark))
             trackThickness = dp(6)
             trackCornerRadius = dp(3)
             layoutParams = LinearLayout.LayoutParams(
@@ -9924,12 +9933,12 @@ class VideoToolsActivity : AppCompatActivity() {
             text = ""
             textSize = 14f
             setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(pinkDark)
+            setTextColor(AppTheme.text(pinkDark))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(12).toFloat()
-                setColor(pinkCard)
-                setStroke(dp(1), pinkBorder)
+                setColor(AppTheme.bg(pinkCard))
+                setStroke(dp(1), AppTheme.border(pinkBorder))
             }
             setPadding(dp(14), dp(12), dp(14), dp(12))
             layoutParams = LinearLayout.LayoutParams(
@@ -10122,13 +10131,13 @@ class VideoToolsActivity : AppCompatActivity() {
                 0f, 0f, 0f, 0f,
                 dp(10).toFloat(), dp(10).toFloat()
             )
-            setColor(Color.parseColor("#F8BBD0"))
+            setColor(AppTheme.bg(Color.parseColor("#F8BBD0")))
         }
         val buttonBg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(10).toFloat()
-            setColor(Color.parseColor("#F5F5F5"))
-            setStroke(dp(1), Color.parseColor("#E0E0E0"))
+            setColor(AppTheme.bg(Color.parseColor("#F5F5F5")))
+            setStroke(dp(1), AppTheme.border(Color.parseColor("#E0E0E0")))
         }
         val sideButton = FrameLayout(this).apply {
             background = buttonBg
@@ -10179,8 +10188,8 @@ class VideoToolsActivity : AppCompatActivity() {
         val btn = rv.sideButton
         when (item.status) {
             MultiStatus.WAITING -> {
-                bg.setColor(Color.parseColor("#F5F5F5"))
-                bg.setStroke(dp(1), Color.parseColor("#E0E0E0"))
+                bg.setColor(AppTheme.bg(Color.parseColor("#F5F5F5")))
+                bg.setStroke(dp(1), AppTheme.border(Color.parseColor("#E0E0E0")))
                 fill.visibility = View.GONE
                 label.text = "0%"
                 label.setTextColor(getColor(R.color.hakunaa_text))
@@ -10188,8 +10197,8 @@ class VideoToolsActivity : AppCompatActivity() {
                 btn.isClickable = false
             }
             MultiStatus.COMPRESSING -> {
-                bg.setColor(Color.parseColor("#F5F5F5"))
-                bg.setStroke(dp(1), Color.parseColor("#E0E0E0"))
+                bg.setColor(AppTheme.bg(Color.parseColor("#F5F5F5")))
+                bg.setStroke(dp(1), AppTheme.border(Color.parseColor("#E0E0E0")))
                 fill.visibility = View.VISIBLE
                 // (v0.1.277 V-M6): probe failed and no tick yet —
                 // no fake "0%" on the button either ("…" until
@@ -10203,19 +10212,19 @@ class VideoToolsActivity : AppCompatActivity() {
                 if (item.saving) {
                     // V-H2: a Save tap is already running for this
                     // row — show it and take no more taps.
-                    bg.setColor(Color.parseColor("#F5F5F5"))
-                    bg.setStroke(dp(1), Color.parseColor("#E0E0E0"))
+                    bg.setColor(AppTheme.bg(Color.parseColor("#F5F5F5")))
+                    bg.setStroke(dp(1), AppTheme.border(Color.parseColor("#E0E0E0")))
                     fill.visibility = View.GONE
                     label.text = "Saving…"
                     label.setTextColor(getColor(R.color.hakunaa_text_secondary))
                     btn.setOnClickListener(null)
                     btn.isClickable = false
                 } else if (item.saved) {
-                    bg.setColor(Color.parseColor("#E8F5E9"))
-                    bg.setStroke(dp(1), Color.parseColor("#66BB6A"))
+                    bg.setColor(AppTheme.bg(Color.parseColor("#E8F5E9")))
+                    bg.setStroke(dp(1), AppTheme.border(Color.parseColor("#66BB6A")))
                     fill.visibility = View.GONE
                     label.text = "Saved ✓"
-                    label.setTextColor(Color.parseColor("#2E7D32"))
+                    label.setTextColor(AppTheme.text(Color.parseColor("#2E7D32")))
                     btn.setOnClickListener(null)
                     btn.isClickable = false
                 } else if (item.alreadyOptimized) {
@@ -10223,35 +10232,35 @@ class VideoToolsActivity : AppCompatActivity() {
                     // the untouched original. No Save button — saving
                     // it would write a byte-identical copy named
                     // *_compressed. Same green "done" look as Saved.
-                    bg.setColor(Color.parseColor("#E8F5E9"))
-                    bg.setStroke(dp(1), Color.parseColor("#66BB6A"))
+                    bg.setColor(AppTheme.bg(Color.parseColor("#E8F5E9")))
+                    bg.setStroke(dp(1), AppTheme.border(Color.parseColor("#66BB6A")))
                     fill.visibility = View.GONE
                     label.text = "Already ✓"
-                    label.setTextColor(Color.parseColor("#2E7D32"))
+                    label.setTextColor(AppTheme.text(Color.parseColor("#2E7D32")))
                     btn.setOnClickListener(null)
                     btn.isClickable = false
                 } else {
-                    bg.setColor(pinkDark)
-                    bg.setStroke(0, pinkDark)
+                    bg.setColor(AppTheme.bg(pinkDark))
+                    bg.setStroke(0, AppTheme.border(pinkDark))
                     fill.visibility = View.GONE
                     label.text = "Save"
-                    label.setTextColor(Color.WHITE)
+                    label.setTextColor(AppTheme.text(Color.WHITE))
                     btn.isClickable = true
                     btn.setOnClickListener { multiSaveItem(item) }
                 }
             }
             MultiStatus.FAILED -> {
-                bg.setColor(Color.WHITE)
-                bg.setStroke(dp(1), Color.parseColor("#D32F2F"))
+                bg.setColor(AppTheme.bg(Color.WHITE))
+                bg.setStroke(dp(1), AppTheme.border(Color.parseColor("#D32F2F")))
                 fill.visibility = View.GONE
                 label.text = "Retry"
-                label.setTextColor(Color.parseColor("#D32F2F"))
+                label.setTextColor(AppTheme.text(Color.parseColor("#D32F2F")))
                 btn.isClickable = true
                 btn.setOnClickListener { multiRetryItem(item) }
             }
             MultiStatus.CANCELLED -> {
-                bg.setColor(Color.parseColor("#F5F5F5"))
-                bg.setStroke(dp(1), Color.parseColor("#E0E0E0"))
+                bg.setColor(AppTheme.bg(Color.parseColor("#F5F5F5")))
+                bg.setStroke(dp(1), AppTheme.border(Color.parseColor("#E0E0E0")))
                 fill.visibility = View.GONE
                 label.text = "Retry"
                 label.setTextColor(getColor(R.color.hakunaa_text_secondary))
@@ -10287,13 +10296,13 @@ class VideoToolsActivity : AppCompatActivity() {
             rv.metaText.text = "$before → $after"
             if (item.alreadyOptimized) {
                 rv.statusText.text = "Already optimized"
-                rv.statusText.setTextColor(Color.parseColor("#2E7D32"))
+                rv.statusText.setTextColor(AppTheme.text(Color.parseColor("#2E7D32")))
             } else {
                 val pct = if (item.size > 0) ((1.0 - item.outSize.toDouble() / item.size.toDouble()) * 100.0).toInt() else 0
                 // V-M4 (option C): show the CRF really used.
                 rv.statusText.text = if (item.effectiveCrf > 0) "Done • $after • CRF ${item.effectiveCrf} • $pct% smaller"
                 else "Done • $after • $pct% smaller"
-                rv.statusText.setTextColor(Color.parseColor("#2E7D32"))
+                rv.statusText.setTextColor(AppTheme.text(Color.parseColor("#2E7D32")))
             }
         } else {
             rv.metaText.text = multiMetaLine(item)
@@ -10319,11 +10328,11 @@ class VideoToolsActivity : AppCompatActivity() {
                     } else {
                         "${smart}Compressing…"
                     }
-                    rv.statusText.setTextColor(pinkDark)
+                    rv.statusText.setTextColor(AppTheme.text(pinkDark))
                 }
                 MultiStatus.FAILED -> {
                     rv.statusText.text = "Failed: ${item.failReason}"
-                    rv.statusText.setTextColor(Color.parseColor("#D32F2F"))
+                    rv.statusText.setTextColor(AppTheme.text(Color.parseColor("#D32F2F")))
                 }
                 MultiStatus.CANCELLED -> {
                     rv.statusText.text = "Cancelled"

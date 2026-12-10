@@ -4,76 +4,61 @@ import android.app.Activity
 import android.app.Application
 import android.app.Dialog
 import android.content.Context
-import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
-import android.graphics.drawable.Drawable
-import android.graphics.drawable.DrawableContainer
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.InsetDrawable
-import android.graphics.drawable.LayerDrawable
-import android.graphics.drawable.RippleDrawable
 import android.os.Bundle
-import android.view.View
-import android.view.ViewGroup
-import android.view.Window
-import android.widget.CompoundButton
-import android.widget.ImageView
-import android.widget.ProgressBar
-import android.widget.SeekBar
-import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.WindowInsetsControllerCompat
+import java.util.Collections
+import java.util.WeakHashMap
 
 /**
- * Dark Mode (2026-12-10, user: "Elements Design nu edhulayu Changes
- * ila... Just Color than change pana pora" — NO element/design/layout
- * change, COLOUR only).
+ * Dark Mode — COLOUR ONLY, no element/design/layout change.
  *
- * How it works, in three colour-only layers:
- *  1. AppCompat night mode + res/values-night: the Material theme,
- *     dialogs, menus and every @color reference switch to the dark
- *     palette. Scanner activities pin the fixed-light theme in the
- *     manifest, so the Scanner (always dark, user rule) is untouched.
- *  2. A colour-remap walker over each non-Scanner activity/dialog
- *     window: the app's ~330 hardcoded light colours are mapped to
- *     the Old UI Dark palette the user approved — black page,
- *     category-tinted dark cards (hue preserved: PDF blue, Image
- *     teal, Video pink, WhatsApp green), coloured borders kept,
- *     white primary text, readable grey secondary text. Identity
- *     icon colours and saturated action colours are kept as-is.
- *     The mapping is idempotent, so re-walking after dynamic content
- *     is added (tool overlays, dropdowns, progress dialogs) is safe.
- *  3. BubbleCard (custom-drawn Main UI card) reads [isDark] for its
- *     face/border/bubble/wave colours only.
+ * v0.1.299 lesson (user phone screenshots): the previous in-place
+ * colour-remap walker failed both ways — GradientDrawable fills
+ * stayed white in Dark (hidden-API reflection blocked, so cards
+ * were white with white titles), and switching back to Light left
+ * a half-theme (dark page/nav, white cards, white titles) because
+ * mutated views were never restored. That approach is REMOVED.
  *
- * Light mode: the walker never runs and night mode is off, so every
- * screen is byte-for-byte the current light UI.
+ * Now every screen chooses its colours AT CREATION TIME through
+ * the helpers below ([bg], [page], [text], [border], [tint],
+ * [pick]): in Light they return the original colour untouched
+ * (exact original light UI), in Dark they return the sampled
+ * Old UI Dark equivalent. Nothing is mutated after creation, so
+ * there is nothing stale to restore. A theme switch recreates
+ * the activity stack (see [setChoice] + generation tracking in
+ * [install]), so every screen is rebuilt with the new palette —
+ * full Dark one way, exact original Light the other, no
+ * half-theme. Scanner activities are never recreated by a theme
+ * switch and never read these helpers (always dark, user rule);
+ * they also pin the fixed-light Material theme in the manifest.
+ *
+ * Default theme is LIGHT; Dark only when the user picks it in
+ * Profile. Palette sampled pixel-exact from the user's approved
+ * Old UI Dark reference images.
  */
 object AppTheme {
 
     private const val PREFS = "hakunaa_main"
     private const val KEY_THEME = "theme_choice"
     private const val KEY_THEME_MIGRATED = "theme_default_light_migrated"
+    private const val SCANNER_PACKAGE = "com.hakunaa.app.scanner"
 
-    // Old UI Dark palette SAMPLED pixel-exact from the user's
-    // reference images (38169 PDF / 38170 Image / 38171 Video,
-    // dark side, 2026-12-10): page #0E1116, header #131A22,
-    // PDF card #13233A (featured) / #161D27 (plain), Image card
-    // #112A26, Video card #2B1722; borders PDF #2584D6,
-    // Image #11B7A0, Video #E66992; text ~#F5F8FA,
-    // secondary ~#9AA8B5.
+    // Sampled Old UI Dark palette (reference images, dark side).
     val BG: Int = Color.parseColor("#0E1116")
     val SURFACE: Int = Color.parseColor("#131A22")
     val SURFACE_NEUTRAL: Int = Color.parseColor("#161D27")
+    val RAISED: Int = Color.parseColor("#1D2632")
     val BORDER: Int = Color.parseColor("#232E3B")
     val TEXT: Int = Color.parseColor("#F5F8FA")
     val SECONDARY: Int = Color.parseColor("#9AA8B5")
 
-    // Sampled category card faces + borders (exact reference).
     val CARD_PDF: Int = Color.parseColor("#13233A")
     val CARD_IMAGE: Int = Color.parseColor("#112A26")
     val CARD_VIDEO: Int = Color.parseColor("#2B1722")
@@ -83,17 +68,24 @@ object AppTheme {
     val BORDER_VIDEO: Int = Color.parseColor("#E66992")
     val BORDER_WHATSAPP: Int = Color.parseColor("#25D366")
 
-    // Default theme is LIGHT (user rule): new users and existing
-    // users who never chose Dark stay Light; Dark only when the
-    // user picks it in Profile.
+    /**
+     * Current effective dark state, kept in sync by [install],
+     * [setChoice], [applyNightMode] and [refresh] (system uiMode
+     * changes). Colour helpers read this so call sites deep inside
+     * view-building lambdas need no Context plumbing. It is only
+     * ever read while building views, and a switch recreates the
+     * screens, so it can never disagree with what is on screen.
+     */
+    @Volatile
+    var darkActive: Boolean = false
+        private set
+
     fun choice(context: Context): String =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY_THEME, "Light") ?: "Light"
 
     /** One-time migration: a stored "System" from before the
-     *  Light-default rule becomes "Light" (existing users stay
-     *  Light unless they chose Dark). After migration, an explicit
-     *  System choice in Profile works normally. */
+     *  Light-default rule becomes "Light". */
     private fun migrateDefaultToLight(context: Context) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (prefs.getBoolean(KEY_THEME_MIGRATED, false)) return
@@ -111,8 +103,15 @@ object AppTheme {
             Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
     }
 
-    /** Apply the saved choice to AppCompat (recreates activities). */
+    /** Recompute [darkActive] (app start / system uiMode change). */
+    fun refresh(context: Context) {
+        darkActive = isDark(context)
+    }
+
+    /** Apply the saved choice to AppCompat night mode so
+     *  values-night resources (dialogs, menus, @color) match. */
     fun applyNightMode(context: Context) {
+        refresh(context)
         AppCompatDelegate.setDefaultNightMode(
             when (choice(context)) {
                 "Dark" -> AppCompatDelegate.MODE_NIGHT_YES
@@ -122,125 +121,206 @@ object AppTheme {
         )
     }
 
+    // ------------------------------------------------------------------
+    // Theme switch: explicit recreate, whole stack, both directions
+    // ------------------------------------------------------------------
+
+    /** Bumped on every effective theme change. Each activity
+     *  records the generation it was created under; a background
+     *  activity resumed under a newer generation recreates itself
+     *  once, so no screen in the stack keeps the old theme. */
+    @Volatile
+    private var generation: Int = 0
+
+    private val activityGeneration: MutableMap<Activity, Int> =
+        Collections.synchronizedMap(WeakHashMap())
+
+    /** Effective dark state each activity was built under; a
+     *  mismatch on resume (theme switch or system uiMode change
+     *  while backgrounded) rebuilds it once. */
+    private val activityBuiltDark: MutableMap<Activity, Boolean> =
+        Collections.synchronizedMap(WeakHashMap())
+
+    @Volatile
+    private var resumedActivity: Activity? = null
+
+    /**
+     * Switch theme: persist, flip [darkActive] BEFORE recreating
+     * (so rebuilt screens pick the new palette), apply AppCompat
+     * night mode (values-night resources), then explicitly
+     * recreate the resumed activity. Background activities are
+     * caught by the generation check on resume. Scanner
+     * activities are excluded — untouched by a switch.
+     * Re-selecting the current theme is a no-op (no flash/loop).
+     */
     fun setChoice(context: Context, value: String) {
-        // Re-selecting the current theme must not recreate/flash.
         if (choice(context) == value) return
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putString(KEY_THEME, value).apply()
+        generation++
         applyNightMode(context)
+        val top = resumedActivity
+        if (top != null && !top.isFinishing && !top.isDestroyed &&
+            !top.javaClass.name.startsWith(SCANNER_PACKAGE)
+        ) {
+            // Record the new generation first so the resume check
+            // does not recreate the fresh instance a second time.
+            activityGeneration[top] = generation
+            activityBuiltDark[top] = darkActive
+            top.recreate()
+        }
     }
 
     /**
-     * Install once from the Application: every non-Scanner activity
-     * window is colour-remapped on resume and whenever its layout
-     * changes (dynamic tool screens/overlays added later included).
+     * Install once from the Application: default-Light migration,
+     * night mode, activity generation tracking (stack refresh on
+     * switch) and system-bar icon colours. No view mutation.
      */
     fun install(app: Application) {
         migrateDefaultToLight(app)
         applyNightMode(app)
         app.registerActivityLifecycleCallbacks(
             object : Application.ActivityLifecycleCallbacks {
-                override fun onActivityResumed(activity: Activity) {
-                    if (activity.javaClass.name.startsWith(SCANNER_PACKAGE)) return
-                    if (!isDark(activity)) return
-                    // Status/nav icons light on the dark page. The
-                    // screens call StatusBar.setup(light=true); this
-                    // runs after, on every resume, colour only.
-                    try {
-                        val controller = WindowInsetsControllerCompat(
-                            activity.window, activity.window.decorView
-                        )
-                        controller.isAppearanceLightStatusBars = false
-                        controller.isAppearanceLightNavigationBars = false
-                    } catch (_: Throwable) {
+                // Scanner pin: local night mode OFF before onCreate,
+                // so values-night colours can never leak into the
+                // Scanner's screens (Pages / PDF Export are light;
+                // the camera screens are always dark by design).
+                // Scanner stays exactly as it was in both themes.
+                override fun onActivityPreCreated(activity: Activity, b: Bundle?) {
+                    if (activity.javaClass.name.startsWith(SCANNER_PACKAGE) &&
+                        activity is AppCompatActivity
+                    ) {
+                        try {
+                            activity.delegate.localNightMode =
+                                AppCompatDelegate.MODE_NIGHT_NO
+                        } catch (_: Throwable) {
+                        }
                     }
-                    hookWindow(activity.window)
                 }
 
                 override fun onActivityCreated(activity: Activity, b: Bundle?) {
-                    // Pre-draw (content exists, first frame not yet
-                    // drawn): dark window background + light system
-                    // bar icons + colour remap, so a theme switch /
-                    // cold start in Dark never flashes light colours
-                    // or dark icons. Colour only; Scanner skipped.
+                    activityGeneration[activity] = generation
+                    activityBuiltDark[activity] = darkActive
                     if (activity.javaClass.name.startsWith(SCANNER_PACKAGE)) return
-                    if (!isDark(activity)) return
+                    // Window background matches the theme before the
+                    // first frame: no light flash entering Dark, no
+                    // dark flash returning to Light.
                     try {
-                        activity.window.setBackgroundDrawable(ColorDrawable(BG))
-                        activity.window.statusBarColor = Color.TRANSPARENT
-                        activity.window.navigationBarColor = Color.TRANSPARENT
+                        activity.window.setBackgroundDrawable(
+                            ColorDrawable(if (darkActive) BG else Color.WHITE)
+                        )
                         val controller = WindowInsetsControllerCompat(
                             activity.window, activity.window.decorView
                         )
-                        controller.isAppearanceLightStatusBars = false
-                        controller.isAppearanceLightNavigationBars = false
+                        controller.isAppearanceLightStatusBars = !darkActive
+                        controller.isAppearanceLightNavigationBars = !darkActive
                     } catch (_: Throwable) {
                     }
-                    hookWindow(activity.window)
                 }
+
+                override fun onActivityResumed(activity: Activity) {
+                    resumedActivity = activity
+                    if (activity.javaClass.name.startsWith(SCANNER_PACKAGE)) return
+                    // Stack refresh: built under an older theme
+                    // generation -> rebuild once with the new one.
+                    refresh(activity)
+                    val builtUnder = activityGeneration[activity]
+                    val builtDark = activityBuiltDark[activity]
+                    if (((builtUnder != null && builtUnder != generation) ||
+                            (builtDark != null && builtDark != darkActive)) &&
+                        !activity.isFinishing && !activity.isDestroyed
+                    ) {
+                        activityGeneration[activity] = generation
+                        activityBuiltDark[activity] = darkActive
+                        activity.recreate()
+                        return
+                    }
+                    try {
+                        val controller = WindowInsetsControllerCompat(
+                            activity.window, activity.window.decorView
+                        )
+                        controller.isAppearanceLightStatusBars = !darkActive
+                        controller.isAppearanceLightNavigationBars = !darkActive
+                    } catch (_: Throwable) {
+                    }
+                }
+
+                override fun onActivityPaused(activity: Activity) {
+                    if (resumedActivity === activity) resumedActivity = null
+                }
+
+                override fun onActivityDestroyed(activity: Activity) {
+                    activityGeneration.remove(activity)
+                    activityBuiltDark.remove(activity)
+                    if (resumedActivity === activity) resumedActivity = null
+                }
+
                 override fun onActivityStarted(a: Activity) = Unit
-                override fun onActivityPaused(a: Activity) = Unit
                 override fun onActivityStopped(a: Activity) = Unit
                 override fun onActivitySaveInstanceState(a: Activity, b: Bundle) = Unit
-                override fun onActivityDestroyed(a: Activity) = Unit
             }
         )
     }
 
-    private const val SCANNER_PACKAGE = "com.hakunaa.app.scanner"
+    // ------------------------------------------------------------------
+    // Dialog factories: AppCompat Material dialogs, so title, items,
+    // buttons and window surface follow values / values-night.
+    // (Platform android.app.AlertDialog rendered grey in Dark.)
+    // ------------------------------------------------------------------
 
-    /** Dialog factory: same Dialog, colour-remapped when shown. */
-    fun dialog(context: Context): Dialog = Dialog(context).also { hookDialog(it) }
+    /** Plain Dialog: window surface explicit per theme; callers
+     *  that set a transparent window + own card bg override after
+     *  show(), exactly as before. */
+    fun dialog(context: Context): Dialog = Dialog(context).apply {
+        setOnShowListener {
+            try {
+                window?.setBackgroundDrawable(
+                    ColorDrawable(if (darkActive) SURFACE else Color.WHITE)
+                )
+            } catch (_: Throwable) {
+            }
+        }
+    }
 
-    /** AlertDialog.Builder factory (AppCompat): remapped on show. */
     fun alertBuilder(context: Context): AlertDialog.Builder =
-        object : AlertDialog.Builder(context) {
-            override fun show(): AlertDialog = super.show().also { hookDialog(it) }
-            override fun create(): AlertDialog = super.create().also { hookDialog(it) }
-        }
+        AlertDialog.Builder(context)
 
-    /** Platform AlertDialog.Builder factory (Files): remapped on show. */
-    fun platformAlertBuilder(context: Context): android.app.AlertDialog.Builder =
-        object : android.app.AlertDialog.Builder(context) {
-            override fun show(): android.app.AlertDialog =
-                super.show().also { hookDialog(it) }
-
-            override fun create(): android.app.AlertDialog =
-                super.create().also { hookDialog(it) }
-        }
-
-    private fun hookDialog(dialog: Dialog) {
-        dialog.setOnShowListener {
-            val window = dialog.window ?: return@setOnShowListener
-            if (isDark(dialog.context)) hookWindow(window)
-        }
-    }
-
-    private val hookedWindows = java.util.Collections.newSetFromMap(
-        java.util.WeakHashMap<Window, Boolean>()
-    )
-
-    private fun hookWindow(window: Window) {
-        val decor = window.decorView
-        // Synchronous first walk: colours are correct before the
-        // first frame is drawn (no light flash on switch/start);
-        // the posted walk catches views added during layout.
-        walk(decor, isPageRoot = true)
-        decor.post { walk(decor, isPageRoot = true) }
-        if (!hookedWindows.add(window)) return
-        var pending = false
-        decor.viewTreeObserver.addOnGlobalLayoutListener {
-            if (pending) return@addOnGlobalLayoutListener
-            pending = true
-            decor.postDelayed({
-                pending = false
-                walk(decor, isPageRoot = true)
-            }, 60)
-        }
-    }
+    /** Kept name for existing call sites; now AppCompat too. */
+    fun platformAlertBuilder(context: Context): AlertDialog.Builder =
+        AlertDialog.Builder(context)
 
     // ------------------------------------------------------------------
-    // Colour mapping (idempotent: mapping a mapped colour is a no-op)
+    // Source colour helpers. Light: identity (exact original).
+    // Dark: sampled Old UI Dark equivalent, hue preserved.
+    // ------------------------------------------------------------------
+
+    /** Explicit light/dark pair where a heuristic is not enough
+     *  (search field, active pill, chips). */
+    fun pick(light: Int, dark: Int): Int = if (darkActive) dark else light
+
+    /** Card / chip / tile / button background. */
+    fun bg(color: Int): Int = if (darkActive) mapBackground(color) else color
+
+    /** Full-page background (light page -> sampled near-black). */
+    fun page(color: Int): Int = if (darkActive) mapPage(color) else color
+
+    /** Text colour (dark -> white, grey -> readable grey,
+     *  coloured -> lightened; white on coloured buttons kept). */
+    fun text(color: Int): Int = if (darkActive) mapText(color) else color
+
+    /** Border/stroke (light outline -> dark outline, category
+     *  border -> sampled border; white ring kept white). */
+    fun border(color: Int): Int = when {
+        !darkActive -> color
+        color == Color.WHITE -> Color.WHITE
+        else -> mapBorder(color)
+    }
+
+    /** Icon tint (dark/grey glyph -> light, colour kept). */
+    fun tint(color: Int): Int = if (darkActive) mapTint(color) else color
+
+    // ------------------------------------------------------------------
+    // Mapping (pure functions; also used by BubbleCard's own draw)
     // ------------------------------------------------------------------
 
     private fun hsl(color: Int): FloatArray {
@@ -255,7 +335,6 @@ object AppTheme {
             (Color.alpha(color) shl 24)
     }
 
-    /** Page background: exact sampled #0E1116. */
     fun mapPage(color: Int): Int {
         if (Color.alpha(color) < 10) return color
         val (_, _, light) = hsl(color)
@@ -263,7 +342,6 @@ object AppTheme {
         return BG
     }
 
-    /** Sampled category card for a hue, or null if not a category hue. */
     private fun categoryCard(hue: Float): Int? = when {
         hue in 195f..245f -> CARD_PDF
         hue in 150f..195f -> CARD_IMAGE
@@ -272,7 +350,6 @@ object AppTheme {
         else -> null
     }
 
-    /** Sampled category border for a hue, or null. */
     private fun categoryBorder(hue: Float): Int? = when {
         hue in 195f..245f -> BORDER_PDF
         hue in 150f..195f -> BORDER_IMAGE
@@ -281,9 +358,6 @@ object AppTheme {
         else -> null
     }
 
-    /** Card/chip/button background: exact sampled category tint
-     *  for category hues; other tints keep hue at the sampled
-     *  card lightness (~0.12-0.15). */
     fun mapBackground(color: Int): Int {
         if (Color.alpha(color) < 10) return color
         val (hue, sat, light) = hsl(color)
@@ -294,46 +368,38 @@ object AppTheme {
                 else categoryCard(hue)
                     ?: withHsl(color, sat.coerceIn(0.30f, 0.55f), 0.13f)
             light > 0.70f ->
-                if (sat < 0.10f) Color.parseColor("#1D2632")
+                if (sat < 0.10f) RAISED
                 else categoryCard(hue)
                     ?: withHsl(color, sat.coerceIn(0.30f, 0.55f), 0.17f)
-            light > 0.55f && sat < 0.15f -> Color.parseColor("#232E3B")
+            light > 0.55f && sat < 0.15f -> BORDER
             else -> color // saturated identity / already dark: keep
         }
     }
 
-    /** Border/stroke: exact sampled category border for category
-     *  hues; neutral outline -> sampled-family dark outline. */
     fun mapBorder(color: Int): Int {
         if (Color.alpha(color) < 10) return color
         val (hue, sat, light) = hsl(color)
         return when {
-            // Saturated category border already at sampled strength
-            // (e.g. light-theme PDF blue / Image teal / Video pink
-            // outlines): snap to the exact sampled border colour.
             sat > 0.40f && light in 0.30f..0.85f ->
                 categoryBorder(hue) ?: color
             light > 0.80f ->
                 if (sat < 0.12f) BORDER
                 else categoryBorder(hue)
                     ?: withHsl(color, sat.coerceIn(0.45f, 0.75f), 0.45f)
-            light in 0.55f..0.80f && sat < 0.15f -> Color.parseColor("#2E3A48")
+            light in 0.55f..0.80f && sat < 0.15f ->
+                Color.parseColor("#2E3A48")
             light < 0.35f && sat > 0.40f ->
                 categoryBorder(hue) ?: withHsl(color, sat, 0.44f)
             else -> color
         }
     }
 
-    /** Text: dark -> white, secondary grey -> readable grey,
-     *  coloured text lightened to stay readable on dark. */
     fun mapText(color: Int): Int {
         if (Color.alpha(color) < 10) return color
         val (_, sat, light) = hsl(color)
         return when {
             light > 0.90f -> color // white text on coloured buttons
             light < 0.30f ->
-                // #111827 primary text has HSL sat ~0.47 (dark navy)
-                // and must become white, not light blue.
                 if (sat < 0.55f) TEXT
                 else withHsl(color, sat.coerceIn(0.45f, 0.70f), 0.74f)
             light <= 0.62f ->
@@ -343,7 +409,6 @@ object AppTheme {
         }
     }
 
-    /** Icon tint: grey/dark glyphs become light, colour kept. */
     fun mapTint(color: Int): Int {
         if (Color.alpha(color) < 10) return color
         val (_, sat, light) = hsl(color)
@@ -356,238 +421,6 @@ object AppTheme {
             light <= 0.50f && sat >= 0.30f ->
                 withHsl(color, sat.coerceIn(0.50f, 0.85f), 0.62f)
             else -> color
-        }
-    }
-
-    /** Progress track / unchecked control colours. */
-    private fun mapTrack(color: Int): Int {
-        if (Color.alpha(color) < 10) return color
-        val (_, sat, light) = hsl(color)
-        return when {
-            light > 0.70f -> Color.parseColor("#2E3642")
-            light < 0.35f && sat > 0.40f -> withHsl(color, sat, 0.55f)
-            light <= 0.62f && sat < 0.30f -> Color.parseColor("#8A94A6")
-            else -> color
-        }
-    }
-
-    /** Ripple/pressed state (Material dark): soft white overlay
-     *  on dark surfaces, desaturated tint on coloured surfaces,
-     *  alpha-capped so re-walking never compounds. */
-    private fun mapRipple(color: Int): Int {
-        val alpha = Color.alpha(color)
-        if (alpha < 10) return color
-        val (_, sat, light) = hsl(color)
-        val base = when {
-            light > 0.70f || sat < 0.15f -> TEXT
-            else -> withHsl(color, sat.coerceIn(0.35f, 0.60f), 0.72f)
-        }
-        return ColorUtils.setAlphaComponent(base, minOf(alpha, 48))
-    }
-
-    /** Map a ColorStateList state-by-state (Material state
-     *  colours): checked/selected/pressed/focused keep their
-     *  accent, disabled fades to ~55% (idempotent alpha guard),
-     *  default maps normally. Single-colour lists stay single. */
-    private fun mapStateList(
-        list: ColorStateList,
-        mapper: (Int) -> Int
-    ): ColorStateList {
-        if (!list.isStateful) {
-            return ColorStateList.valueOf(mapper(list.defaultColor))
-        }
-        val states = arrayOf(
-            intArrayOf(-android.R.attr.state_enabled),
-            intArrayOf(android.R.attr.state_checked),
-            intArrayOf(android.R.attr.state_selected),
-            intArrayOf(android.R.attr.state_pressed),
-            intArrayOf(android.R.attr.state_focused),
-            intArrayOf()
-        )
-        val colors = IntArray(states.size) { i ->
-            val mapped = mapper(list.getColorForState(states[i], list.defaultColor))
-            if (i == 0 && Color.alpha(mapped) > 170) {
-                ColorUtils.setAlphaComponent(mapped, 150)
-            } else mapped
-        }
-        return ColorStateList(states, colors)
-    }
-
-    // ------------------------------------------------------------------
-    // View-tree walker
-    // ------------------------------------------------------------------
-
-    /** Custom-drawn views whose colours are identity/paper/preview —
-     *  never remapped (tool icons, signature paper, crop/preview). */
-    private val skipClasses = setOf(
-        "PdfIconView", "ImageIconView", "VideoIconView",
-        "SignaturePadView", "ProCropView", "ZoomableImageView",
-        "DpAdjustView", "VideoTrimView", "VideoCropView",
-        "ExoVideoView", "RotateGlyphView", "PlayPauseButton",
-        "BubbleCard" // face/border handled in BubbleCard itself
-    )
-
-    private fun walk(view: View, isPageRoot: Boolean = false) {
-        val simpleName = view.javaClass.simpleName
-        if (simpleName in skipClasses) {
-            // Still remap a plain background behind an icon view, and
-            // still walk children (BubbleCard text) — only the
-            // custom-drawn face itself is left alone.
-            if (simpleName != "BubbleCard") {
-                view.background?.let { mapDrawable(it, isPageRoot) }
-            }
-            if (view is ViewGroup) {
-                for (i in 0 until view.childCount) walk(view.getChildAt(i))
-            }
-            return
-        }
-        view.background?.let { mapDrawable(it, isPageRoot) }
-        when (view) {
-            is TextView -> {
-                view.setTextColor(mapStateList(view.textColors) { mapText(it) })
-                view.setHintTextColor(mapText(view.currentHintTextColor))
-                view.linkTextColors?.let {
-                    view.setLinkTextColor(mapText(it.defaultColor))
-                }
-            }
-            is ImageView -> {
-                view.imageTintList?.let { tint ->
-                    view.imageTintList = mapStateList(tint) { mapTint(it) }
-                }
-            }
-            is SeekBar -> {
-                view.progressTintList?.let {
-                    view.progressTintList = mapStateList(it) { c -> mapTrack(c) }
-                }
-                view.progressBackgroundTintList?.let {
-                    view.progressBackgroundTintList = mapStateList(it) { c -> mapTrack(c) }
-                }
-                view.thumbTintList?.let {
-                    view.thumbTintList = mapStateList(it) { c -> mapTint(c) }
-                }
-            }
-            is ProgressBar -> {
-                view.progressTintList?.let {
-                    view.progressTintList = mapStateList(it) { c -> mapTrack(c) }
-                }
-                view.progressBackgroundTintList?.let {
-                    view.progressBackgroundTintList = mapStateList(it) { c -> mapTrack(c) }
-                }
-                view.indeterminateTintList?.let {
-                    view.indeterminateTintList = mapStateList(it) { c -> mapTrack(c) }
-                }
-            }
-            is CompoundButton -> {
-                view.buttonTintList?.let {
-                    view.buttonTintList = mapStateList(it) { c -> mapTrack(c) }
-                }
-            }
-        }
-        if (view is ViewGroup) {
-            // The activity/dialog content root is the PAGE: its light
-            // background becomes near-black, while cards inside it
-            // become tinted dark surfaces.
-            val childIsPage = view.id == android.R.id.content
-            for (i in 0 until view.childCount) {
-                walk(view.getChildAt(i), isPageRoot = childIsPage)
-            }
-        }
-    }
-
-    private fun mapDrawable(drawable: Drawable, isPageRoot: Boolean) {
-        when (drawable) {
-            is ColorDrawable -> drawable.color =
-                if (isPageRoot) mapPage(drawable.color)
-                else mapBackground(drawable.color)
-            is GradientDrawable -> mapGradient(drawable, isPageRoot)
-            is RippleDrawable -> {
-                try {
-                    drawable.setColor(
-                        mapStateList(drawable.effectColor) { mapRipple(it) }
-                    )
-                } catch (_: Throwable) {
-                }
-                for (i in 0 until drawable.numberOfLayers) {
-                    drawable.getDrawable(i)?.let { mapDrawable(it, isPageRoot) }
-                }
-            }
-            is LayerDrawable -> {
-                for (i in 0 until drawable.numberOfLayers) {
-                    drawable.getDrawable(i)?.let { mapDrawable(it, isPageRoot) }
-                }
-            }
-            is InsetDrawable -> drawable.drawable?.let { mapDrawable(it, isPageRoot) }
-            is DrawableContainer -> {
-                try {
-                    val stateField = DrawableContainer::class.java
-                        .getDeclaredField("mDrawableContainerState")
-                    stateField.isAccessible = true
-                    val state = stateField.get(drawable)
-                    val children = state.javaClass
-                        .getMethod("getChildren").invoke(state) as Array<*>
-                    for (child in children) {
-                        (child as? Drawable)?.let { mapDrawable(it, isPageRoot) }
-                    }
-                } catch (_: Throwable) {
-                    // Unknown container internals: leave as-is.
-                }
-            }
-            else -> Unit // vectors/bitmaps: identity colours, keep
-        }
-    }
-
-    private fun mapGradient(drawable: GradientDrawable, isPageRoot: Boolean) {
-        try {
-            drawable.mutate()
-            val stateField = GradientDrawable::class.java
-                .getDeclaredField("mGradientState")
-            stateField.isAccessible = true
-            val state = stateField.get(drawable) ?: return
-            val stateClass = state.javaClass
-
-            // Gradient colour stops (e.g. Scanner button: saturated,
-            // kept; light gradients become dark tints).
-            try {
-                val colorsField = stateClass.getDeclaredField("mColors")
-                colorsField.isAccessible = true
-                val colors = colorsField.get(state) as? IntArray
-                if (colors != null && colors.isNotEmpty()) {
-                    drawable.colors = IntArray(colors.size) { i ->
-                        if (isPageRoot) mapPage(colors[i])
-                        else mapBackground(colors[i])
-                    }
-                    return
-                }
-            } catch (_: Throwable) {
-            }
-
-            // Solid fill.
-            val solidField = stateClass.getDeclaredField("mSolidColors")
-            solidField.isAccessible = true
-            val solid = solidField.get(state) as? ColorStateList
-            if (solid != null) {
-                val fill = solid.defaultColor
-                drawable.setColor(
-                    if (isPageRoot) mapPage(fill) else mapBackground(fill)
-                )
-            }
-
-            // Stroke (width preserved exactly, colour only).
-            try {
-                val strokeField = stateClass.getDeclaredField("mStrokeColors")
-                strokeField.isAccessible = true
-                val stroke = strokeField.get(state) as? ColorStateList
-                val widthField = stateClass.getDeclaredField("mStrokeWidth")
-                widthField.isAccessible = true
-                val width = widthField.getInt(state)
-                if (stroke != null && width > 0) {
-                    drawable.setStroke(width, mapBorder(stroke.defaultColor))
-                }
-            } catch (_: Throwable) {
-            }
-        } catch (_: Throwable) {
-            // Reflection unavailable on this Android version: the
-            // drawable keeps its light colour rather than crashing.
         }
     }
 }

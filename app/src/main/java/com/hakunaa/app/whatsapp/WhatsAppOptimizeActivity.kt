@@ -32,6 +32,7 @@ import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.hakunaa.app.R
+import com.hakunaa.app.core.AppTheme
 import com.hakunaa.app.core.CacheManager
 import com.hakunaa.app.core.FileUtils
 import com.hakunaa.app.core.MediaStoreSaver
@@ -184,6 +185,30 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
      *  completion callback checks it first (H15). */
     private fun isAlive(): Boolean = !isDestroyed && !isFinishing
 
+    /** Dark: the layout cards (Video/Image/PDF pick, WhatsApp
+     *  limits, details, file, result) are hard-coded white
+     *  (#FFFFFF) while their titles are night-aware white —
+     *  white-on-white in Dark. Set every card surface (and the
+     *  header / bottom bar, white in Light) through AppTheme at
+     *  creation: Light = exact white, Dark = sampled surface.
+     *  Icon tiles / target chip / warning already use
+     *  night-aware @color values, so they are left alone. */
+    private fun themeCardSurfaces() {
+        fun walk(view: View) {
+            if (view is MaterialCardView) {
+                view.setCardBackgroundColor(AppTheme.bg(Color.WHITE))
+            }
+            if (view is ViewGroup) {
+                for (i in 0 until view.childCount) walk(view.getChildAt(i))
+            }
+        }
+        walk(findViewById(android.R.id.content))
+        findViewById<View>(R.id.toolbar)
+            .setBackgroundColor(AppTheme.bg(Color.WHITE))
+        findViewById<View>(R.id.detailBottomBar)
+            .setBackgroundColor(AppTheme.bg(Color.WHITE))
+    }
+
     /** Pick screen: pick cards + limits; header shows X (closes).
      *  v0.1.256: the fixed bottom bar hides with the detail screen. */
     private fun showPickScreen() {
@@ -220,6 +245,7 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_whatsapp_optimize)
+        themeCardSurfaces()
         // Status bar (v0.1.97): keep it visible, no overlap.
         StatusBar.setup(this, true)
         // v0.1.271: MaterialToolbar header (PdfExport style).

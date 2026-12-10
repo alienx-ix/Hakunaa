@@ -1,7 +1,6 @@
 package com.hakunaa.app
 
 import android.app.ActivityOptions
-import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
@@ -118,7 +117,7 @@ class MainActivity : AppCompatActivity() {
         root.clipToPadding = false
         val shell = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(com.hakunaa.app.core.AppTheme.page(Color.WHITE))
             clipChildren = false
             clipToPadding = false
             layoutParams = FrameLayout.LayoutParams(
@@ -249,7 +248,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun pageScroll(content: LinearLayout): ScrollView = ScrollView(this).apply {
-        setBackgroundColor(Color.WHITE)
+        setBackgroundColor(com.hakunaa.app.core.AppTheme.page(Color.WHITE))
         isFillViewport = true
         // No visible scrollbar bar on Main UI pages (user correction).
         isVerticalScrollBarEnabled = false
@@ -685,7 +684,7 @@ class MainActivity : AppCompatActivity() {
         for ((index, tool) in matches.withIndex()) {
             if (index > 0) {
                 searchResults.addView(View(this).apply {
-                    setBackgroundColor(Color.parseColor("#EEF2F7"))
+                    setBackgroundColor(com.hakunaa.app.core.AppTheme.border(Color.parseColor("#EEF2F7")))
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, dp(1)
                     ).apply { marginStart = dp(66); marginEnd = dp(10) }
@@ -1069,7 +1068,7 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(22) }
         }
-        lateinit var dialog: AlertDialog
+        lateinit var dialog: androidx.appcompat.app.AlertDialog
         fun dialogButton(label: String, bg: Int, fg: Int, stroke: Int?, action: () -> Unit) =
             textView(label, 15f, fg, bold = true).apply {
                 gravity = Gravity.CENTER
@@ -1525,7 +1524,7 @@ class MainActivity : AppCompatActivity() {
         for ((index, row) in rows.withIndex()) {
             if (index > 0) {
                 rowsCol.addView(View(this).apply {
-                    setBackgroundColor(Color.parseColor("#E8ECF2"))
+                    setBackgroundColor(com.hakunaa.app.core.AppTheme.border(Color.parseColor("#E8ECF2")))
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, dp(1)
                     ).apply { marginStart = dp(76); marginEnd = dp(16) }

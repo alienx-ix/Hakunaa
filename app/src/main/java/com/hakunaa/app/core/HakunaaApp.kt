@@ -3,6 +3,7 @@ package com.hakunaa.app.core
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Build
 import com.hakunaa.app.CrashReportActivity
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
@@ -31,6 +32,15 @@ class HakunaaApp : Application() {
         install(this)
         // Dark Mode: night mode + colour-remap walker (colour only).
         AppTheme.install(this)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // System Dark on/off while running (Theme = System):
+        // keep the source-colour state in sync before activities
+        // rebuild; AppTheme's resume check catches any screen
+        // built under the old state.
+        AppTheme.refresh(this)
     }
 
     companion object {

@@ -20,6 +20,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.hakunaa.app.R
+import com.hakunaa.app.core.AppTheme
 import com.hakunaa.app.files.FilesActivity
 import com.hakunaa.app.image.ImageCompressActivity
 import com.hakunaa.app.image.ImageIconView
@@ -55,13 +56,25 @@ const val EXTRA_OPEN_TOOL = "hakunaa_open_tool"
 const val EXTRA_MAIN_TAB = "hakunaa_main_tab"
 
 object MainColors {
-    val text = Color.parseColor("#111827") // hakunaa_text, app original
-    val secondary = Color.parseColor("#5B6472")
-    val grey = Color.parseColor("#5B6472") // hakunaa_text_secondary
-    val border = Color.parseColor("#D9DEE6") // hakunaa_outline
-    val searchBg = Color.parseColor("#EEF2F7")
-    val activePill = Color.parseColor("#DCE9FD")
-    val blue = Color.parseColor("#0B57D0")
+    // Theme-aware at read time (Dark Mode fix): Light returns the
+    // exact original values; Dark returns the sampled Old UI Dark
+    // equivalents. Getters, not vals, so a recreated screen after
+    // a theme switch can never read a stale light colour.
+    val text: Int get() = AppTheme.pick(Color.parseColor("#111827"), AppTheme.TEXT)
+    val secondary: Int get() = AppTheme.pick(Color.parseColor("#5B6472"), AppTheme.SECONDARY)
+    val grey: Int get() = AppTheme.pick(Color.parseColor("#5B6472"), AppTheme.SECONDARY)
+    val border: Int get() = AppTheme.pick(Color.parseColor("#D9DEE6"), AppTheme.BORDER)
+    val searchBg: Int get() = AppTheme.pick(
+        Color.parseColor("#EEF2F7"), Color.parseColor("#1C232E")
+    )
+    // Active nav pill: dark blue-grey in Dark, with the white
+    // active glyph/label on top (was white pill + invisible icon).
+    val activePill: Int get() = AppTheme.pick(
+        Color.parseColor("#DCE9FD"), Color.parseColor("#1D3A5F")
+    )
+    val blue: Int get() = AppTheme.pick(
+        Color.parseColor("#0B57D0"), Color.parseColor("#71A4F4")
+    )
     val sky = Color.parseColor("#03A9F4")
     val star = Color.parseColor("#F59E0B")
 }
@@ -74,18 +87,18 @@ fun roundedBg(fill: Int, radiusDp: Float, ctx: Context, stroke: Int? = null): Gr
     GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
         cornerRadius = ctx.dpF(radiusDp)
-        setColor(fill)
-        if (stroke != null) setStroke(ctx.dp(1), stroke)
+        setColor(AppTheme.bg(fill))
+        if (stroke != null) setStroke(ctx.dp(1), AppTheme.border(stroke))
     }
 
 fun ovalBg(fill: Int, strokeColor: Int? = null, strokeDp: Int = 0, ctx: Context? = null): GradientDrawable =
     GradientDrawable().apply {
         shape = GradientDrawable.OVAL
-        setColor(fill)
+        setColor(AppTheme.bg(fill))
         // Optional ring (raised Scanner circle: white ring separates
         // it from the nav hairline / content it overlaps).
         if (strokeColor != null && strokeDp > 0 && ctx != null) {
-            setStroke(ctx.dp(strokeDp), strokeColor)
+            setStroke(ctx.dp(strokeDp), AppTheme.border(strokeColor))
         }
     }
 
@@ -125,7 +138,7 @@ fun Context.textView(
 ): TextView = TextView(this).apply {
     this.text = text
     textSize = sizeSp
-    setTextColor(color)
+    setTextColor(AppTheme.text(color))
     typeface = Typeface.create(
         "sans-serif", if (bold) Typeface.BOLD else Typeface.NORMAL
     )
@@ -135,7 +148,7 @@ fun Context.textView(
 
 fun Context.iconView(res: Int, tint: Int, sizeDp: Int): ImageView = ImageView(this).apply {
     setImageResource(res)
-    imageTintList = ColorStateList.valueOf(tint)
+    imageTintList = ColorStateList.valueOf(AppTheme.tint(tint))
     scaleType = ImageView.ScaleType.FIT_CENTER
     layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
 }
@@ -894,7 +907,7 @@ fun Context.buildMainBottomNav(
     }
 
     val nav = FrameLayout(this).apply {
-        setBackgroundColor(Color.WHITE)
+        setBackgroundColor(AppTheme.pick(Color.WHITE, AppTheme.SURFACE))
         clipChildren = false
         clipToPadding = false
         layoutParams = LinearLayout.LayoutParams(
@@ -903,7 +916,7 @@ fun Context.buildMainBottomNav(
     }
     // Hairline top border.
     nav.addView(View(this).apply {
-        setBackgroundColor(Color.parseColor("#E8ECF2"))
+        setBackgroundColor(AppTheme.border(Color.parseColor("#E8ECF2")))
         layoutParams = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(1), Gravity.TOP
         )
@@ -931,7 +944,7 @@ fun Context.buildMainBottomNav(
             val icon = views.first.getChildAt(0) as? ImageView
             // Glyph never changes (always filled) — only tint.
             icon?.imageTintList = ColorStateList.valueOf(
-                if (isActive) MainColors.text else MainColors.grey
+                AppTheme.tint(if (isActive) MainColors.text else MainColors.grey)
             )
             views.second.setTextColor(if (isActive) MainColors.text else MainColors.grey)
             views.second.typeface =

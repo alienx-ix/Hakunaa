@@ -27,6 +27,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
 import com.hakunaa.app.R
+import com.hakunaa.app.core.AppTheme
 import com.hakunaa.app.core.CacheManager
 import com.hakunaa.app.core.FileUtils
 import com.hakunaa.app.core.MediaStoreSaver
@@ -78,10 +79,14 @@ import java.util.Locale
  */
 class FilesActivity : AppCompatActivity() {
 
-    private val purple = 0xFF7B1FA2.toInt()
-    private val purpleLight = 0xFFF3E5F5.toInt()
-    private val pageBg = 0xFFF8F9FA.toInt()
-    private val chipGrey = 0xFFF1F3F4.toInt()
+    // Theme-aware at creation (Light = exact original, Dark =
+    // sampled equivalent): getters, so every use below — page,
+    // storage card, tab track, selected tab/chip, bar fill,
+    // timer tile, video type tile — picks the current theme.
+    private val purple: Int get() = AppTheme.bg(0xFF7B1FA2.toInt())
+    private val purpleLight: Int get() = AppTheme.bg(0xFFF3E5F5.toInt())
+    private val pageBg: Int get() = AppTheme.page(0xFFF8F9FA.toInt())
+    private val chipGrey: Int get() = AppTheme.bg(0xFFF1F3F4.toInt())
 
     private lateinit var tabContainer: LinearLayout
     private lateinit var tabFiles: TextView
@@ -274,7 +279,7 @@ class FilesActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(3).toFloat()
-                setColor(0xFFE1BEE7.toInt())
+                setColor(AppTheme.bg(0xFFE1BEE7.toInt()))
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(6)
@@ -421,7 +426,7 @@ class FilesActivity : AppCompatActivity() {
             cornerRadius = dp(24).toFloat()
             if (selected) setColor(purple) else setColor(Color.TRANSPARENT)
         }
-        setTextColor(if (selected) Color.WHITE else getColor(R.color.hakunaa_text))
+        setTextColor(if (selected) AppTheme.text(Color.WHITE) else getColor(R.color.hakunaa_text))
     }
 
     private fun showTab(cache: Boolean) {
@@ -507,11 +512,11 @@ class FilesActivity : AppCompatActivity() {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(20).toFloat()
                     if (selected) setColor(purple) else {
-                        setColor(Color.WHITE)
-                        setStroke(dp(1), 0xFFCFD8DC.toInt())
+                        setColor(AppTheme.bg(Color.WHITE))
+                        setStroke(dp(1), AppTheme.border(0xFFCFD8DC.toInt()))
                     }
                 }
-                setTextColor(if (selected) Color.WHITE else getColor(R.color.hakunaa_text))
+                setTextColor(if (selected) AppTheme.text(Color.WHITE) else getColor(R.color.hakunaa_text))
                 setOnClickListener {
                     filesFilter = label
                     rebuildChips()
@@ -602,7 +607,7 @@ class FilesActivity : AppCompatActivity() {
         val bg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(10).toFloat()
-            setColor(color)
+            setColor(AppTheme.bg(color))
         }
         val params = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
@@ -611,7 +616,7 @@ class FilesActivity : AppCompatActivity() {
         return if (mime.startsWith("audio/")) {
             ImageView(this).apply {
                 setImageResource(R.drawable.ic_audio)
-                setColorFilter(Color.WHITE)
+                setColorFilter(AppTheme.tint(Color.WHITE))
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 setPadding(dp(14), dp(14), dp(14), dp(14))
                 background = bg
@@ -620,7 +625,7 @@ class FilesActivity : AppCompatActivity() {
         } else if (mime == "application/pdf") {
             ImageView(this).apply {
                 setImageResource(R.drawable.ic_pdf_logo)
-                setColorFilter(Color.WHITE)
+                setColorFilter(AppTheme.tint(Color.WHITE))
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 setPadding(dp(14), dp(14), dp(14), dp(14))
                 background = bg
@@ -633,7 +638,7 @@ class FilesActivity : AppCompatActivity() {
                 textSize = 18f
                 setTypeface(null, Typeface.BOLD)
                 gravity = Gravity.CENTER
-                setTextColor(Color.WHITE)
+                setTextColor(AppTheme.text(Color.WHITE))
                 background = bg
                 layoutParams = params
             }
@@ -648,8 +653,8 @@ class FilesActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(14).toFloat()
-                setColor(Color.WHITE)
-                setStroke(dp(1), 0xFFE0E0E0.toInt())
+                setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), AppTheme.border(0xFFE0E0E0.toInt()))
             }
             setPadding(dp(12), dp(12), dp(12), dp(12))
             layoutParams = LinearLayout.LayoutParams(
@@ -670,7 +675,7 @@ class FilesActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(10).toFloat()
-                setColor(0xFFE0E0E0.toInt())
+                setColor(AppTheme.bg(0xFFE0E0E0.toInt()))
             }
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -980,6 +985,8 @@ class FilesActivity : AppCompatActivity() {
         val base = f.name.substringBeforeLast('.', f.name)
         val ext = f.name.substringAfterLast('.', "")
         val input = android.widget.EditText(this).apply {
+            setTextColor(getColor(R.color.hakunaa_text))
+            setHintTextColor(getColor(R.color.hakunaa_text_secondary))
             setText(base)
             setSelection(text.length)
             inputType = android.text.InputType.TYPE_CLASS_TEXT
@@ -1127,8 +1134,8 @@ class FilesActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(14).toFloat()
-                setColor(Color.WHITE)
-                setStroke(dp(1), 0xFFE0E0E0.toInt())
+                setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), AppTheme.border(0xFFE0E0E0.toInt()))
             }
             setPadding(dp(12), dp(12), dp(12), dp(12))
             layoutParams = LinearLayout.LayoutParams(
@@ -1142,7 +1149,7 @@ class FilesActivity : AppCompatActivity() {
         // by the trash icon (ic_delete, white on purple).
         timerCard.addView(ImageView(this).apply {
             setImageResource(R.drawable.ic_delete)
-            setColorFilter(Color.WHITE)
+            setColorFilter(AppTheme.tint(Color.WHITE))
             scaleType = ImageView.ScaleType.FIT_CENTER
             setPadding(dp(12), dp(12), dp(12), dp(12))
             background = GradientDrawable().apply {
@@ -1297,8 +1304,8 @@ class FilesActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(14).toFloat()
-                setColor(Color.WHITE)
-                setStroke(dp(1), 0xFFE0E0E0.toInt())
+                setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), AppTheme.border(0xFFE0E0E0.toInt()))
             }
             setPadding(dp(12), dp(12), dp(12), dp(12))
             layoutParams = LinearLayout.LayoutParams(
@@ -1317,7 +1324,7 @@ class FilesActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(10).toFloat()
-                setColor(0xFFE0E0E0.toInt())
+                setColor(AppTheme.bg(0xFFE0E0E0.toInt()))
             }
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -1442,6 +1449,8 @@ class FilesActivity : AppCompatActivity() {
         val base = entry.file.nameWithoutExtension
         val ext = entry.file.name.substringAfterLast('.', "")
         val input = android.widget.EditText(this).apply {
+            setTextColor(getColor(R.color.hakunaa_text))
+            setHintTextColor(getColor(R.color.hakunaa_text_secondary))
             setText(base)
             setSelection(text.length)
             inputType = android.text.InputType.TYPE_CLASS_TEXT

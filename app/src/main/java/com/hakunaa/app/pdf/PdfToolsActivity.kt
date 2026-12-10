@@ -42,6 +42,7 @@ import androidx.recyclerview.widget.RecyclerView
 import java.util.Collections
 import com.google.android.material.button.MaterialButton
 import com.hakunaa.app.R
+import com.hakunaa.app.core.AppTheme
 import com.hakunaa.app.core.CacheManager
 import com.hakunaa.app.core.FileUtils
 import com.hakunaa.app.core.MediaStoreSaver
@@ -260,8 +261,15 @@ class PdfToolsActivity : AppCompatActivity() {
         // Status bar (v0.1.97): keep it visible, no overlap.
         // Must be called AFTER setContentView (v0.1.133).
         StatusBar.setup(this, true)
-        findViewById<com.google.android.material.appbar.MaterialToolbar>(R.id.toolbar)
-            .setNavigationOnClickListener { finish() }
+        findViewById<com.google.android.material.appbar.MaterialToolbar>(R.id.toolbar).apply {
+            // Dark Mode: header bg/title already @color/hakunaa_*
+            // (values-night aware); the back-arrow drawable tint
+            // is hardcoded dark, so re-tint it for Dark.
+            setBackgroundColor(getColor(R.color.hakunaa_surface))
+            setTitleTextColor(getColor(R.color.hakunaa_text))
+            navigationIcon?.mutate()?.setTint(AppTheme.tint(0xFF111827.toInt()))
+            setNavigationOnClickListener { finish() }
+        }
 
         buildMenu()
 
@@ -380,7 +388,7 @@ class PdfToolsActivity : AppCompatActivity() {
                 if (filled) {
                     setColor(getColor(R.color.hakunaa_blue))
                 } else {
-                    setColor(Color.WHITE)
+                    setColor(AppTheme.bg(Color.WHITE))
                     setStroke(dp(1), getColor(R.color.hakunaa_blue))
                 }
             }
@@ -395,8 +403,8 @@ class PdfToolsActivity : AppCompatActivity() {
         return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(10).toFloat()
-            setColor(Color.WHITE)
-            setStroke(dp(1), Color.parseColor("#CFD8DC"))
+            setColor(AppTheme.bg(Color.WHITE))
+            setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
         }
     }
     // ------------------------------------------------------------------
@@ -569,7 +577,7 @@ class PdfToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 20f * resources.displayMetrics.density
-                setColor(Color.WHITE)
+                setColor(AppTheme.bg(Color.WHITE))
             }
             setPadding(dp(20), dp(20), dp(20), dp(20))
             layoutParams = LinearLayout.LayoutParams(
@@ -589,7 +597,7 @@ class PdfToolsActivity : AppCompatActivity() {
             setTextColor(getColor(R.color.hakunaa_blue))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(0xFFF5F8FF.toInt())
+                setColor(AppTheme.bg(0xFFF5F8FF.toInt()))
             }
             layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
         }
@@ -669,7 +677,7 @@ class PdfToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 12f * resources.displayMetrics.density
-                setColor(Color.parseColor("#F1F3F4"))
+                setColor(AppTheme.bg(Color.parseColor("#F1F3F4")))
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(170)
@@ -1098,14 +1106,14 @@ class PdfToolsActivity : AppCompatActivity() {
                     // v0.1.174: PDF <-> Image UI colours interchanged
                     // (user 2026-11-24) — PDF takes Image's blue.
                     // Icons untouched.
-                    setColor(0xFFF5F8FF.toInt())
-                    setStroke((2 * density).toInt(), Color.parseColor("#1E88E5"))
+                    setColor(AppTheme.bg(0xFFF5F8FF.toInt()))
+                    setStroke((2 * density).toInt(), AppTheme.border(Color.parseColor("#1E88E5")))
                 } else {
                     // v0.1.152, Fix #11: grid cards get the same
                     // excellent outline as the featured cards —
                     // clean white + 2dp blue border, professional.
-                    setColor(Color.WHITE)
-                    setStroke((2 * density).toInt(), Color.parseColor("#1E88E5"))
+                    setColor(AppTheme.bg(Color.WHITE))
+                    setStroke((2 * density).toInt(), AppTheme.border(Color.parseColor("#1E88E5")))
                 }
             }
             val params = LinearLayout.LayoutParams(
@@ -1193,7 +1201,7 @@ class PdfToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 20f * resources.displayMetrics.density
-                setColor(Color.WHITE)
+                setColor(AppTheme.bg(Color.WHITE))
             }
             // v0.1.152, Fix #12: roomier padding for a premium feel.
             setPadding(dp(24), dp(24), dp(24), dp(24))
@@ -1215,7 +1223,7 @@ class PdfToolsActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(0xFFF5F8FF.toInt())
+                setColor(AppTheme.bg(0xFFF5F8FF.toInt()))
             }
             layoutParams = LinearLayout.LayoutParams(dp(76), dp(76)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
@@ -1312,7 +1320,7 @@ class PdfToolsActivity : AppCompatActivity() {
 
     /** Teal outline button (white fill, teal text) — secondary action. */
     private fun styleOutlineButton(btn: MaterialButton) {
-        btn.backgroundTintList = ColorStateList.valueOf(Color.WHITE)
+        btn.backgroundTintList = ColorStateList.valueOf(AppTheme.bg(Color.WHITE))
         btn.setTextColor(getColor(R.color.hakunaa_blue))
         btn.strokeColor = ColorStateList.valueOf(getColor(R.color.hakunaa_blue))
         btn.strokeWidth = dp(1)
@@ -1447,7 +1455,7 @@ class PdfToolsActivity : AppCompatActivity() {
             scaleType = ImageView.ScaleType.FIT_CENTER
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                setColor(Color.parseColor("#F1F3F4"))
+                setColor(AppTheme.bg(Color.parseColor("#F1F3F4")))
                 cornerRadius = 12f * density
             }
         }
@@ -2006,8 +2014,8 @@ class PdfToolsActivity : AppCompatActivity() {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = 12f * density
-                    setColor(Color.WHITE)
-                    setStroke((1 * density).toInt(), Color.parseColor("#CFD8DC"))
+                    setColor(AppTheme.bg(Color.WHITE))
+                    setStroke((1 * density).toInt(), AppTheme.border(Color.parseColor("#CFD8DC")))
                 }
                 layoutParams = RecyclerView.LayoutParams(
                     RecyclerView.LayoutParams.MATCH_PARENT,
@@ -2027,7 +2035,7 @@ class PdfToolsActivity : AppCompatActivity() {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = 8f * density
-                    setColor(Color.parseColor("#F1F3F4"))
+                    setColor(AppTheme.bg(Color.parseColor("#F1F3F4")))
                 }
                 layoutParams = LinearLayout.LayoutParams(dp(44), dp(60)).apply {
                     marginEnd = dp(10)
@@ -2210,7 +2218,7 @@ class PdfToolsActivity : AppCompatActivity() {
                     background = GradientDrawable().apply {
                         shape = GradientDrawable.RECTANGLE
                         cornerRadius = 12f * density
-                        setColor(Color.parseColor("#F5F8FF"))
+                        setColor(AppTheme.bg(Color.parseColor("#F5F8FF")))
                         setStroke((1 * density).toInt(), getColor(R.color.hakunaa_blue))
                     }
                     layoutParams = LinearLayout.LayoutParams(
@@ -2254,7 +2262,7 @@ class PdfToolsActivity : AppCompatActivity() {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = 12f * density
-                    setColor(Color.parseColor("#F1F3F4"))
+                    setColor(AppTheme.bg(Color.parseColor("#F1F3F4")))
                 }
                 clipToOutline = true
                 layoutParams = FrameLayout.LayoutParams(
@@ -2274,10 +2282,10 @@ class PdfToolsActivity : AppCompatActivity() {
                 setTextColor(Color.WHITE)
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(
+                    setColor(AppTheme.bg(
                         if (deleteMode) Color.parseColor("#E53935")
                         else getColor(R.color.hakunaa_blue)
-                    )
+                    ))
                 }
                 layoutParams = FrameLayout.LayoutParams(
                     (26 * density).toInt(), (26 * density).toInt()
@@ -2313,11 +2321,13 @@ class PdfToolsActivity : AppCompatActivity() {
                 cornerRadius = 12f * holder.root.resources.displayMetrics.density
                 setColor(Color.TRANSPARENT)
                 if (isSel) {
+                    // v0.1.198 Fix 1: red border in Delete Pages.
                     setStroke(
                         (2 * holder.root.resources.displayMetrics.density).toInt(),
-                        // v0.1.198 Fix 1: red border in Delete Pages.
-                        if (deleteMode) Color.parseColor("#E53935")
-                        else getColor(R.color.hakunaa_blue)
+                        AppTheme.border(
+                            if (deleteMode) Color.parseColor("#E53935")
+                            else getColor(R.color.hakunaa_blue)
+                        )
                     )
                 }
             }
@@ -2470,7 +2480,7 @@ class PdfToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 12f * resources.displayMetrics.density
-                setColor(Color.parseColor("#F1F3F4"))
+                setColor(AppTheme.bg(Color.parseColor("#F1F3F4")))
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(170)
@@ -2630,8 +2640,8 @@ class PdfToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 12f * density
-                setColor(Color.WHITE)
-                setStroke((1 * density).toInt(), Color.parseColor("#CFD8DC"))
+                setColor(AppTheme.bg(Color.WHITE))
+                setStroke((1 * density).toInt(), AppTheme.border(Color.parseColor("#CFD8DC")))
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -2693,11 +2703,11 @@ class PdfToolsActivity : AppCompatActivity() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 12f * density
                 if (selected) {
-                    setColor(0xFFF5F8FF.toInt())
+                    setColor(AppTheme.bg(0xFFF5F8FF.toInt()))
                     setStroke((2 * density).toInt(), getColor(R.color.hakunaa_blue))
                 } else {
-                    setColor(Color.WHITE)
-                    setStroke((1 * density).toInt(), Color.parseColor("#CFD8DC"))
+                    setColor(AppTheme.bg(Color.WHITE))
+                    setStroke((1 * density).toInt(), AppTheme.border(Color.parseColor("#CFD8DC")))
                 }
             }
             val check = row.getChildAt(2) as TextView
@@ -2917,7 +2927,7 @@ class PdfToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 12f * resources.displayMetrics.density
-                setColor(Color.parseColor("#F1F3F4"))
+                setColor(AppTheme.bg(Color.parseColor("#F1F3F4")))
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(170)
@@ -2967,8 +2977,8 @@ class PdfToolsActivity : AppCompatActivity() {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = 12f * resources.displayMetrics.density
-                    setColor(Color.WHITE)
-                    setStroke((1 * resources.displayMetrics.density).toInt(), Color.parseColor("#CFD8DC"))
+                    setColor(AppTheme.bg(Color.WHITE))
+                    setStroke((1 * resources.displayMetrics.density).toInt(), AppTheme.border(Color.parseColor("#CFD8DC")))
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -3095,11 +3105,11 @@ class PdfToolsActivity : AppCompatActivity() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 12f * density
                 if (isSel) {
-                    setColor(0xFFF5F8FF.toInt())
+                    setColor(AppTheme.bg(0xFFF5F8FF.toInt()))
                     setStroke((2 * density).toInt(), getColor(R.color.hakunaa_blue))
                 } else {
-                    setColor(Color.WHITE)
-                    setStroke((1 * density).toInt(), Color.parseColor("#CFD8DC"))
+                    setColor(AppTheme.bg(Color.WHITE))
+                    setStroke((1 * density).toInt(), AppTheme.border(Color.parseColor("#CFD8DC")))
                 }
             }
             inputs[i].visibility = if (isSel) View.VISIBLE else View.GONE
@@ -3317,7 +3327,7 @@ class PdfToolsActivity : AppCompatActivity() {
             val warnLine = TextView(this).apply {
                 text = warning
                 textSize = 13f
-                setTextColor(Color.parseColor("#B45309"))
+                setTextColor(AppTheme.text(Color.parseColor("#B45309")))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = dp(4) }
@@ -3406,11 +3416,11 @@ class PdfToolsActivity : AppCompatActivity() {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = 12f * density
             if (selected) {
-                setColor(0xFFF5F8FF.toInt())
+                setColor(AppTheme.bg(0xFFF5F8FF.toInt()))
                 setStroke((2 * density).toInt(), getColor(R.color.hakunaa_blue))
             } else {
-                setColor(Color.WHITE)
-                setStroke((1 * density).toInt(), Color.parseColor("#CFD8DC"))
+                setColor(AppTheme.bg(Color.WHITE))
+                setStroke((1 * density).toInt(), AppTheme.border(Color.parseColor("#CFD8DC")))
             }
         }
         (row.getChildAt(2) as? TextView)?.visibility =
@@ -3425,8 +3435,8 @@ class PdfToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 12f * density
-                setColor(Color.WHITE)
-                setStroke((1 * density).toInt(), Color.parseColor("#CFD8DC"))
+                setColor(AppTheme.bg(Color.WHITE))
+                setStroke((1 * density).toInt(), AppTheme.border(Color.parseColor("#CFD8DC")))
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -3658,7 +3668,7 @@ class PdfToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 12f * resources.displayMetrics.density
-                setColor(Color.parseColor("#F1F3F4"))
+                setColor(AppTheme.bg(Color.parseColor("#F1F3F4")))
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(170)
@@ -3863,7 +3873,7 @@ class PdfToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 12f * resources.displayMetrics.density
-                setColor(0xFFF5F8FF.toInt())
+                setColor(AppTheme.bg(0xFFF5F8FF.toInt()))
                 setStroke(dp(1), getColor(R.color.hakunaa_blue))
             }
             layoutParams = LinearLayout.LayoutParams(
@@ -4002,7 +4012,7 @@ class PdfToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 14f * resources.displayMetrics.density
-                setColor(Color.parseColor("#F1F3F4"))
+                setColor(AppTheme.bg(Color.parseColor("#F1F3F4")))
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
@@ -4280,7 +4290,7 @@ class PdfToolsActivity : AppCompatActivity() {
                     background = GradientDrawable().apply {
                         shape = GradientDrawable.RECTANGLE
                         cornerRadius = dp(12).toFloat()
-                        setColor(Color.parseColor("#F1F3F4"))
+                        setColor(AppTheme.bg(Color.parseColor("#F1F3F4")))
                     }
                     layoutParams = RecyclerView.LayoutParams(
                         RecyclerView.LayoutParams.MATCH_PARENT,
@@ -4336,8 +4346,8 @@ class PdfToolsActivity : AppCompatActivity() {
                         background = GradientDrawable().apply {
                             shape = GradientDrawable.RECTANGLE
                             cornerRadius = 10f * resources.displayMetrics.density
-                            setColor(Color.WHITE)
-                            setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                            setColor(AppTheme.bg(Color.WHITE))
+                            setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
                         }
                         layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f)
                         isClickable = true
@@ -4570,7 +4580,7 @@ class PdfToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 12f * resources.displayMetrics.density
-                setColor(Color.parseColor("#F1F3F4"))
+                setColor(AppTheme.bg(Color.parseColor("#F1F3F4")))
             }
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -4859,7 +4869,7 @@ class PdfToolsActivity : AppCompatActivity() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 12f * resources.displayMetrics.density
                 setColor(Color.WHITE)
-                setStroke(dp(1), Color.parseColor("#E2E8F0"))
+                setStroke(dp(1), AppTheme.border(Color.parseColor("#E2E8F0")))
             }
             layoutParams = LinearLayout.LayoutParams(
                 dp(paperW), dp(paperH)
@@ -5145,7 +5155,7 @@ class PdfToolsActivity : AppCompatActivity() {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(10).toFloat()
                     if (item.selected) setStroke(dp(2), cell.context.getColor(R.color.hakunaa_blue))
-                    else setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                    else setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
                 }
                 cell.setOnClickListener {
                     item.selected = !item.selected
@@ -5499,7 +5509,7 @@ class PdfToolsActivity : AppCompatActivity() {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(10).toFloat()
                     if (item.selected) setStroke(dp(2), cell.context.getColor(R.color.hakunaa_blue))
-                    else setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                    else setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
                 }
                 cell.setOnClickListener {
                     item.selected = !item.selected
@@ -5684,7 +5694,7 @@ class PdfToolsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(12).toFloat()
-                setColor(0xFFF5F8FF.toInt())
+                setColor(AppTheme.bg(0xFFF5F8FF.toInt()))
                 setStroke(dp(1), getColor(R.color.hakunaa_blue))
             }
             setPadding(dp(14), dp(12), dp(14), dp(12))
@@ -5733,11 +5743,11 @@ class PdfToolsActivity : AppCompatActivity() {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(12).toFloat()
                     if (sel) {
-                        setColor(0xFFF5F8FF.toInt())
+                        setColor(AppTheme.bg(0xFFF5F8FF.toInt()))
                         setStroke(dp(2), getColor(R.color.hakunaa_blue))
                     } else {
-                        setColor(Color.WHITE)
-                        setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                        setColor(AppTheme.bg(Color.WHITE))
+                        setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
                     }
                 }
             }
@@ -6206,7 +6216,7 @@ class PdfToolsActivity : AppCompatActivity() {
             max = 2
             progress = 0
             progressTintList = ColorStateList.valueOf(getColor(R.color.hakunaa_blue))
-            progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#E3EAF2"))
+            progressBackgroundTintList = ColorStateList.valueOf(AppTheme.bg(Color.parseColor("#E3EAF2")))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(8)
             )
@@ -6250,9 +6260,9 @@ class PdfToolsActivity : AppCompatActivity() {
                 rowViews[i].background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = 12f * resources.displayMetrics.density
-                    setColor(Color.WHITE)
+                    setColor(AppTheme.bg(Color.WHITE))
                     if (sel) setStroke(dp(2), getColor(R.color.hakunaa_blue))
-                    else setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                    else setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
                 }
                 rowChecks[i].visibility = if (sel) View.VISIBLE else View.INVISIBLE
             }
@@ -6266,8 +6276,8 @@ class PdfToolsActivity : AppCompatActivity() {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = 12f * resources.displayMetrics.density
-                    setColor(Color.WHITE)
-                    setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                    setColor(AppTheme.bg(Color.WHITE))
+                    setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
@@ -6470,7 +6480,7 @@ private fun deletePagesPdf() {
             max = 2
             progress = 0
             progressTintList = ColorStateList.valueOf(getColor(R.color.hakunaa_blue))
-            progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#E3EAF2"))
+            progressBackgroundTintList = ColorStateList.valueOf(AppTheme.bg(Color.parseColor("#E3EAF2")))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(8)
             )
@@ -6514,9 +6524,9 @@ private fun deletePagesPdf() {
                 rowViews[i].background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = 12f * resources.displayMetrics.density
-                    setColor(Color.WHITE)
+                    setColor(AppTheme.bg(Color.WHITE))
                     if (sel) setStroke(dp(2), getColor(R.color.hakunaa_blue))
-                    else setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                    else setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
                 }
                 rowChecks[i].visibility = if (sel) View.VISIBLE else View.INVISIBLE
             }
@@ -6530,8 +6540,8 @@ private fun deletePagesPdf() {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = 12f * resources.displayMetrics.density
-                    setColor(Color.WHITE)
-                    setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                    setColor(AppTheme.bg(Color.WHITE))
+                    setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
@@ -6897,8 +6907,8 @@ private fun deletePagesPdf() {
                 if (selected) {
                     setColor(getColor(R.color.hakunaa_blue))
                 } else {
-                    setColor(Color.WHITE)
-                    setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                    setColor(AppTheme.bg(Color.WHITE))
+                    setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
                 }
             }
             setTextColor(if (selected) Color.WHITE else getColor(R.color.hakunaa_text))
@@ -6914,8 +6924,8 @@ private fun deletePagesPdf() {
             if (selected) {
                 setColor(getColor(R.color.hakunaa_blue))
             } else {
-                setColor(Color.WHITE)
-                setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
             }
         }
         chip.setTextColor(if (selected) Color.WHITE else getColor(R.color.hakunaa_text))
@@ -6982,7 +6992,7 @@ private fun deletePagesPdf() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 12f * resources.displayMetrics.density
-                setColor(Color.parseColor("#F1F3F4"))
+                setColor(AppTheme.bg(Color.parseColor("#F1F3F4")))
             }
             clipToOutline = true
             layoutParams = LinearLayout.LayoutParams(
@@ -7044,7 +7054,7 @@ private fun deletePagesPdf() {
                 this.text = text
                 textSize = 13f
                 setTypeface(null, android.graphics.Typeface.BOLD)
-                setTextColor(Color.parseColor("#78909C"))
+                setTextColor(AppTheme.text(Color.parseColor("#78909C")))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
@@ -7093,13 +7103,13 @@ private fun deletePagesPdf() {
                 inputType = InputType.TYPE_CLASS_NUMBER
                 textSize = 14f
                 setTextColor(getColor(R.color.hakunaa_text))
-                setHintTextColor(Color.parseColor("#90A4AE"))
+                setHintTextColor(AppTheme.text(Color.parseColor("#90A4AE")))
                 gravity = Gravity.CENTER
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(8).toFloat()
-                    setColor(Color.WHITE)
-                    setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                    setColor(AppTheme.bg(Color.WHITE))
+                    setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     0, dp(44), 1f
@@ -7122,8 +7132,8 @@ private fun deletePagesPdf() {
                     if (selected) {
                         setColor(getColor(R.color.hakunaa_blue))
                     } else {
-                        setColor(Color.WHITE)
-                        setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                        setColor(AppTheme.bg(Color.WHITE))
+                        setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
                     }
                 }
                 chip.setTextColor(if (selected) Color.WHITE else getColor(R.color.hakunaa_text))
@@ -7155,8 +7165,8 @@ private fun deletePagesPdf() {
                     if (selected) {
                         setColor(getColor(R.color.hakunaa_blue))
                     } else {
-                        setColor(Color.WHITE)
-                        setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                        setColor(AppTheme.bg(Color.WHITE))
+                        setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
                     }
                 }
                 chip.setTextColor(if (selected) Color.WHITE else getColor(R.color.hakunaa_text))
@@ -7187,8 +7197,8 @@ private fun deletePagesPdf() {
                     if (selected) {
                         setColor(getColor(R.color.hakunaa_blue))
                     } else {
-                        setColor(Color.WHITE)
-                        setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                        setColor(AppTheme.bg(Color.WHITE))
+                        setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
                     }
                 }
                 chip.setTextColor(if (selected) Color.WHITE else getColor(R.color.hakunaa_text))
@@ -7403,7 +7413,7 @@ private fun deletePagesPdf() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 12f * resources.displayMetrics.density
-                setColor(Color.parseColor("#F1F3F4"))
+                setColor(AppTheme.bg(Color.parseColor("#F1F3F4")))
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(100)
@@ -7446,7 +7456,7 @@ private fun deletePagesPdf() {
             max = 5
             progress = 0
             progressTintList = ColorStateList.valueOf(getColor(R.color.hakunaa_blue))
-            progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#E3EAF2"))
+            progressBackgroundTintList = ColorStateList.valueOf(AppTheme.bg(Color.parseColor("#E3EAF2")))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(8)
             )
@@ -7671,8 +7681,8 @@ private fun deletePagesPdf() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 12f * density
-                setColor(Color.WHITE)
-                setStroke((1 * density).toInt(), Color.parseColor("#CFD8DC"))
+                setColor(AppTheme.bg(Color.WHITE))
+                setStroke((1 * density).toInt(), AppTheme.border(Color.parseColor("#CFD8DC")))
             }
             // v0.1.154, Fix #29: height 0 + weight 1 — the 5 rows
             // share the results box height exactly, so nothing
@@ -7762,7 +7772,7 @@ private fun deletePagesPdf() {
         pill.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(8).toFloat()
-            setColor(bgColor)
+            setColor(AppTheme.bg(bgColor))
         }
         pill.visibility = View.VISIBLE
     }
@@ -7797,11 +7807,11 @@ private fun deletePagesPdf() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 12f * density
                 if (selected) {
-                    setColor(0xFFF5F8FF.toInt())
+                    setColor(AppTheme.bg(0xFFF5F8FF.toInt()))
                     setStroke((2 * density).toInt(), getColor(R.color.hakunaa_blue))
                 } else {
-                    setColor(Color.WHITE)
-                    setStroke((1 * density).toInt(), Color.parseColor("#CFD8DC"))
+                    setColor(AppTheme.bg(Color.WHITE))
+                    setStroke((1 * density).toInt(), AppTheme.border(Color.parseColor("#CFD8DC")))
                 }
             }
             // v0.1.194: check is child 3 now (left=0, tag=1, View pill=2).
@@ -7869,7 +7879,7 @@ private fun deletePagesPdf() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 20f * resources.displayMetrics.density
-                setColor(Color.WHITE)
+                setColor(AppTheme.bg(Color.WHITE))
             }
             setPadding(dp(20), dp(20), dp(20), dp(20))
             layoutParams = LinearLayout.LayoutParams(
@@ -8056,7 +8066,7 @@ private fun deletePagesPdf() {
                 if (selected) {
                     setColor(getColor(R.color.hakunaa_blue))
                 } else {
-                    setColor(Color.WHITE)
+                    setColor(AppTheme.bg(Color.WHITE))
                     setStroke(dp(1), getColor(R.color.hakunaa_blue))
                 }
             }
@@ -8324,7 +8334,7 @@ private fun deletePagesPdf() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 12f * resources.displayMetrics.density
-                setColor(Color.parseColor("#F1F3F4"))
+                setColor(AppTheme.bg(Color.parseColor("#F1F3F4")))
             }
         }
         stageOuter.addView(pageFrame)
@@ -8513,7 +8523,7 @@ private fun deletePagesPdf() {
                 setTextColor(Color.WHITE)
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(Color.parseColor("#D32F2F"))
+                    setColor(AppTheme.bg(Color.parseColor("#D32F2F")))
                 }
             }
             btn.layoutParams = FrameLayout.LayoutParams(dp(28), dp(28)).apply {
@@ -8880,7 +8890,7 @@ private fun deletePagesPdf() {
                 stripViews[i].background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = 8f * resources.displayMetrics.density
-                    setColor(Color.parseColor("#F1F3F4"))
+                    setColor(AppTheme.bg(Color.parseColor("#F1F3F4")))
                     if (i == signPageIndex) {
                         setStroke(dp(2), getColor(R.color.hakunaa_blue))
                     }
@@ -8965,7 +8975,7 @@ private fun deletePagesPdf() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 12f * resources.displayMetrics.density
                 setColor(Color.WHITE)
-                setStroke(dp(1), Color.parseColor("#CBD5E1"))
+                setStroke(dp(1), AppTheme.border(Color.parseColor("#CBD5E1")))
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
@@ -8980,7 +8990,7 @@ private fun deletePagesPdf() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(16).toFloat()
-                setColor(Color.parseColor("#F8F9FA"))
+                setColor(AppTheme.bg(Color.parseColor("#F8F9FA")))
             }
             setPadding(dp(16), dp(14), dp(16), dp(14))
             layoutParams = LinearLayout.LayoutParams(
@@ -9047,10 +9057,10 @@ private fun deletePagesPdf() {
                     // Button differ katanum"): tools are NOT width
                     // pills — soft grey fill, no outline, so they
                     // read as a different group.
-                    setColor(Color.parseColor("#E5E7EB"))
+                    setColor(AppTheme.bg(Color.parseColor("#E5E7EB")))
                 } else {
-                    setColor(Color.WHITE)
-                    setStroke(dp(1), Color.parseColor("#CFD8DC"))
+                    setColor(AppTheme.bg(Color.WHITE))
+                    setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
                 }
             }
             pill.setTextColor(if (active) Color.WHITE else getColor(R.color.hakunaa_text))
@@ -9177,7 +9187,7 @@ private fun deletePagesPdf() {
         controlsCard.addView(padRow)
         // v0.1.258 (redesign v6): divider above the bottom actions.
         controlsCard.addView(View(this).apply {
-            setBackgroundColor(Color.parseColor("#E2E8F0"))
+            setBackgroundColor(AppTheme.bg(Color.parseColor("#E2E8F0")))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(1)
             ).apply { topMargin = dp(14) }
@@ -9198,12 +9208,12 @@ private fun deletePagesPdf() {
             textSize = 15f
             setTypeface(null, android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#D32F2F"))
+            setTextColor(AppTheme.text(Color.parseColor("#D32F2F")))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(12).toFloat()
-                setColor(Color.WHITE)
-                setStroke(dp(2), Color.parseColor("#D32F2F"))
+                setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(2), AppTheme.border(Color.parseColor("#D32F2F")))
             }
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
                 marginEnd = dp(6)
