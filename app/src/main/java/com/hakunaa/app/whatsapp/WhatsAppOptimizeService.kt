@@ -14,8 +14,7 @@ import androidx.core.app.NotificationCompat
 /**
  * Foreground service for WhatsApp video optimize (v0.1.276, H-10):
  * WhatsAppOptimizeActivity.optimizeVideo runs VideoCompressor
- * .compressForWhatsApp — a plain FFmpeg ladder with up to 7 attempts
- * (CRF 28→33→38, then 720p/480p) and no service, wake lock or
+ * .compressForWhatsApp — a plain FFmpeg ladder with at most 3 attempts (WA-owned ladder in the Activity) and no service, wake lock or
  * notification. Background the app mid-encode of a large video and
  * Android may kill the process; the run dies with no result (the
  * only mitigation was W-M4's "Optimization was interrupted" message
@@ -126,11 +125,20 @@ class WhatsAppOptimizeService : Service() {
             this, 0, openIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val cancelIntent = Intent(this, WhatsAppOptimizeActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("wa_cancel", true)
+        }
+        val cancelPending = PendingIntent.getActivity(
+            this, 1, cancelIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle("Hakunaa — WhatsApp Optimize")
             .setContentText(text)
             .setContentIntent(pending)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancel", cancelPending)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .build()

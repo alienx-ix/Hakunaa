@@ -551,6 +551,22 @@
                         android:max="100"
                         android:progressTint="@color/whatsapp_green"
                         android:progressBackgroundTint="@color/hakunaa_progress_track" />
+
+                    <!-- Real Cancel, always reachable while optimizing. -->
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnCancel"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="44dp"
+                        android:layout_gravity="end"
+                        android:layout_marginTop="10dp"
+                        android:minHeight="0dp"
+                        android:text="Cancel"
+                        android:textColor="@color/whatsapp_green_dark"
+                        android:textSize="14sp"
+                        app:cornerRadius="22dp"
+                        app:strokeColor="@color/whatsapp_green_dark"
+                        app:strokeWidth="1dp" />
                 </LinearLayout>
 
                 <!-- Result card (CENTER of the screen): before/after
@@ -736,6 +752,20 @@
                     android:textSize="16sp"
                     app:cornerRadius="28dp" />
             </LinearLayout>
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnResultBack"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="10dp"
+                android:minHeight="0dp"
+                android:text="Back"
+                android:textColor="@color/whatsapp_green_dark"
+                android:textSize="15sp"
+                app:cornerRadius="24dp"
+                app:strokeColor="@color/whatsapp_green_dark"
+                app:strokeWidth="1dp" />
         </LinearLayout>
     </LinearLayout>
 </LinearLayout>

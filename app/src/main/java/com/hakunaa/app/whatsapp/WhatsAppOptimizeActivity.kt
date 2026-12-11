@@ -40,6 +40,11 @@ import com.hakunaa.app.image.ImageCompressor
 import com.hakunaa.app.pdf.PdfTools
 import com.hakunaa.app.video.ExoVideoView
 import com.hakunaa.app.video.VideoCompressor
+import com.arthenica.ffmpegkit.FFmpegKit
+import com.arthenica.ffmpegkit.FFmpegKitConfig
+import com.arthenica.ffmpegkit.FFprobeKit
+import com.arthenica.ffmpegkit.ReturnCode
+import com.arthenica.ffmpegkit.Statistics
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.rendering.PDFRenderer
 import java.io.File
@@ -111,6 +116,15 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
      *  optimizer keeps the first frame only (warned in UI). */
     private var pickedIsGif: Boolean = false
     private var optimizing = false
+    /** Generation of the current optimize run. Cancel / a new run
+     *  bumps it, so a late FFmpeg/thread callback from a cancelled
+     *  run can never paint a result or re-disable buttons. */
+    private var optimizeGeneration = 0
+    private var cancelRequested = false
+    /** FFmpeg session of the single WA video encode (cancel target). */
+    @Volatile private var waVideoSessionId: Long = 0L
+    /** Generation of the current pick copy (Back during reading). */
+    private var pickGeneration = 0
     /** A pick copy is running on a background thread. */
     private var readingPick = false
     /** A save is running on a background thread (double-tap guard). */
@@ -299,6 +313,8 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
             if (!optimizing && !readingPick) pickPdf.launch("application/pdf")
         }
         findViewById<View>(R.id.btnBack).setOnClickListener { handleBack() }
+        findViewById<View>(R.id.btnCancel).setOnClickListener { cancelOptimize() }
+        findViewById<View>(R.id.btnResultBack).setOnClickListener { handleBack() }
         findViewById<Button>(R.id.btnOptimize).setOnClickListener { if (!optimizing) startOptimize() }
         findViewById<Button>(R.id.btnSave).setOnClickListener { saveResult() }
         findViewById<Button>(R.id.btnShareWa).setOnClickListener { shareToWhatsApp() }
@@ -658,16 +674,20 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
             return
         }
         if (optimizing) {
-            // v0.1.260 (audit H22): Back DURING Optimize used
-            // to drop to the Pick screen while the run kept
-            // going — when it finished, showResult() updated
-            // views inside the HIDDEN detail screen, so the
-            // result was invisible / lost. There is no cancel,
-            // so stay on the Detail screen until it finishes.
-            toast("Optimizing — please wait")
+            // 2026-12-11 (Alien): Back during Optimize trapped the
+            // user ("can't come out") — there was NO cancel at all.
+            // Back / toolbar / bottom button now CANCEL the run
+            // for real (FFmpeg session cancelled, UI restored).
+            cancelOptimize()
             return
         }
         if (readingPick) {
+            // Cancel the pick copy: bump its generation so the
+            // late copy is deleted and never adopted, and free
+            // the pick cards immediately.
+            pickGeneration++
+            readingPick = false
+            hideProgress()
             showPickScreen()
             return
         }
@@ -680,6 +700,49 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
             return
         }
         if (showingDetail) showPickScreen() else finish()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        // Notification Cancel action lands here (singleTop).
+        if (intent.getBooleanExtra("wa_cancel", false)) cancelOptimize()
+    }
+
+    private fun isCurrentRun(gen: Int): Boolean =
+        gen == optimizeGeneration && !cancelRequested
+
+    /** Restore bottom-bar labels/state after a run ends any way. */
+    private fun restoreOptimizeButtons() {
+        findViewById<Button>(R.id.btnBack).apply {
+            text = "Back"; isEnabled = true
+        }
+        findViewById<Button>(R.id.btnOptimize).apply {
+            text = "Optimize for WhatsApp"; isEnabled = true
+        }
+    }
+
+    /** Real cancel (2026-12-11): kill the FFmpeg session, stop the
+     *  service, delete partials, restore the UI at once. Image/PDF
+     *  worker threads cannot be interrupted mid-call, so their
+     *  result is discarded by the generation guard instead — the
+     *  user is never trapped waiting for them. */
+    private fun cancelOptimize() {
+        if (!optimizing) return
+        cancelRequested = true
+        optimizeGeneration++
+        cancelWaVideoSession()
+        try { VideoCompressor.cancel() } catch (_: Throwable) { }
+        try { WhatsAppOptimizeService.stop(this) } catch (_: Throwable) { }
+        encodeOutFile?.let { try { it.delete() } catch (_: Throwable) { } }
+        unmarkEncodeOut()
+        optimizing = false
+        hideProgress()
+        findViewById<View>(R.id.layoutOptimizeBar).visibility = View.VISIBLE
+        findViewById<View>(R.id.resultButtons).visibility = View.GONE
+        restoreOptimizeButtons()
+        setStatus("Cancelled — tap Optimize for WhatsApp to try again.")
+        toast("Optimization cancelled")
     }
 
     /** "Result not saved yet?" confirm — themed to match this
@@ -824,6 +887,10 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         // on a config change, where the new instance never adopts
         // an in-progress encode output) cannot strip protection
         // from any file the new instance owns.
+        cancelRequested = true
+        optimizeGeneration++
+        cancelWaVideoSession()
+        try { VideoCompressor.cancel() } catch (_: Throwable) { }
         try {
             WhatsAppOptimizeService.stop(this)
         } catch (_: Throwable) {
@@ -909,6 +976,7 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         val name = FileUtils.fileName(contentResolver, uri)
         val ext = sourceExtension(uri, name, kind)
         readingPick = true
+        val pickGen = ++pickGeneration
         // Show the Detail screen at once with a "Reading file…"
         // state — the copy itself runs on a background thread,
         // so a large video no longer freezes the picker (M-F1
@@ -932,7 +1000,7 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         findViewById<View>(R.id.resultButtons).visibility = View.GONE
         findViewById<View>(R.id.layoutOptimizeBar).visibility = View.VISIBLE
         findViewById<Button>(R.id.btnOptimize).isEnabled = false
-        findViewById<View>(R.id.btnBack).isEnabled = false
+        findViewById<View>(R.id.btnBack).isEnabled = true
         findViewById<View>(R.id.layoutProgress).visibility = View.VISIBLE
         findViewById<ProgressBar>(R.id.progressBar).isIndeterminate = true
         findViewById<TextView>(R.id.tvProgressText).text = "Reading file…"
@@ -944,6 +1012,11 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
                 null
             }
             runOnUiThread {
+                if (pickGen != pickGeneration) {
+                    // Back cancelled this pick copy — drop it.
+                    file?.let { try { it.delete() } catch (_: Throwable) { } }
+                    return@runOnUiThread
+                }
                 readingPick = false
                 // 2026-12-06: the old code checked isAlive() FIRST
                 // and returned before the !showingDetail branch that
@@ -1154,24 +1227,34 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
     private fun startOptimize() {
         val file = pickedFile ?: return
         val kind = pickedKind ?: return
-        if (readingPick) return
+        if (readingPick || optimizing) return
         optimizing = true
-        findViewById<Button>(R.id.btnOptimize).isEnabled = false
-        findViewById<View>(R.id.btnBack).isEnabled = false
+        cancelRequested = false
+        val gen = ++optimizeGeneration
+        // Bottom bar stays LIVE during the run: Back becomes
+        // Cancel, Optimize shows the running state. (Before:
+        // both disabled + Back trapped = "buttons not working".)
+        findViewById<Button>(R.id.btnOptimize).apply {
+            isEnabled = false; text = "Optimizing…"
+        }
+        findViewById<Button>(R.id.btnBack).apply {
+            isEnabled = true; text = "Cancel"
+        }
+        findViewById<View>(R.id.layoutOptimizeBar).visibility = View.VISIBLE
+        findViewById<View>(R.id.resultButtons).visibility = View.GONE
         findViewById<View>(R.id.resultInfo).visibility = View.GONE
+        findViewById<View>(R.id.tvTarget).visibility = View.VISIBLE
+        findViewById<View>(R.id.tvStatus).visibility = View.VISIBLE
         findViewById<View>(R.id.layoutProgress).visibility = View.VISIBLE
         val progress = findViewById<ProgressBar>(R.id.progressBar)
-        // Indeterminate until the first real progress value arrives:
-        // some videos report no duration, so no progress values come
-        // at all — the bar must keep spinning instead of sitting at 0.
         progress.isIndeterminate = true
         progress.progress = 0
         findViewById<TextView>(R.id.tvProgressText).text = "Optimizing…"
-        setStatus("Optimizing…")
+        setStatus("Optimizing… tap Cancel anytime to stop.")
         when (kind) {
-            Kind.VIDEO -> optimizeVideo(file)
-            Kind.IMAGE -> optimizeImage(file)
-            Kind.PDF -> optimizePdf(file)
+            Kind.VIDEO -> optimizeVideo(file, gen)
+            Kind.IMAGE -> optimizeImage(file, gen)
+            Kind.PDF -> optimizePdf(file, gen)
         }
     }
 
@@ -1179,88 +1262,234 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         findViewById<View>(R.id.layoutProgress).visibility = View.GONE
     }
 
-    private fun updateProgress(p: Int) {
+    private fun updateProgress(p: Int, label: String = "Optimizing…") {
         if (!isAlive()) return
         val progress = findViewById<ProgressBar>(R.id.progressBar)
         progress.isIndeterminate = false
-        progress.progress = p
-        findViewById<TextView>(R.id.tvProgressText).text = "Optimizing… $p%"
+        progress.progress = p.coerceIn(0, 100)
+        findViewById<TextView>(R.id.tvProgressText).text = "$label ${p.coerceIn(0, 100)}%"
     }
 
-    private fun optimizeVideo(file: File) {
+    /** Kill the single WA video FFmpeg session, if one is running. */
+    private fun cancelWaVideoSession() {
+        val id = waVideoSessionId
+        if (id != 0L) {
+            try { FFmpegKit.cancel(id) } catch (_: Throwable) { }
+        }
+    }
+
+    /**
+     * WhatsApp video — SINGLE attempt only (Alien, 2026-12-11:
+     * "16 MB varala na, varatha kotu" — if it does not reach
+     * 16 MB, give whatever comes). No retry ladder, no looping
+     * progress: ONE encode whose video bitrate is calculated
+     * from the duration to aim at <=16 MB, then that result is
+     * shown as-is, honestly labelled if still over 16 MB.
+     * - Already <=16 MB in a WhatsApp container (mp4/m4v/mov):
+     *   ready as-is instantly, ZERO encodes.
+     * - Otherwise one WA-owned FFmpeg encode (VideoCompressor
+     *   untouched): budget = 96% of 16 MB (container/VBV margin;
+     *   for a fits-but-wrong-container file, 98% of its own size
+     *   so the result is never bigger), total bitrate =
+     *   budget*8/duration, split audio/video, resolution capped
+     *   to what the bitrate can carry. -b:v/-maxrate/-bufsize
+     *   (1 s VBV) keeps the size close to the calculation.
+     * - Duration unknown: still ONE encode (CRF 33, 720p cap).
+     * - Result bigger than the input is never handed back
+     *   (never-bigger law): the original is shown instead.
+     * - Probe + encode start on a background thread (no UI
+     *   freeze); Cancel kills this session from every place.
+     */
+    private fun optimizeVideo(file: File, gen: Int) {
         val inputSize = file.length()
-        // No "already under the limit" skip: even a video that already
-        // fits gets best-compressed (CRF 28 first, quality kept) if it
-        // can be made smaller. Only a video that cannot shrink at all
-        // is left as-is.
+        if (inputSize <= VIDEO_TARGET_BYTES &&
+            pickedExt.lowercase() in setOf("mp4", "m4v", "mov")
+        ) {
+            finishWithOriginal(
+                file, Kind.VIDEO,
+                "Already under 16 MB — ready for WhatsApp as-is."
+            )
+            return
+        }
         val out = File(cacheDir, "hakunaa_wa_video_${System.currentTimeMillis()}.mp4")
-        // 2026-12-06 (H-10): keep the process alive for the whole
-        // ladder — a long encode backgrounded mid-run used to be
-        // killed with no result. The service start must never break
-        // the encode itself: if it throws, the encode still runs
-        // exactly as before (today's behaviour, no service).
-        // 2026-12-06 (L-8): the output is the running encode's
-        // file — mark it in-use once FFmpeg creates it (first
-        // progress callback), so cleanExpired cannot delete it
-        // mid-encode. Unmarked on every exit path below.
         encodeOutFile = out
         markEncodeOutIfExists()
         try {
             WhatsAppOptimizeService.start(this, "Optimizing video for WhatsApp…")
         } catch (_: Throwable) {
         }
-        // 2026-12-06: defence-in-depth try/catch (H14-style guard) —
-        // the call runs on the UI thread with no guard; a synchronous
-        // throw used to crash instead of reaching optimizeFailed.
-        // executeCommand() wraps its probe in try/catch and drives
-        // FFmpegKit async, so a throw is unlikely — this is only the
-        // guard for the unlikely case.
+        // Background thread: FFprobe is synchronous — on the UI
+        // thread it froze every button ("buttons not working").
+        Thread { runWaSingleEncode(file, out, inputSize, gen) }.start()
+    }
+
+    /** The one and only WA video encode. Runs on a bg thread. */
+    private fun runWaSingleEncode(file: File, out: File, inputSize: Long, gen: Int) {
+        if (!isCurrentRun(gen)) return
+        // Probe duration + audio presence (bg thread).
+        var durationSec = 0.0
+        var hasAudio = true
         try {
-            VideoCompressor.compressForWhatsApp(
-                file.absolutePath, out.absolutePath, inputSize, VIDEO_TARGET_BYTES,
-                onProgress = { p ->
-                    runOnUiThread {
-                        updateProgress(p)
-                        WhatsAppOptimizeService.updateProgress(p)
+            val info = FFprobeKit.getMediaInformation(file.absolutePath)
+            durationSec = info.mediaInformation?.duration?.toDoubleOrNull() ?: 0.0
+            hasAudio = info.mediaInformation?.streams?.any { stream ->
+                stream.type?.equals("audio", ignoreCase = true) == true
+            } ?: true
+        } catch (_: Throwable) {
+        }
+        if (durationSec <= 0.0) {
+            try {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(file.absolutePath)
+                    durationSec = (retriever.extractMetadata(
+                        MediaMetadataRetriever.METADATA_KEY_DURATION
+                    )?.toLongOrNull() ?: 0L) / 1000.0
+                } finally {
+                    try { retriever.release() } catch (_: Throwable) { }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        if (!isCurrentRun(gen)) return
+
+        // Bitrate calculation: aim at 96% of 16 MB in one pass.
+        var budgetBytes = VIDEO_TARGET_BYTES * 96 / 100
+        if (inputSize <= VIDEO_TARGET_BYTES) {
+            // Fits but wrong container: aim just under its own
+            // size so the single encode is never bigger.
+            budgetBytes = minOf(budgetBytes, inputSize * 98 / 100)
+        }
+        val useBitrate = durationSec > 0.5
+        var audioBps = 128_000L
+        var videoBps = 0L
+        var maxHeight = 720
+        if (useBitrate) {
+            val totalBps = (budgetBytes * 8.0 / durationSec).toLong()
+            audioBps = when {
+                totalBps >= 512_000L -> 128_000L
+                totalBps >= 256_000L -> 96_000L
+                totalBps >= 128_000L -> 64_000L
+                else -> 32_000L
+            }
+            // Floor: extremely long videos cannot fit 16 MB at any
+            // watchable bitrate — encode at the floor and label
+            // the over-16 MB result honestly, no second attempt.
+            videoBps = (totalBps - audioBps).coerceIn(40_000L, 12_000_000L)
+            maxHeight = when {
+                videoBps >= 1_800_000L -> 1080
+                videoBps >= 900_000L -> 720
+                videoBps >= 450_000L -> 540
+                videoBps >= 250_000L -> 480
+                videoBps >= 120_000L -> 360
+                else -> 240
+            }
+        }
+
+        val args = mutableListOf<String>()
+        args += "-y"
+        args += "-i"; args += file.absolutePath
+        // First video stream + audio if present (optional map:
+        // a silent video encodes fine instead of failing).
+        args += "-map"; args += "0:v:0"
+        args += "-map"; args += "0:a?"
+        args += "-c:v"; args += "libx264"
+        if (useBitrate) {
+            args += "-b:v"; args += videoBps.toString()
+            args += "-maxrate"; args += videoBps.toString()
+            args += "-bufsize"; args += videoBps.toString()
+        } else {
+            args += "-crf"; args += "33"
+        }
+        args += "-pix_fmt"; args += "yuv420p"
+        // Cap height to what the bitrate carries (never upscale,
+        // always even for yuv420p).
+        args += "-vf"; args += "scale=-2:trunc(min($maxHeight\\,ih)/2)*2"
+        if (hasAudio) {
+            args += "-c:a"; args += "aac"
+            args += "-b:a"; args += audioBps.toString()
+        }
+        args += "-movflags"; args += "+faststart"
+        args += out.absolutePath
+
+        val durationMs = (durationSec * 1000).toLong()
+        var finished = false
+        FFmpegKitConfig.enableStatisticsCallback { statistics: Statistics ->
+            if (finished || !isCurrentRun(gen)) return@enableStatisticsCallback
+            val time = statistics.time
+            if (durationMs > 0 && time > 0) {
+                val percent = ((time.toDouble() / durationMs.toDouble()) * 100.0)
+                    .toInt().coerceIn(0, 100)
+                runOnUiThread {
+                    if (isCurrentRun(gen)) {
+                        updateProgress(percent, "Optimizing…")
+                        WhatsAppOptimizeService.updateProgress(percent)
                         markEncodeOutIfExists()
                     }
-                },
-                onDone = { ok, note ->
-                    runOnUiThread {
-                        // The service stops on completion, success
-                        // or failure — stopping it is what removes
-                        // the ongoing notification. optimizeFailed
-                        // stops it too; the double stop is a no-op.
-                        try {
-                            WhatsAppOptimizeService.stop(this)
-                        } catch (_: Throwable) {
-                        }
-                        // 2026-12-06: a dead screen adopts no output —
-                        // delete the orphan instead of leaving it until
-                        // cache expiry (same fix as the pick copy).
-                        if (!isAlive()) {
-                            unmarkEncodeOut()
-                            try { out.delete() } catch (_: Throwable) { }
-                            return@runOnUiThread
-                        }
-                        if (!ok) {
-                            unmarkEncodeOut()
-                            optimizeFailed("Couldn't optimize: $note")
-                        } else {
+                }
+            }
+        }
+        try {
+            val session = com.arthenica.ffmpegkit.FFmpegSession.create(
+                args.toTypedArray()
+            ) { s ->
+                finished = true
+                // Cancelled/stale run: clean partial, touch nothing.
+                if (!isCurrentRun(gen)) {
+                    try { out.delete() } catch (_: Throwable) { }
+                    return@create
+                }
+                val ok = ReturnCode.isSuccess(s.returnCode)
+                val size = if (out.exists()) out.length() else 0L
+                runOnUiThread {
+                    try { WhatsAppOptimizeService.stop(this) } catch (_: Throwable) { }
+                    if (!isCurrentRun(gen) || !isAlive()) {
+                        try { out.delete() } catch (_: Throwable) { }
+                        return@runOnUiThread
+                    }
+                    when {
+                        ok && size in 1 until inputSize -> {
+                            // Whatever size came out is the result —
+                            // labelled honestly if still over 16 MB.
+                            val note = if (size > VIDEO_TARGET_BYTES)
+                                "Send it as a document." else ""
                             showResult(out, Kind.VIDEO, inputSize, note, "mp4")
-                            // showResult marked the file as the
-                            // result — the encode no longer owns it.
                             clearEncodeOutTracking()
+                        }
+                        ok -> {
+                            // Never bigger than the input: hand the
+                            // original back, honestly labelled.
+                            try { out.delete() } catch (_: Throwable) { }
+                            unmarkEncodeOut()
+                            finishWithOriginal(
+                                file, Kind.VIDEO,
+                                if (inputSize > VIDEO_TARGET_BYTES)
+                                    "Couldn't get under 16 MB in one attempt — original ready as-is, send as a document."
+                                else
+                                    "Already as small as it gets — ready as-is."
+                            )
+                        }
+                        else -> {
+                            try { out.delete() } catch (_: Throwable) { }
+                            optimizeFailed("Couldn't optimize this video. Try another file.")
                         }
                     }
                 }
-            )
+            }
+            FFmpegKitConfig.asyncFFmpegExecute(session)
+            waVideoSessionId = session.sessionId
+            // Cancel raced in before the id was stored: kill now.
+            if (!isCurrentRun(gen)) cancelWaVideoSession()
         } catch (t: Throwable) {
-            optimizeFailed("Couldn't optimize: ${t.message ?: "unknown error"}")
+            runOnUiThread {
+                if (!isCurrentRun(gen) || !isAlive()) return@runOnUiThread
+                try { out.delete() } catch (_: Throwable) { }
+                optimizeFailed("Couldn't optimize this video. Try another file.")
+            }
         }
     }
 
-    private fun optimizeImage(file: File) {
+    private fun optimizeImage(file: File, gen: Int) {
         Thread {
             // v0.1.271 (audit H14): this thread used to have NO
             // try/catch — any failure (decode crash, disk full)
@@ -1298,7 +1527,7 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
                     runOnUiThread {
                         // 2026-12-06: dead screen — delete the orphan
                         // output instead of leaving it until expiry.
-                        if (!isAlive()) {
+                        if (!isAlive() || !isCurrentRun(gen)) {
                             try { bestFile.delete() } catch (_: Throwable) { }
                             return@runOnUiThread
                         }
@@ -1314,7 +1543,7 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
                     // 2026-12-06: dead screen — delete every orphan
                     // candidate (target output + best) instead of
                     // leaving them until cache expiry.
-                    if (!isAlive()) {
+                    if (!isAlive() || !isCurrentRun(gen)) {
                         try { targetResult?.delete() } catch (_: Throwable) { }
                         try { out.delete() } catch (_: Throwable) { }
                         try { best?.first?.delete() } catch (_: Throwable) { }
@@ -1347,7 +1576,7 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         }.start()
     }
 
-    private fun optimizePdf(file: File) {
+    private fun optimizePdf(file: File, gen: Int) {
         Thread {
             // v0.1.271 (audit H14): same missing try/catch as
             // optimizeImage — a Smart Compress failure used to
@@ -1372,7 +1601,7 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
                 runOnUiThread {
                     // 2026-12-06: dead screen — delete the orphan
                     // output instead of leaving it until expiry.
-                    if (!isAlive()) {
+                    if (!isAlive() || !isCurrentRun(gen)) {
                         try { out.delete() } catch (_: Throwable) { }
                         return@runOnUiThread
                     }
@@ -1501,7 +1730,7 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         // is the way out). Back stays available on the toolbar.
         findViewById<View>(R.id.layoutOptimizeBar).visibility = View.GONE
         findViewById<View>(R.id.resultButtons).visibility = View.VISIBLE
-        findViewById<View>(R.id.btnBack).isEnabled = true
+        restoreOptimizeButtons()
         // v0.1.256 redesign: the preview card now shows the RESULT
         // (hide the picked-file preview), the result info shows in
         // the CENTER, and the bottom bar swaps Optimize -> Share +
@@ -1600,7 +1829,7 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
      *  pattern); the Save button shows "Saving…" and cannot be
      *  double-tapped while the copy runs. */
     private fun saveResult() {
-        if (saving) return
+        if (saving || optimizing) return
         val out = resultFile ?: return
         val kind = resultKind ?: return
         saving = true
@@ -1676,6 +1905,7 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
      *  file, never the original input. View never changes the
      *  result and never saves. */
     private fun viewResult() {
+        if (optimizing) return
         val out = resultFile ?: return
         // 2026-12-06: a 0-byte result used to open the player and
         // only then error — check the length up front too.
@@ -1820,6 +2050,7 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
 
     /** Share to WhatsApp directly — works WITHOUT saving first. */
     private fun shareToWhatsApp() {
+        if (optimizing) return
         val out = resultFile ?: return
         val kind = resultKind ?: return
         val uri: Uri
@@ -2065,8 +2296,7 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         dropResizeIntermediate()
         findViewById<View>(R.id.layoutOptimizeBar).visibility = View.VISIBLE
         findViewById<View>(R.id.resultButtons).visibility = View.GONE
-        findViewById<Button>(R.id.btnOptimize).isEnabled = true
-        findViewById<View>(R.id.btnBack).isEnabled = true
+        restoreOptimizeButtons()
         setStatus(message)
     }
 
