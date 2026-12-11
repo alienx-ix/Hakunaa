@@ -21,4 +21,15 @@
         <item name="android:textColorPrimary">#111827</item>
         <item name="android:textColorSecondary">#5B6472</item>
     </style>
+
+    <!-- WhatsApp Optimize Style 1 toolbar title/subtitle. -->
+    <style name="TextAppearance.WaToolbarTitle" parent="@android:style/TextAppearance">
+        <item name="android:textSize">21sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textColor">@color/hakunaa_text</item>
+    </style>
+    <style name="TextAppearance.WaToolbarSubtitle" parent="@android:style/TextAppearance">
+        <item name="android:textSize">13sp</item>
+        <item name="android:textColor">@color/hakunaa_text_secondary</item>
+    </style>
 </resources>
