@@ -91,12 +91,14 @@ import com.hakunaa.app.core.StatusBar
  *   appear in the Cache tab (CacheManager.isCacheFile).
  * - L-F8: the fullscreen player pauses in onPause.
  *
- * Style 1 Premium Minimal (mockup whatsapp-redesign-pro2.png):
- * white / near-black page, subtle-stroke cards, mint limits
- * card (Video/Photo/PDF only — no Status row, no trust strip),
- * How-it-works steps, processing = label + percent + bar +
- * single-pass line + output card with ONE bottom Cancel,
- * result = Share to WhatsApp + Save only (no Back button;
+ * Better design (mockup whatsapp-redesign-better.png):
+ * green gradient hero with limit pills (Video/Photo/PDF only —
+ * no Status, no duplicate limits card, no trust strip), pick
+ * cards with benefit tags, How-it-works mint card; processing
+ * = Optimizing header, preview, file card, progress card with
+ * ONE bottom Cancel; result = Ready header, gradient success
+ * card with a proper View button inside it, details card,
+ * bottom ONLY Share to WhatsApp + Save (no Back button;
  * toolbar arrow / back gesture still work). Light+Dark via
  * wa_* colours. Encode / cancel logic unchanged.
  */
@@ -208,13 +210,49 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
      *  completion callback checks it first (H15). */
     private fun isAlive(): Boolean = !isDestroyed && !isFinishing
 
-    /** Style 1: toolbar subtitle per state (mockup: Pick =
-     *  "Send full quality, no re-compression", Processing =
-     *  "Optimizing video", Result = "Ready to send"). Card /
-     *  page colours come from wa_* values + values-night, so
-     *  no runtime recolouring walker is needed. */
-    private fun setToolbarSubtitle(text: String) {
-        findViewById<MaterialToolbar>(R.id.toolbar).subtitle = text
+    /** Toolbar title + subtitle per state (mockup: Detail =
+     *  "WhatsApp Optimize" / "Ready to optimize", Processing =
+     *  "Optimizing" / "One pass · sized for WhatsApp", Result =
+     *  "Ready" / "Optimized for WhatsApp"). Pick hides the
+     *  toolbar — the hero carries its own back arrow. */
+    private fun setToolbar(title: String, subtitle: String) {
+        findViewById<MaterialToolbar>(R.id.toolbar).apply {
+            this.title = title
+            this.subtitle = subtitle
+        }
+    }
+
+    /** Save bottom button (custom gradient/outline pair with
+     *  Share): label + enabled + dimmed-when-disabled face. */
+    private fun setSaveButton(label: String, enabled: Boolean) {
+        findViewById<TextView>(R.id.tvSaveLabel).text = label
+        findViewById<View>(R.id.btnSave).apply {
+            isEnabled = enabled
+            alpha = if (enabled) 1f else 0.55f
+        }
+    }
+
+    /** File-card icon tile per kind (mockup). */
+    private fun setFileIcon(kind: Kind) {
+        findViewById<ImageView>(R.id.ivFileIcon).apply {
+            when (kind) {
+                Kind.VIDEO -> {
+                    setImageResource(R.drawable.ic_video)
+                    setBackgroundResource(R.drawable.bg_wa_tile_video)
+                    imageTintList = ColorStateList.valueOf(getColor(R.color.wa_icon_video))
+                }
+                Kind.IMAGE -> {
+                    setImageResource(R.drawable.ic_image)
+                    setBackgroundResource(R.drawable.bg_wa_tile_photo)
+                    imageTintList = ColorStateList.valueOf(getColor(R.color.wa_icon_photo))
+                }
+                Kind.PDF -> {
+                    setImageResource(R.drawable.ic_pdf)
+                    setBackgroundResource(R.drawable.bg_wa_tile_pdf)
+                    imageTintList = ColorStateList.valueOf(getColor(R.color.wa_icon_pdf))
+                }
+            }
+        }
     }
 
     /** Bottom Back button face: neutral outlined normally,
@@ -235,9 +273,7 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         findViewById<View>(R.id.pickScroll).visibility = View.VISIBLE
         findViewById<View>(R.id.detailScroll).visibility = View.GONE
         findViewById<View>(R.id.detailBottomBar).visibility = View.GONE
-        findViewById<MaterialToolbar>(R.id.toolbar)
-            .setNavigationIcon(R.drawable.ic_arrow_back)
-        setToolbarSubtitle("Send full quality, no re-compression")
+        findViewById<View>(R.id.toolbar).visibility = View.GONE
     }
 
     /** Detail screen: file card + Optimize + result; header shows
@@ -248,9 +284,8 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         findViewById<View>(R.id.pickScroll).visibility = View.GONE
         findViewById<View>(R.id.detailScroll).visibility = View.VISIBLE
         findViewById<View>(R.id.detailBottomBar).visibility = View.VISIBLE
-        findViewById<MaterialToolbar>(R.id.toolbar)
-            .setNavigationIcon(R.drawable.ic_arrow_back)
-        setToolbarSubtitle("Ready to optimize")
+        findViewById<View>(R.id.toolbar).visibility = View.VISIBLE
+        setToolbar("WhatsApp Optimize", "Ready to optimize")
     }
 
     private val pickVideo = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -278,6 +313,8 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         findViewById<MaterialToolbar>(R.id.toolbar).setNavigationOnClickListener {
             handleBack()
         }
+        // Hero back arrow on the Pick screen — same handleBack().
+        findViewById<View>(R.id.btnHeroBack).setOnClickListener { handleBack() }
 
         findViewById<View>(R.id.rowPickVideo).setOnClickListener {
             if (!optimizing && !readingPick) pickVideo.launch("video/*")
@@ -293,8 +330,8 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         // duplicate top cancel, no Result Back button.
         findViewById<View>(R.id.btnBack).setOnClickListener { handleBack() }
         findViewById<Button>(R.id.btnOptimize).setOnClickListener { if (!optimizing) startOptimize() }
-        findViewById<Button>(R.id.btnSave).setOnClickListener { saveResult() }
-        findViewById<Button>(R.id.btnShareWa).setOnClickListener { shareToWhatsApp() }
+        findViewById<View>(R.id.btnSave).setOnClickListener { saveResult() }
+        findViewById<View>(R.id.btnShareWa).setOnClickListener { shareToWhatsApp() }
         findViewById<View>(R.id.btnViewResult).setOnClickListener { viewResult() }
         findViewById<View>(R.id.ivPlayOverlay).setOnClickListener {
             pickedFile?.let { if (pickedKind == Kind.VIDEO) playVideo(it) }
@@ -461,13 +498,10 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
             Kind.PDF -> "Documents/Hakunaa"
         }
         findViewById<TextView>(R.id.tvSaved).apply {
-            text = "Saved to $folder"
+            text = folder
             visibility = View.VISIBLE
         }
-        findViewById<Button>(R.id.btnSave).apply {
-            text = "Saved ✓"
-            isEnabled = false
-        }
+        setSaveButton("Saved ✓", false)
         setStatus("Saved — ready for WhatsApp.")
     }
 
@@ -721,7 +755,7 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         findViewById<View>(R.id.resultButtons).visibility = View.GONE
         restoreOptimizeButtons()
         findViewById<View>(R.id.tvStatus).visibility = View.VISIBLE
-        setToolbarSubtitle("Ready to optimize")
+        setToolbar("WhatsApp Optimize", "Ready to optimize")
         setStatus("Cancelled — tap Optimize for WhatsApp to try again.")
         toast("Optimization cancelled")
     }
@@ -964,18 +998,14 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         // pattern: no heavy work on the UI thread).
         showDetailScreen()
         findViewById<TextView>(R.id.tvFileName).text = name
-        findViewById<TextView>(R.id.tvKindChip).text = when (kind) {
-            Kind.VIDEO -> "VIDEO"
-            Kind.IMAGE -> "PHOTO"
-            Kind.PDF -> "PDF"
-        }
+        setFileIcon(kind)
         findViewById<TextView>(R.id.tvDetails).text = "Reading file…"
         findViewById<TextView>(R.id.tvFileSize).text = ""
         findViewById<View>(R.id.tvPreviewBadge).visibility = View.GONE
         findViewById<View>(R.id.tvGifWarning).visibility = View.GONE
         findViewById<View>(R.id.cardDetails).visibility = View.GONE
         findViewById<View>(R.id.resultInfo).visibility = View.GONE
-        findViewById<View>(R.id.btnViewResult).visibility = View.GONE
+        findViewById<View>(R.id.cardResultDetails).visibility = View.GONE
         // v0.1.272: a previous result hides the target chip + the
         // status line (no-scroll result screen) — a new pick
         // restores both before the details load.
@@ -990,9 +1020,9 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         findViewById<ProgressBar>(R.id.progressBar).isIndeterminate = true
         findViewById<TextView>(R.id.tvProgressText).text = "Reading file…"
         findViewById<TextView>(R.id.tvProgressPercent).text = ""
-        findViewById<TextView>(R.id.tvProgressMeta).text = ""
+        findViewById<TextView>(R.id.tvProgressMeta).text = "Your file stays on this phone."
         findViewById<View>(R.id.cardProcessingInfo).visibility = View.GONE
-        setToolbarSubtitle("Reading file…")
+        setToolbar("WhatsApp Optimize", "Reading file…")
         setStatus("Reading file…")
         Thread {
             val file = try {
@@ -1108,11 +1138,7 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
     private fun showDetails(file: File, kind: Kind, name: String) {
         val token = ++detailsToken
         findViewById<TextView>(R.id.tvFileName).text = name
-        findViewById<TextView>(R.id.tvKindChip).text = when (kind) {
-            Kind.VIDEO -> "VIDEO"
-            Kind.IMAGE -> "PHOTO"
-            Kind.PDF -> "PDF"
-        }
+        setFileIcon(kind)
         findViewById<View>(R.id.tvGifWarning).visibility =
             if (kind == Kind.IMAGE && pickedIsGif) View.VISIBLE else View.GONE
         findViewById<TextView>(R.id.tvFileSize).text = FileUtils.formatSize(file.length())
@@ -1242,8 +1268,8 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         findViewById<View>(R.id.layoutOptimizeBar).visibility = View.VISIBLE
         findViewById<View>(R.id.resultButtons).visibility = View.GONE
         findViewById<View>(R.id.resultInfo).visibility = View.GONE
-        findViewById<View>(R.id.btnViewResult).visibility = View.GONE
-        findViewById<View>(R.id.tvTarget).visibility = View.VISIBLE
+        findViewById<View>(R.id.cardResultDetails).visibility = View.GONE
+        findViewById<View>(R.id.tvTarget).visibility = View.GONE
         findViewById<View>(R.id.tvStatus).visibility = View.GONE
         findViewById<View>(R.id.layoutProgress).visibility = View.VISIBLE
         val progress = findViewById<ProgressBar>(R.id.progressBar)
@@ -1251,37 +1277,30 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         progress.progress = 0
         findViewById<TextView>(R.id.tvProgressText).text = "Optimizing…"
         findViewById<TextView>(R.id.tvProgressPercent).text = ""
-        findViewById<TextView>(R.id.tvProgressMeta).text = when (kind) {
-            Kind.VIDEO -> "Single pass — one encode, sized for WhatsApp"
-            Kind.IMAGE -> "One pass — sized for WhatsApp"
-            Kind.PDF -> "Smart Compress — sized for WhatsApp"
+        findViewById<TextView>(R.id.tvProgressMeta).text =
+            "Your file stays on this phone."
+        findViewById<TextView>(R.id.tvProcTarget).text = when (kind) {
+            Kind.VIDEO -> "Under 16 MB · H.264"
+            Kind.IMAGE -> "200 KB · 1600 px"
+            Kind.PDF -> "Under 16 MB · Document"
         }
         findViewById<TextView>(R.id.tvProcOutput).text = when (kind) {
-            Kind.VIDEO -> "MP4 · H.264"
-            Kind.IMAGE -> "JPG / WebP"
-            Kind.PDF -> "PDF document"
-        }
-        findViewById<TextView>(R.id.tvProcTarget).text = when (kind) {
-            Kind.VIDEO -> "Under 16 MB"
-            Kind.IMAGE -> "Under 200 KB"
-            Kind.PDF -> "Under 16 MB"
+            Kind.VIDEO -> "~14 MB · one pass"
+            Kind.IMAGE -> "One pass · JPG/WebP"
+            Kind.PDF -> "One pass · PDF"
         }
         findViewById<TextView>(R.id.tvProcThirdLabel).text = when (kind) {
             Kind.VIDEO -> "Audio"
             Kind.IMAGE -> "Quality"
-            Kind.PDF -> "Method"
+            Kind.PDF -> "Quality"
         }
         findViewById<TextView>(R.id.tvProcThird).text = when (kind) {
-            Kind.VIDEO -> "Kept (AAC)"
-            Kind.IMAGE -> "Max 1600 px"
-            Kind.PDF -> "Smart Compress"
+            Kind.VIDEO -> "Kept · clear"
+            Kind.IMAGE -> "Sharp & fast"
+            Kind.PDF -> "Full quality"
         }
         findViewById<View>(R.id.cardProcessingInfo).visibility = View.VISIBLE
-        setToolbarSubtitle(when (kind) {
-            Kind.VIDEO -> "Optimizing video"
-            Kind.IMAGE -> "Optimizing photo"
-            Kind.PDF -> "Optimizing PDF"
-        })
+        setToolbar("Optimizing", "One pass · sized for WhatsApp")
         setStatus("Optimizing… tap Cancel anytime to stop.")
         when (kind) {
             Kind.VIDEO -> optimizeVideo(file, gen)
@@ -1687,7 +1706,7 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
             hideProgress()
             restoreOptimizeButtons()
             findViewById<View>(R.id.tvStatus).visibility = View.VISIBLE
-            setToolbarSubtitle("Ready to optimize")
+            setToolbar("WhatsApp Optimize", "Ready to optimize")
             setStatus("Couldn't optimize — the file couldn't be read.")
             toast("Couldn't read that file")
             return
@@ -1742,7 +1761,7 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         saving = false
         val after = out.length()
         findViewById<TextView>(R.id.tvResultSizes).text = if (after < before) {
-            "${FileUtils.formatSize(before)} → ${FileUtils.formatSize(after)}"
+            "${FileUtils.formatSize(before)}  >  ${FileUtils.formatSize(after)}"
         } else {
             FileUtils.formatSize(after)
         }
@@ -1753,19 +1772,28 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         if (kind != Kind.VIDEO) {
             findViewById<View>(R.id.tvPreviewBadge).visibility = View.GONE
         }
-        setToolbarSubtitle("Ready to send")
+        setToolbar("Ready", "Optimized for WhatsApp")
         val targetText = when (kind) {
-            Kind.VIDEO -> if (after <= VIDEO_TARGET_BYTES) "Under 16 MB — WhatsApp sends it as-is." else "Still over 16 MB — WhatsApp will re-compress it."
-            Kind.IMAGE -> if (after <= IMAGE_TARGET_BYTES) "Under 200 KB — ready for WhatsApp." else "Still over 200 KB — smallest possible."
-            Kind.PDF -> if (after <= PDF_TARGET_BYTES) "Under 16 MB — sends faster on WhatsApp." else "Still over 16 MB — WhatsApp will send it as a document."
+            Kind.VIDEO -> if (after <= VIDEO_TARGET_BYTES) "Under 16 MB" else "Still over 16 MB — WhatsApp will re-compress it."
+            Kind.IMAGE -> if (after <= IMAGE_TARGET_BYTES) "Under 200 KB" else "Still over 200 KB — smallest possible."
+            Kind.PDF -> if (after <= PDF_TARGET_BYTES) "Under 16 MB" else "Still over 16 MB — WhatsApp will send it as a document."
         }
         findViewById<TextView>(R.id.tvResultTarget).text =
             if (note.isNotBlank()) "$targetText $note" else targetText
-        findViewById<TextView>(R.id.tvSaved).visibility = View.GONE
-        findViewById<Button>(R.id.btnSave).apply {
-            text = "Save"
-            isEnabled = true
+        findViewById<TextView>(R.id.tvResultFileName).text = pickedName
+        findViewById<TextView>(R.id.tvResultFormat).text = when (kind) {
+            Kind.VIDEO -> "${ext.uppercase()} · H.264"
+            Kind.IMAGE -> ext.uppercase()
+            Kind.PDF -> "PDF · Document"
         }
+        findViewById<TextView>(R.id.tvResultQuality).text = when (kind) {
+            Kind.VIDEO -> "Full — sends as-is"
+            Kind.IMAGE -> "Sharp & fast"
+            Kind.PDF -> "Full quality"
+        }
+        findViewById<TextView>(R.id.tvSaved).text = "Cache · tap Save to keep"
+        findViewById<View>(R.id.cardResultDetails).visibility = View.VISIBLE
+        setSaveButton("Save", true)
         // v0.1.271: the bottom bar swaps Optimize -> Share + Save
         // (no Done — v0.1.272 removed it; the toolbar back arrow
         // is the way out). Back stays available on the toolbar.
@@ -1778,8 +1806,8 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         // Save.
         findViewById<ImageView>(R.id.ivPreview).visibility = View.GONE
         findViewById<ImageView>(R.id.ivPlayOverlay).visibility = View.GONE
-        // v0.1.273: View for ALL three kinds, same button, same
-        // place, same pill style — PDF opens in an external
+        // View for ALL three kinds: a proper white button INSIDE
+        // the Ready card (not a plain text link) — PDF opens in an external
         // viewer, video plays in-app, photo opens fullscreen.
         // (Before this it was PDF-only; image/video results had
         // no View button at all — user report, v0.1.272 test.)
@@ -1874,10 +1902,7 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         val out = resultFile ?: return
         val kind = resultKind ?: return
         saving = true
-        findViewById<Button>(R.id.btnSave).apply {
-            text = "Saving…"
-            isEnabled = false
-        }
+        setSaveButton("Saving…", false)
         setStatus("Saving…")
         Thread {
             val displayName = displayNameFor(kind, resultExt)
@@ -1907,10 +1932,7 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
                 if (!isAlive()) return@runOnUiThread
                 if (uri == null) {
                     toast("Couldn't save the file")
-                    findViewById<Button>(R.id.btnSave).apply {
-                        text = "Save"
-                        isEnabled = true
-                    }
+                    setSaveButton("Save", true)
                     setStatus("Preview it, then Save or Share to WhatsApp.")
                     return@runOnUiThread
                 }
@@ -1925,13 +1947,10 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
                     try { CacheManager.unmarkInUse(out) } catch (_: Throwable) { }
                 }
                 findViewById<TextView>(R.id.tvSaved).apply {
-                    text = "Saved to $folder"
+                    text = folder
                     visibility = View.VISIBLE
                 }
-                findViewById<Button>(R.id.btnSave).apply {
-                    text = "Saved ✓"
-                    isEnabled = false
-                }
+                setSaveButton("Saved ✓", false)
                 setStatus("Saved — ready for WhatsApp.")
             }
         }.start()
@@ -2339,7 +2358,7 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         findViewById<View>(R.id.resultButtons).visibility = View.GONE
         restoreOptimizeButtons()
         findViewById<View>(R.id.tvStatus).visibility = View.VISIBLE
-        setToolbarSubtitle("Ready to optimize")
+        setToolbar("WhatsApp Optimize", "Ready to optimize")
         setStatus(message)
     }
 

@@ -33,13 +33,13 @@
     <color name="image_card_bg">#151C1B</color>
     <color name="hakunaa_progress_track">#4A586B</color>
 
-    <!-- WhatsApp Optimize Style 1 Premium Minimal (Dark):
+    <!-- WhatsApp Optimize better design (Dark):
          near-black page, raised dark cards, subtle stroke,
          deep-green limits card, bright green accents. -->
-    <color name="wa_page">#0B0F12</color>
-    <color name="wa_card">#141B20</color>
-    <color name="wa_card_stroke">#2B363E</color>
-    <color name="wa_limits_bg">#12261D</color>
+    <color name="wa_page">#070B0E</color>
+    <color name="wa_card">#121A1F</color>
+    <color name="wa_card_stroke">#26333B</color>
+    <color name="wa_limits_bg">#10241B</color>
     <color name="wa_limits_stroke">#234434</color>
     <color name="wa_accent">#2FE08A</color>
     <color name="wa_accent_filled">#007A67</color>
@@ -53,5 +53,7 @@
     <color name="wa_cancel">#FF7A6B</color>
     <color name="wa_divider">#24352C</color>
     <color name="wa_progress_track">#26323A</color>
+    <color name="wa_share_filled">#00A884</color>
+    <color name="wa_save_text">#2FE08A</color>
     <color name="wa_preview_bg">#22313A</color>
 </resources>

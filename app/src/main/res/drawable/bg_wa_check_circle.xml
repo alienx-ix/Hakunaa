@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- WhatsApp Optimize Style 1 Premium Minimal. -->
+<!-- White disc on the green success card (mockup). -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="oval">
-    <solid android:color="@color/wa_chip_bg" />
+    <solid android:color="#FFFFFF" />
 </shape>

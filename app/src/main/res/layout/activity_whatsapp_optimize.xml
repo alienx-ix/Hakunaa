@@ -1,15 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- WhatsApp Optimize — Style 1 Premium Minimal (mockup
-     whatsapp-redesign-pro2.png, with corrections: limits card
-     Video/Photo/PDF only — NO Status row, NO trust strip;
-     Result bottom ONLY Share to WhatsApp + Save — no Back
-     button; Processing ONE Cancel only — the bottom button,
-     no duplicate top cancel). Light: white page, white cards,
-     pale green-grey stroke, mint limits card, deep teal-green
-     accent. Dark: near-black page, raised dark cards, subtle
-     stroke, deep-green limits card, bright green accents —
-     all via wa_* colours (values + values-night), no neon.
-     Functional single-run encode + cancel logic unchanged. -->
+<!-- WhatsApp Optimize — better design (mockup
+     whatsapp-redesign-better.png, approved 2026-12-11):
+     Pick = green gradient hero (back arrow inside, title,
+     subtitle, chat glyph, Video/Photo/PDF limit pills — no
+     duplicate limits card, no Status), attractive pick cards
+     with benefit tags, How-it-works mint card filling the
+     bottom. Processing = Optimizing header, preview, file
+     card, progress card (big %, gradient bar, Target/Output/
+     Audio rows), Almost-there tip, ONE Cancel only (bottom).
+     Result = Ready header, preview, gradient success card
+     (sizes, smaller pill, proper View button INSIDE the card),
+     details card, bottom ONLY Share to WhatsApp + Save.
+     Light+Dark via wa_* colours. Single-run encode + cancel
+     logic unchanged. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
@@ -17,10 +20,10 @@
     android:background="@color/wa_page"
     android:orientation="vertical">
 
-    <!-- Header: back arrow on every screen (Pick closes, Detail
-         returns to Pick, Processing cancels, Result asks if
-         unsaved — all the same handleBack()). Subtitle is set
-         per state in code. -->
+    <!-- Header for Detail / Processing / Result (hidden on Pick —
+         the hero carries its own back arrow there). Title +
+         subtitle set per state in code; navigation runs the
+         same handleBack() everywhere. -->
     <com.google.android.material.appbar.MaterialToolbar
         android:id="@+id/toolbar"
         android:layout_width="match_parent"
@@ -29,8 +32,9 @@
         android:minHeight="?attr/actionBarSize"
         android:paddingTop="8dp"
         android:paddingBottom="4dp"
-        android:subtitle="Send full quality, no re-compression"
+        android:subtitle="Ready to optimize"
         android:title="WhatsApp Optimize"
+        android:visibility="gone"
         app:navigationIcon="@drawable/ic_arrow_back"
         app:navigationIconTint="@color/hakunaa_text"
         app:subtitleTextAppearance="@style/TextAppearance.WaToolbarSubtitle"
@@ -47,22 +51,169 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:fillViewport="true"
-            android:paddingStart="20dp"
+            android:paddingStart="16dp"
             android:paddingTop="12dp"
-            android:paddingEnd="20dp"
-            android:paddingBottom="20dp">
+            android:paddingEnd="16dp"
+            android:paddingBottom="16dp">
 
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
+                android:layout_height="match_parent"
                 android:orientation="vertical">
+
+                <!-- Hero -->
+                <FrameLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_wa_hero"
+                    android:padding="20dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical">
+
+                        <ImageView
+                            android:id="@+id/btnHeroBack"
+                            android:layout_width="40dp"
+                            android:layout_height="40dp"
+                            android:layout_marginStart="-8dp"
+                            android:background="?attr/selectableItemBackgroundBorderless"
+                            android:contentDescription="Back"
+                            android:padding="8dp"
+                            android:src="@drawable/ic_arrow_back"
+                            android:tint="#FFFFFF" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:lineSpacingMultiplier="1.05"
+                            android:text="WhatsApp\nOptimize"
+                            android:textColor="#FFFFFF"
+                            android:textSize="30sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:text="Send full quality, sized right."
+                            android:textColor="#E6FFF2"
+                            android:textSize="14sp" />
+
+                        <!-- Limit pills -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="16dp"
+                            android:orientation="horizontal">
+
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_wa_hero_pill"
+                                android:gravity="center"
+                                android:orientation="vertical"
+                                android:paddingTop="7dp"
+                                android:paddingBottom="7dp">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:letterSpacing="0.08"
+                                    android:text="VIDEO"
+                                    android:textColor="#CFF5DE"
+                                    android:textSize="10sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="&lt; 16 MB"
+                                    android:textColor="#FFFFFF"
+                                    android:textSize="13sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_wa_hero_pill"
+                                android:gravity="center"
+                                android:orientation="vertical"
+                                android:paddingTop="7dp"
+                                android:paddingBottom="7dp">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:letterSpacing="0.08"
+                                    android:text="PHOTO"
+                                    android:textColor="#CFF5DE"
+                                    android:textSize="10sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="200 KB"
+                                    android:textColor="#FFFFFF"
+                                    android:textSize="13sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_wa_hero_pill"
+                                android:gravity="center"
+                                android:orientation="vertical"
+                                android:paddingTop="7dp"
+                                android:paddingBottom="7dp">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:letterSpacing="0.08"
+                                    android:text="PDF"
+                                    android:textColor="#CFF5DE"
+                                    android:textSize="10sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="&lt; 16 MB"
+                                    android:textColor="#FFFFFF"
+                                    android:textSize="13sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <ImageView
+                        android:layout_width="64dp"
+                        android:layout_height="64dp"
+                        android:layout_gravity="top|end"
+                        android:background="@drawable/bg_wa_hero_circle"
+                        android:contentDescription="WhatsApp"
+                        android:padding="16dp"
+                        android:src="@drawable/ic_logo_whatsapp" />
+                </FrameLayout>
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:layout_marginTop="18dp"
                     android:text="Choose a file type"
                     android:textColor="@color/hakunaa_text"
-                    android:textSize="15sp"
+                    android:textSize="16sp"
                     android:textStyle="bold" />
 
                 <!-- Video pick card. -->
@@ -75,7 +226,7 @@
                     android:focusable="true"
                     android:foreground="?attr/selectableItemBackground"
                     app:cardBackgroundColor="@color/wa_card"
-                    app:cardCornerRadius="16dp"
+                    app:cardCornerRadius="18dp"
                     app:cardElevation="0dp"
                     app:strokeColor="@color/wa_card_stroke"
                     app:strokeWidth="1dp">
@@ -88,11 +239,11 @@
                         android:padding="14dp">
 
                         <ImageView
-                            android:layout_width="46dp"
-                            android:layout_height="46dp"
+                            android:layout_width="48dp"
+                            android:layout_height="48dp"
                             android:background="@drawable/bg_wa_tile_video"
                             android:contentDescription="Video"
-                            android:padding="11dp"
+                            android:padding="12dp"
                             android:src="@drawable/ic_video"
                             android:tint="@color/wa_icon_video" />
 
@@ -115,6 +266,8 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="2dp"
+                                android:ellipsize="end"
+                                android:maxLines="1"
                                 android:text="Under 16 MB · H.264"
                                 android:textColor="@color/hakunaa_text_secondary"
                                 android:textSize="13sp" />
@@ -123,6 +276,20 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
+                            android:background="@drawable/bg_wa_target_chip"
+                            android:paddingStart="8dp"
+                            android:paddingTop="3dp"
+                            android:paddingEnd="8dp"
+                            android:paddingBottom="3dp"
+                            android:text="Sends as-is"
+                            android:textColor="@color/wa_accent"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="4dp"
                             android:text="›"
                             android:textColor="@color/hakunaa_text_secondary"
                             android:textSize="24sp" />
@@ -134,12 +301,12 @@
                     android:id="@+id/rowPickImage"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
+                    android:layout_marginTop="10dp"
                     android:clickable="true"
                     android:focusable="true"
                     android:foreground="?attr/selectableItemBackground"
                     app:cardBackgroundColor="@color/wa_card"
-                    app:cardCornerRadius="16dp"
+                    app:cardCornerRadius="18dp"
                     app:cardElevation="0dp"
                     app:strokeColor="@color/wa_card_stroke"
                     app:strokeWidth="1dp">
@@ -152,11 +319,11 @@
                         android:padding="14dp">
 
                         <ImageView
-                            android:layout_width="46dp"
-                            android:layout_height="46dp"
+                            android:layout_width="48dp"
+                            android:layout_height="48dp"
                             android:background="@drawable/bg_wa_tile_photo"
                             android:contentDescription="Photo"
-                            android:padding="11dp"
+                            android:padding="12dp"
                             android:src="@drawable/ic_image"
                             android:tint="@color/wa_icon_photo" />
 
@@ -179,7 +346,9 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="2dp"
-                                android:text="Under 200 KB · 1600 px"
+                                android:ellipsize="end"
+                                android:maxLines="1"
+                                android:text="200 KB · 1600 px"
                                 android:textColor="@color/hakunaa_text_secondary"
                                 android:textSize="13sp" />
                         </LinearLayout>
@@ -187,6 +356,20 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
+                            android:background="@drawable/bg_wa_target_chip"
+                            android:paddingStart="8dp"
+                            android:paddingTop="3dp"
+                            android:paddingEnd="8dp"
+                            android:paddingBottom="3dp"
+                            android:text="Sharp &amp; fast"
+                            android:textColor="@color/wa_accent"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="4dp"
                             android:text="›"
                             android:textColor="@color/hakunaa_text_secondary"
                             android:textSize="24sp" />
@@ -198,12 +381,12 @@
                     android:id="@+id/rowPickPdf"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
+                    android:layout_marginTop="10dp"
                     android:clickable="true"
                     android:focusable="true"
                     android:foreground="?attr/selectableItemBackground"
                     app:cardBackgroundColor="@color/wa_card"
-                    app:cardCornerRadius="16dp"
+                    app:cardCornerRadius="18dp"
                     app:cardElevation="0dp"
                     app:strokeColor="@color/wa_card_stroke"
                     app:strokeWidth="1dp">
@@ -216,11 +399,11 @@
                         android:padding="14dp">
 
                         <ImageView
-                            android:layout_width="46dp"
-                            android:layout_height="46dp"
+                            android:layout_width="48dp"
+                            android:layout_height="48dp"
                             android:background="@drawable/bg_wa_tile_pdf"
                             android:contentDescription="PDF"
-                            android:padding="11dp"
+                            android:padding="12dp"
                             android:src="@drawable/ic_pdf"
                             android:tint="@color/wa_icon_pdf" />
 
@@ -243,6 +426,8 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="2dp"
+                                android:ellipsize="end"
+                                android:maxLines="1"
                                 android:text="Under 16 MB · Document"
                                 android:textColor="@color/hakunaa_text_secondary"
                                 android:textSize="13sp" />
@@ -251,21 +436,40 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
+                            android:background="@drawable/bg_wa_target_chip"
+                            android:paddingStart="8dp"
+                            android:paddingTop="3dp"
+                            android:paddingEnd="8dp"
+                            android:paddingBottom="3dp"
+                            android:text="Full quality"
+                            android:textColor="@color/wa_accent"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="4dp"
                             android:text="›"
                             android:textColor="@color/hakunaa_text_secondary"
                             android:textSize="24sp" />
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
 
-                <!-- Best for WhatsApp — limits card (Video / Photo /
-                     PDF only, no Status row). -->
+                <!-- Flexible space: How-it-works sits at the
+                     bottom on tall screens, no dead space. -->
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1" />
+
+                <!-- How it works (mint card). -->
                 <com.google.android.material.card.MaterialCardView
-                    android:id="@+id/cardLimits"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="16dp"
                     app:cardBackgroundColor="@color/wa_limits_bg"
-                    app:cardCornerRadius="16dp"
+                    app:cardCornerRadius="18dp"
                     app:cardElevation="0dp"
                     app:strokeColor="@color/wa_limits_stroke"
                     app:strokeWidth="1dp">
@@ -276,276 +480,135 @@
                         android:orientation="vertical"
                         android:padding="16dp">
 
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="How it works"
+                            android:textColor="@color/hakunaa_text"
+                            android:textSize="15sp"
+                            android:textStyle="bold" />
+
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
+                            android:layout_marginTop="12dp"
                             android:gravity="center_vertical"
                             android:orientation="horizontal">
 
                             <TextView
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:text="Best for WhatsApp"
-                                android:textColor="@color/hakunaa_text"
-                                android:textSize="15sp"
+                                android:layout_width="22dp"
+                                android:layout_height="22dp"
+                                android:background="@drawable/bg_wa_number_circle"
+                                android:gravity="center"
+                                android:text="1"
+                                android:textColor="#FFFFFF"
+                                android:textSize="12sp"
                                 android:textStyle="bold" />
 
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:letterSpacing="0.08"
-                                android:text="LIMITS"
-                                android:textColor="@color/wa_accent"
-                                android:textSize="11sp"
-                                android:textStyle="bold" />
+                                android:layout_marginStart="10dp"
+                                android:text="Pick a video, photo or PDF"
+                                android:textColor="@color/hakunaa_text_secondary"
+                                android:textSize="13sp" />
                         </LinearLayout>
 
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="14dp"
+                            android:layout_marginTop="10dp"
                             android:gravity="center_vertical"
                             android:orientation="horizontal">
 
                             <TextView
-                                android:layout_width="64dp"
-                                android:layout_height="wrap_content"
-                                android:text="Video"
-                                android:textColor="@color/hakunaa_text"
-                                android:textSize="13sp"
-                                android:textStyle="bold" />
-
-                            <TextView
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:text="Under 16 MB"
-                                android:textColor="@color/wa_accent"
-                                android:textSize="13sp"
+                                android:layout_width="22dp"
+                                android:layout_height="22dp"
+                                android:background="@drawable/bg_wa_number_circle"
+                                android:gravity="center"
+                                android:text="2"
+                                android:textColor="#FFFFFF"
+                                android:textSize="12sp"
                                 android:textStyle="bold" />
 
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="Sends as-is"
+                                android:layout_marginStart="10dp"
+                                android:text="One pass — sized for WhatsApp"
                                 android:textColor="@color/hakunaa_text_secondary"
-                                android:textSize="12sp" />
+                                android:textSize="13sp" />
                         </LinearLayout>
-
-                        <View
-                            android:layout_width="match_parent"
-                            android:layout_height="1dp"
-                            android:layout_marginTop="12dp"
-                            android:background="@color/wa_divider" />
 
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="12dp"
+                            android:layout_marginTop="10dp"
                             android:gravity="center_vertical"
                             android:orientation="horizontal">
 
                             <TextView
-                                android:layout_width="64dp"
-                                android:layout_height="wrap_content"
-                                android:text="Photo"
-                                android:textColor="@color/hakunaa_text"
-                                android:textSize="13sp"
-                                android:textStyle="bold" />
-
-                            <TextView
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:text="200 KB · 1600 px"
-                                android:textColor="@color/wa_accent"
-                                android:textSize="13sp"
+                                android:layout_width="22dp"
+                                android:layout_height="22dp"
+                                android:background="@drawable/bg_wa_number_circle"
+                                android:gravity="center"
+                                android:text="3"
+                                android:textColor="#FFFFFF"
+                                android:textSize="12sp"
                                 android:textStyle="bold" />
 
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="Sharp &amp; fast"
+                                android:layout_marginStart="10dp"
+                                android:text="Share it, full quality"
                                 android:textColor="@color/hakunaa_text_secondary"
-                                android:textSize="12sp" />
-                        </LinearLayout>
-
-                        <View
-                            android:layout_width="match_parent"
-                            android:layout_height="1dp"
-                            android:layout_marginTop="12dp"
-                            android:background="@color/wa_divider" />
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="12dp"
-                            android:gravity="center_vertical"
-                            android:orientation="horizontal">
-
-                            <TextView
-                                android:layout_width="64dp"
-                                android:layout_height="wrap_content"
-                                android:text="PDF"
-                                android:textColor="@color/hakunaa_text"
-                                android:textSize="13sp"
-                                android:textStyle="bold" />
-
-                            <TextView
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:text="Under 16 MB"
-                                android:textColor="@color/wa_accent"
-                                android:textSize="13sp"
-                                android:textStyle="bold" />
-
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:text="As document"
-                                android:textColor="@color/hakunaa_text_secondary"
-                                android:textSize="12sp" />
+                                android:textSize="13sp" />
                         </LinearLayout>
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
-
-                <!-- How it works. -->
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="20dp"
-                    android:text="How it works"
-                    android:textColor="@color/hakunaa_text"
-                    android:textSize="15sp"
-                    android:textStyle="bold" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:layout_width="22dp"
-                        android:layout_height="22dp"
-                        android:background="@drawable/bg_wa_number_circle"
-                        android:gravity="center"
-                        android:text="1"
-                        android:textColor="@color/hakunaa_text_secondary"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="10dp"
-                        android:text="Pick a video, photo or PDF"
-                        android:textColor="@color/hakunaa_text_secondary"
-                        android:textSize="13sp" />
-                </LinearLayout>
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:layout_width="22dp"
-                        android:layout_height="22dp"
-                        android:background="@drawable/bg_wa_number_circle"
-                        android:gravity="center"
-                        android:text="2"
-                        android:textColor="@color/hakunaa_text_secondary"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="10dp"
-                        android:text="One pass — sized for WhatsApp"
-                        android:textColor="@color/hakunaa_text_secondary"
-                        android:textSize="13sp" />
-                </LinearLayout>
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:layout_width="22dp"
-                        android:layout_height="22dp"
-                        android:background="@drawable/bg_wa_number_circle"
-                        android:gravity="center"
-                        android:text="3"
-                        android:textColor="@color/hakunaa_text_secondary"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="10dp"
-                        android:text="Share it, full quality"
-                        android:textColor="@color/hakunaa_text_secondary"
-                        android:textSize="13sp" />
-                </LinearLayout>
             </LinearLayout>
         </ScrollView>
 
-        <!-- ============ DETAIL SCREEN ============ -->
+        <!-- ============ DETAIL / PROCESSING / RESULT ============ -->
         <ScrollView
             android:id="@+id/detailScroll"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:fillViewport="true"
-            android:paddingStart="20dp"
-            android:paddingTop="12dp"
-            android:paddingEnd="20dp"
+            android:paddingStart="16dp"
+            android:paddingTop="8dp"
+            android:paddingEnd="16dp"
             android:paddingBottom="16dp"
             android:visibility="gone">
 
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
+                android:layout_height="match_parent"
                 android:orientation="vertical">
 
-                <!-- Preview: dark slate face in both themes (mockup),
-                     file/result centred, play overlay for video,
-                     duration badge bottom-right for video. -->
+                <!-- Preview -->
                 <com.google.android.material.card.MaterialCardView
                     android:id="@+id/cardDetails"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:visibility="gone"
                     app:cardBackgroundColor="@color/wa_preview_bg"
-                    app:cardCornerRadius="16dp"
+                    app:cardCornerRadius="18dp"
                     app:cardElevation="0dp"
                     app:strokeColor="@color/wa_card_stroke"
                     app:strokeWidth="1dp">
 
                     <FrameLayout
                         android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:minHeight="190dp">
+                        android:layout_height="200dp">
 
                         <ImageView
                             android:id="@+id/ivPreview"
                             android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:adjustViewBounds="true"
+                            android:layout_height="match_parent"
                             android:contentDescription="Preview"
-                            android:maxHeight="210dp"
-                            android:minHeight="190dp"
-                            android:scaleType="fitCenter"
+                            android:scaleType="centerCrop"
                             android:visibility="gone" />
 
                         <ImageView
@@ -560,12 +623,9 @@
                         <ImageView
                             android:id="@+id/ivResultPreview"
                             android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:adjustViewBounds="true"
+                            android:layout_height="match_parent"
                             android:contentDescription="Result preview"
-                            android:maxHeight="210dp"
-                            android:minHeight="190dp"
-                            android:scaleType="fitCenter"
+                            android:scaleType="centerCrop"
                             android:visibility="gone" />
 
                         <ImageView
@@ -595,14 +655,14 @@
                     </FrameLayout>
                 </com.google.android.material.card.MaterialCardView>
 
-                <!-- File card: kind chip + meta, name + size. -->
+                <!-- File card: icon tile + name + meta. -->
                 <com.google.android.material.card.MaterialCardView
                     android:id="@+id/cardFile"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
                     app:cardBackgroundColor="@color/wa_card"
-                    app:cardCornerRadius="16dp"
+                    app:cardCornerRadius="18dp"
                     app:cardElevation="0dp"
                     app:strokeColor="@color/wa_card_stroke"
                     app:strokeWidth="1dp">
@@ -610,87 +670,79 @@
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:orientation="vertical"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
                         android:padding="14dp">
 
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:gravity="center_vertical"
-                            android:orientation="horizontal">
-
-                            <TextView
-                                android:id="@+id/tvKindChip"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:background="@drawable/bg_wa_target_chip"
-                                android:letterSpacing="0.06"
-                                android:paddingStart="9dp"
-                                android:paddingTop="3dp"
-                                android:paddingEnd="9dp"
-                                android:paddingBottom="3dp"
-                                android:text="VIDEO"
-                                android:textColor="@color/wa_accent"
-                                android:textSize="11sp"
-                                android:textStyle="bold" />
-
-                            <TextView
-                                android:id="@+id/tvDetails"
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_marginStart="10dp"
-                                android:layout_weight="1"
-                                android:ellipsize="end"
-                                android:gravity="end"
-                                android:maxLines="1"
-                                android:textColor="@color/hakunaa_text_secondary"
-                                android:textSize="12sp" />
-                        </LinearLayout>
+                        <ImageView
+                            android:id="@+id/ivFileIcon"
+                            android:layout_width="46dp"
+                            android:layout_height="46dp"
+                            android:background="@drawable/bg_wa_tile_video"
+                            android:contentDescription="File"
+                            android:padding="11dp"
+                            android:src="@drawable/ic_video"
+                            android:tint="@color/wa_icon_video" />
 
                         <LinearLayout
-                            android:layout_width="match_parent"
+                            android:layout_width="0dp"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="10dp"
-                            android:gravity="center_vertical"
-                            android:orientation="horizontal">
+                            android:layout_marginStart="12dp"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
 
                             <TextView
                                 android:id="@+id/tvFileName"
-                                android:layout_width="0dp"
+                                android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:layout_weight="1"
                                 android:ellipsize="end"
                                 android:maxLines="1"
                                 android:textColor="@color/hakunaa_text"
                                 android:textSize="15sp"
                                 android:textStyle="bold" />
 
-                            <TextView
-                                android:id="@+id/tvFileSize"
-                                android:layout_width="wrap_content"
+                            <LinearLayout
+                                android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:layout_marginStart="10dp"
-                                android:textColor="@color/hakunaa_text_secondary"
-                                android:textSize="13sp" />
-                        </LinearLayout>
+                                android:layout_marginTop="2dp"
+                                android:orientation="horizontal">
 
-                        <!-- GIF warning: an animated GIF is optimized
-                             as a still image (first frame only). -->
-                        <TextView
-                            android:id="@+id/tvGifWarning"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="10dp"
-                            android:background="@color/hakunaa_warning_bg"
-                            android:padding="8dp"
-                            android:text="Animated GIF — only the first frame is kept. The animation is not preserved."
-                            android:textColor="@color/hakunaa_warning_text"
-                            android:textSize="13sp"
-                            android:visibility="gone" />
+                                <TextView
+                                    android:id="@+id/tvFileSize"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:textColor="@color/hakunaa_text_secondary"
+                                    android:textSize="13sp" />
+
+                                <TextView
+                                    android:id="@+id/tvDetails"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="6dp"
+                                    android:layout_weight="1"
+                                    android:ellipsize="end"
+                                    android:maxLines="1"
+                                    android:textColor="@color/hakunaa_text_secondary"
+                                    android:textSize="13sp" />
+                            </LinearLayout>
+
+                            <TextView
+                                android:id="@+id/tvGifWarning"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="10dp"
+                                android:background="@color/hakunaa_warning_bg"
+                                android:padding="8dp"
+                                android:text="Animated GIF — only the first frame is kept. The animation is not preserved."
+                                android:textColor="@color/hakunaa_warning_text"
+                                android:textSize="13sp"
+                                android:visibility="gone" />
+                        </LinearLayout>
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
 
-                <!-- Target line (plain, mockup — not a chip). -->
+                <!-- Target + status (pre-optimize detail only;
+                     hidden while processing and on result). -->
                 <TextView
                     android:id="@+id/tvTarget"
                     android:layout_width="wrap_content"
@@ -699,8 +751,6 @@
                     android:textColor="@color/hakunaa_text_secondary"
                     android:textSize="13sp" />
 
-                <!-- Status line (ready / cancelled / failed states;
-                     hidden while processing — progress carries it). -->
                 <TextView
                     android:id="@+id/tvStatus"
                     android:layout_width="wrap_content"
@@ -710,69 +760,21 @@
                     android:textColor="@color/hakunaa_text_secondary"
                     android:textSize="14sp" />
 
-                <!-- Processing: label + percent, bar, single-pass
-                     line, output details card. ONE Cancel only —
-                     the pinned bottom button (no duplicate here). -->
+                <!-- Processing card + tip. ONE Cancel only — the
+                     pinned bottom button. -->
                 <LinearLayout
                     android:id="@+id/layoutProgress"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="16dp"
+                    android:layout_marginTop="12dp"
                     android:orientation="vertical"
                     android:visibility="gone">
 
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal">
-
-                        <TextView
-                            android:id="@+id/tvProgressText"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:text="Optimizing…"
-                            android:textColor="@color/hakunaa_text"
-                            android:textSize="16sp"
-                            android:textStyle="bold" />
-
-                        <TextView
-                            android:id="@+id/tvProgressPercent"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:textColor="@color/hakunaa_text"
-                            android:textSize="16sp"
-                            android:textStyle="bold" />
-                    </LinearLayout>
-
-                    <ProgressBar
-                        android:id="@+id/progressBar"
-                        style="?android:attr/progressBarStyleHorizontal"
-                        android:layout_width="match_parent"
-                        android:layout_height="6dp"
-                        android:layout_marginTop="10dp"
-                        android:max="100"
-                        android:progressBackgroundTint="@color/wa_progress_track"
-                        android:progressTint="@color/wa_accent" />
-
-                    <TextView
-                        android:id="@+id/tvProgressMeta"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:textColor="@color/hakunaa_text_secondary"
-                        android:textSize="13sp" />
-
-                    <!-- Output details (processing only). -->
                     <com.google.android.material.card.MaterialCardView
-                        android:id="@+id/cardProcessingInfo"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="16dp"
-                        android:visibility="gone"
                         app:cardBackgroundColor="@color/wa_card"
-                        app:cardCornerRadius="16dp"
+                        app:cardCornerRadius="18dp"
                         app:cardElevation="0dp"
                         app:strokeColor="@color/wa_card_stroke"
                         app:strokeWidth="1dp">
@@ -781,7 +783,7 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:orientation="vertical"
-                            android:padding="14dp">
+                            android:padding="16dp">
 
                             <LinearLayout
                                 android:layout_width="match_parent"
@@ -790,96 +792,263 @@
                                 android:orientation="horizontal">
 
                                 <TextView
+                                    android:id="@+id/tvProgressText"
                                     android:layout_width="0dp"
                                     android:layout_height="wrap_content"
                                     android:layout_weight="1"
-                                    android:text="Output"
-                                    android:textColor="@color/hakunaa_text_secondary"
-                                    android:textSize="13sp" />
+                                    android:text="Optimizing…"
+                                    android:textColor="@color/hakunaa_text"
+                                    android:textSize="16sp"
+                                    android:textStyle="bold" />
 
                                 <TextView
-                                    android:id="@+id/tvProcOutput"
+                                    android:id="@+id/tvProgressPercent"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:textColor="@color/hakunaa_text"
-                                    android:textSize="13sp"
+                                    android:textColor="@color/wa_accent"
+                                    android:textSize="22sp"
                                     android:textStyle="bold" />
                             </LinearLayout>
 
-                            <View
+                            <ProgressBar
+                                android:id="@+id/progressBar"
+                                style="?android:attr/progressBarStyleHorizontal"
                                 android:layout_width="match_parent"
-                                android:layout_height="1dp"
+                                android:layout_height="8dp"
                                 android:layout_marginTop="12dp"
-                                android:background="@color/wa_divider" />
+                                android:max="100"
+                                android:progressDrawable="@drawable/bg_wa_progress" />
 
+                            <!-- Output details (processing only). -->
                             <LinearLayout
+                                android:id="@+id/cardProcessingInfo"
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:layout_marginTop="12dp"
-                                android:gravity="center_vertical"
-                                android:orientation="horizontal">
+                                android:layout_marginTop="16dp"
+                                android:orientation="vertical"
+                                android:visibility="gone">
 
-                                <TextView
-                                    android:layout_width="0dp"
+                                <LinearLayout
+                                    android:layout_width="match_parent"
                                     android:layout_height="wrap_content"
-                                    android:layout_weight="1"
-                                    android:text="Target size"
-                                    android:textColor="@color/hakunaa_text_secondary"
-                                    android:textSize="13sp" />
+                                    android:gravity="center_vertical"
+                                    android:orientation="horizontal">
 
-                                <TextView
-                                    android:id="@+id/tvProcTarget"
-                                    android:layout_width="wrap_content"
+                                    <TextView
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_weight="1"
+                                        android:text="Target"
+                                        android:textColor="@color/hakunaa_text_secondary"
+                                        android:textSize="13sp" />
+
+                                    <TextView
+                                        android:id="@+id/tvProcTarget"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:textColor="@color/hakunaa_text"
+                                        android:textSize="13sp"
+                                        android:textStyle="bold" />
+                                </LinearLayout>
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
                                     android:layout_height="wrap_content"
-                                    android:textColor="@color/hakunaa_text"
-                                    android:textSize="13sp"
-                                    android:textStyle="bold" />
+                                    android:layout_marginTop="12dp"
+                                    android:gravity="center_vertical"
+                                    android:orientation="horizontal">
+
+                                    <TextView
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_weight="1"
+                                        android:text="Output"
+                                        android:textColor="@color/hakunaa_text_secondary"
+                                        android:textSize="13sp" />
+
+                                    <TextView
+                                        android:id="@+id/tvProcOutput"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:textColor="@color/hakunaa_text"
+                                        android:textSize="13sp"
+                                        android:textStyle="bold" />
+                                </LinearLayout>
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="12dp"
+                                    android:gravity="center_vertical"
+                                    android:orientation="horizontal">
+
+                                    <TextView
+                                        android:id="@+id/tvProcThirdLabel"
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_weight="1"
+                                        android:text="Audio"
+                                        android:textColor="@color/hakunaa_text_secondary"
+                                        android:textSize="13sp" />
+
+                                    <TextView
+                                        android:id="@+id/tvProcThird"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:textColor="@color/hakunaa_text"
+                                        android:textSize="13sp"
+                                        android:textStyle="bold" />
+                                </LinearLayout>
                             </LinearLayout>
+                        </LinearLayout>
+                    </com.google.android.material.card.MaterialCardView>
 
-                            <View
-                                android:layout_width="match_parent"
-                                android:layout_height="1dp"
-                                android:layout_marginTop="12dp"
-                                android:background="@color/wa_divider" />
+                    <!-- Tip card filling the space. -->
+                    <com.google.android.material.card.MaterialCardView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        app:cardBackgroundColor="@color/wa_limits_bg"
+                        app:cardCornerRadius="18dp"
+                        app:cardElevation="0dp"
+                        app:strokeColor="@color/wa_limits_stroke"
+                        app:strokeWidth="1dp">
 
-                            <LinearLayout
-                                android:layout_width="match_parent"
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical"
+                            android:padding="16dp">
+
+                            <TextView
+                                android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:layout_marginTop="12dp"
-                                android:gravity="center_vertical"
-                                android:orientation="horizontal">
+                                android:text="Almost there"
+                                android:textColor="@color/hakunaa_text"
+                                android:textSize="15sp"
+                                android:textStyle="bold" />
 
-                                <TextView
-                                    android:id="@+id/tvProcThirdLabel"
-                                    android:layout_width="0dp"
-                                    android:layout_height="wrap_content"
-                                    android:layout_weight="1"
-                                    android:text="Audio"
-                                    android:textColor="@color/hakunaa_text_secondary"
-                                    android:textSize="13sp" />
-
-                                <TextView
-                                    android:id="@+id/tvProcThird"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:textColor="@color/hakunaa_text"
-                                    android:textSize="13sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
+                            <TextView
+                                android:id="@+id/tvProgressMeta"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="3dp"
+                                android:text="Your file stays on this phone."
+                                android:textColor="@color/hakunaa_text_secondary"
+                                android:textSize="13sp" />
                         </LinearLayout>
                     </com.google.android.material.card.MaterialCardView>
                 </LinearLayout>
 
-                <!-- Result card: ready line, before → after sizes
-                     with smaller chip, target line, saved line. -->
-                <com.google.android.material.card.MaterialCardView
+                <!-- Result: gradient success card with the proper
+                     View button INSIDE it. -->
+                <LinearLayout
                     android:id="@+id/resultInfo"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="16dp"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_wa_hero"
+                    android:orientation="vertical"
+                    android:padding="18dp"
+                    android:visibility="gone">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <ImageView
+                            android:layout_width="34dp"
+                            android:layout_height="34dp"
+                            android:background="@drawable/bg_wa_check_circle"
+                            android:contentDescription="Ready"
+                            android:padding="8dp"
+                            android:src="@drawable/ic_check"
+                            android:tint="#007A67" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="12dp"
+                            android:text="Ready for WhatsApp"
+                            android:textColor="#FFFFFF"
+                            android:textSize="17sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/tvResultSizes"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="14dp"
+                        android:textColor="#FFFFFF"
+                        android:textSize="20sp"
+                        android:textStyle="bold" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/tvResultSmaller"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:background="@drawable/bg_wa_hero_pill"
+                            android:paddingStart="10dp"
+                            android:paddingTop="4dp"
+                            android:paddingEnd="10dp"
+                            android:paddingBottom="4dp"
+                            android:textColor="#FFFFFF"
+                            android:textSize="12sp"
+                            android:textStyle="bold"
+                            android:visibility="gone" />
+
+                        <TextView
+                            android:id="@+id/tvResultTarget"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="10dp"
+                            android:layout_weight="1"
+                            android:textColor="#E6FFF2"
+                            android:textSize="13sp" />
+                    </LinearLayout>
+
+                    <!-- Proper View button inside the Ready card:
+                         white filled, green bold label, play icon.
+                         Label per kind in code (View video / photo /
+                         PDF). Never saves, never changes result. -->
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnViewResult"
+                        android:layout_width="match_parent"
+                        android:layout_height="50dp"
+                        android:layout_marginTop="16dp"
+                        android:backgroundTint="#FFFFFF"
+                        android:text="View video"
+                        android:textAllCaps="false"
+                        android:textColor="#007A67"
+                        android:textSize="15sp"
+                        android:textStyle="bold"
+                        app:cornerRadius="14dp"
+                        app:icon="@drawable/ic_play_circle"
+                        app:iconGravity="textStart"
+                        app:iconPadding="8dp"
+                        app:iconSize="20dp"
+                        app:iconTint="#007A67" />
+                </LinearLayout>
+
+                <!-- Result details card. -->
+                <com.google.android.material.card.MaterialCardView
+                    android:id="@+id/cardResultDetails"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
                     android:visibility="gone"
                     app:cardBackgroundColor="@color/wa_card"
-                    app:cardCornerRadius="16dp"
+                    app:cardCornerRadius="18dp"
                     app:cardElevation="0dp"
                     app:strokeColor="@color/wa_card_stroke"
                     app:strokeWidth="1dp">
@@ -890,106 +1059,95 @@
                         android:orientation="vertical"
                         android:padding="16dp">
 
+                        <TextView
+                            android:id="@+id/tvResultFileName"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:textColor="@color/hakunaa_text"
+                            android:textSize="15sp"
+                            android:textStyle="bold" />
+
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
+                            android:layout_marginTop="12dp"
                             android:gravity="center_vertical"
                             android:orientation="horizontal">
 
-                            <ImageView
-                                android:layout_width="26dp"
-                                android:layout_height="26dp"
-                                android:background="@drawable/bg_wa_check_circle"
-                                android:contentDescription="Ready"
-                                android:padding="6dp"
-                                android:src="@drawable/ic_check"
-                                android:tint="@color/wa_accent" />
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="Format"
+                                android:textColor="@color/hakunaa_text_secondary"
+                                android:textSize="13sp" />
 
                             <TextView
+                                android:id="@+id/tvResultFormat"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:layout_marginStart="10dp"
-                                android:text="Ready for WhatsApp"
                                 android:textColor="@color/hakunaa_text"
-                                android:textSize="16sp"
+                                android:textSize="13sp"
                                 android:textStyle="bold" />
                         </LinearLayout>
 
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="14dp"
+                            android:layout_marginTop="12dp"
                             android:gravity="center_vertical"
                             android:orientation="horizontal">
 
                             <TextView
-                                android:id="@+id/tvResultSizes"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="Quality"
+                                android:textColor="@color/hakunaa_text_secondary"
+                                android:textSize="13sp" />
+
+                            <TextView
+                                android:id="@+id/tvResultQuality"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:textColor="@color/hakunaa_text"
-                                android:textSize="16sp"
+                                android:textSize="13sp"
                                 android:textStyle="bold" />
-
-                            <TextView
-                                android:id="@+id/tvResultSmaller"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginStart="10dp"
-                                android:background="@drawable/bg_wa_target_chip"
-                                android:paddingStart="8dp"
-                                android:paddingTop="3dp"
-                                android:paddingEnd="8dp"
-                                android:paddingBottom="3dp"
-                                android:textColor="@color/wa_accent"
-                                android:textSize="12sp"
-                                android:textStyle="bold"
-                                android:visibility="gone" />
                         </LinearLayout>
 
-                        <TextView
-                            android:id="@+id/tvResultTarget"
-                            android:layout_width="wrap_content"
+                        <LinearLayout
+                            android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:textColor="@color/hakunaa_text_secondary"
-                            android:textSize="13sp" />
+                            android:layout_marginTop="12dp"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
 
-                        <TextView
-                            android:id="@+id/tvSaved"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:textColor="@color/wa_accent"
-                            android:textSize="13sp"
-                            android:textStyle="bold"
-                            android:visibility="gone" />
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="Saved to"
+                                android:textColor="@color/hakunaa_text_secondary"
+                                android:textSize="13sp" />
+
+                            <TextView
+                                android:id="@+id/tvSaved"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="Cache · tap Save to keep"
+                                android:textColor="@color/hakunaa_text"
+                                android:textSize="13sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
 
-                <!-- View the optimized result (plain accent link
-                     below the card, mockup): PDF external viewer,
-                     video in-app player, photo fullscreen. Label
-                     set in code. -->
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnViewResult"
-                    style="@style/Widget.Material3.Button.TextButton"
-                    android:layout_width="wrap_content"
-                    android:layout_height="44dp"
-                    android:layout_marginTop="8dp"
-                    android:insetBottom="0dp"
-                    android:insetLeft="0dp"
-                    android:insetRight="0dp"
-                    android:insetTop="0dp"
-                    android:minHeight="0dp"
-                    android:minWidth="0dp"
-                    android:paddingStart="0dp"
-                    android:paddingEnd="12dp"
-                    android:text="View video"
-                    android:textAllCaps="false"
-                    android:textColor="@color/wa_accent"
-                    android:textSize="14sp"
-                    android:textStyle="bold"
-                    android:visibility="gone" />
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1" />
             </LinearLayout>
         </ScrollView>
     </FrameLayout>
@@ -1001,9 +1159,9 @@
         android:layout_height="wrap_content"
         android:background="@color/wa_page"
         android:orientation="vertical"
-        android:paddingStart="20dp"
+        android:paddingStart="16dp"
         android:paddingTop="10dp"
-        android:paddingEnd="20dp"
+        android:paddingEnd="16dp"
         android:paddingBottom="16dp"
         android:visibility="gone">
 
@@ -1021,7 +1179,7 @@
                 android:id="@+id/btnBack"
                 style="@style/Widget.Material3.Button.OutlinedButton"
                 android:layout_width="0dp"
-                android:layout_height="54dp"
+                android:layout_height="56dp"
                 android:layout_weight="1"
                 android:backgroundTint="@color/wa_card"
                 android:text="Back"
@@ -1029,14 +1187,14 @@
                 android:textColor="@color/hakunaa_text"
                 android:textSize="15sp"
                 android:textStyle="bold"
-                app:cornerRadius="14dp"
+                app:cornerRadius="16dp"
                 app:strokeColor="@color/wa_card_stroke"
                 app:strokeWidth="1dp" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnOptimize"
                 android:layout_width="0dp"
-                android:layout_height="54dp"
+                android:layout_height="56dp"
                 android:layout_marginStart="12dp"
                 android:layout_weight="2.2"
                 android:backgroundTint="@color/wa_accent_filled"
@@ -1047,12 +1205,12 @@
                 android:textColor="#FFFFFF"
                 android:textSize="15sp"
                 android:textStyle="bold"
-                app:cornerRadius="14dp" />
+                app:cornerRadius="16dp" />
         </LinearLayout>
 
-        <!-- Result state: ONLY Share to WhatsApp (filled, wider)
-             + Save (outlined). No Back button — toolbar arrow /
-             back gesture still work. -->
+        <!-- Result state: ONLY Share to WhatsApp (filled green,
+             wider) + Save (green outline). No Back button —
+             toolbar arrow / back gesture still work. -->
         <LinearLayout
             android:id="@+id/resultButtons"
             android:layout_width="match_parent"
@@ -1060,39 +1218,70 @@
             android:orientation="horizontal"
             android:visibility="gone">
 
-            <com.google.android.material.button.MaterialButton
+            <!-- Share: bright green gradient, WhatsApp glyph,
+                 white bold label (custom view so the gradient
+                 is real, not a flat tint). -->
+            <LinearLayout
                 android:id="@+id/btnShareWa"
                 android:layout_width="0dp"
-                android:layout_height="54dp"
+                android:layout_height="58dp"
                 android:layout_weight="1.6"
-                android:backgroundTint="@color/wa_accent_filled"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:text="Share to WhatsApp"
-                android:textAllCaps="false"
-                android:textColor="#FFFFFF"
-                android:textSize="15sp"
-                android:textStyle="bold"
-                app:cornerRadius="14dp" />
+                android:background="@drawable/bg_wa_share_gradient"
+                android:clickable="true"
+                android:elevation="3dp"
+                android:focusable="true"
+                android:foreground="?attr/selectableItemBackground"
+                android:gravity="center"
+                android:orientation="horizontal"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp">
 
-            <com.google.android.material.button.MaterialButton
+                <ImageView
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:contentDescription="WhatsApp"
+                    android:src="@drawable/ic_logo_whatsapp" />
+
+                <TextView
+                    android:id="@+id/tvShareLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="Share to WhatsApp"
+                    android:textColor="#FFFFFF"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- Save: clear contrast both themes — Light white
+                 fill + green outline, Dark deep-green fill +
+                 bright outline (drawable-night). -->
+            <LinearLayout
                 android:id="@+id/btnSave"
-                style="@style/Widget.Material3.Button.OutlinedButton"
                 android:layout_width="0dp"
-                android:layout_height="54dp"
+                android:layout_height="58dp"
                 android:layout_marginStart="12dp"
                 android:layout_weight="1"
-                android:backgroundTint="@color/wa_card"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:text="Save"
-                android:textAllCaps="false"
-                android:textColor="@color/hakunaa_text"
-                android:textSize="15sp"
-                android:textStyle="bold"
-                app:cornerRadius="14dp"
-                app:strokeColor="@color/wa_card_stroke"
-                app:strokeWidth="1dp" />
+                android:background="@drawable/bg_wa_save_button"
+                android:clickable="true"
+                android:focusable="true"
+                android:foreground="?attr/selectableItemBackground"
+                android:gravity="center"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/tvSaveLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="Save"
+                    android:textColor="@color/wa_save_text"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
         </LinearLayout>
     </LinearLayout>
 </LinearLayout>

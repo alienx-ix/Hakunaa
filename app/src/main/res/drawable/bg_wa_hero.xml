@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- WhatsApp Optimize better design: premium green gradient hero /
+     success card (same in Light + Dark, mockup). -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:angle="135"
+        android:startColor="#004D40"
+        android:centerColor="#128C7E"
+        android:endColor="#25C05E"
+        android:type="linear" />
+    <corners android:radius="22dp" />
+</shape>
