@@ -1221,17 +1221,34 @@ class MainActivity : AppCompatActivity() {
         )
         var openCategory: Triple<String, String, String>? = null
 
+        // Professional theme-matching card (2026-12-11: the old
+        // platform AlertDialog rendered as a plain grey square
+        // box). Same card language as the remove-favorite dialog:
+        // rounded themed surface + lite border on a transparent
+        // window, in-card title/subtitle, bordered rows, and
+        // styled Cancel / Done buttons. Flow is unchanged:
+        // categories -> tools -> pin/unpin many -> Done.
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(10), dp(20), dp(4))
+            background = roundedBg(
+                Color.WHITE, 24f, this@MainActivity,
+                com.hakunaa.app.core.AppTheme.liteBorder()
+            )
+            setPadding(dp(20), dp(20), dp(20), dp(16))
         }
-        // Header row: back arrow (in a category) + title text.
+        // Header row: back tile (in a category) + title/subtitle.
         val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         val backBtn = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            background = roundedBg(
+                MainColors.searchBg, 12f, this@MainActivity,
+                com.hakunaa.app.core.AppTheme.liteBorder()
+            )
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply {
+                marginEnd = dp(12)
+            }
             visibility = View.GONE
             isClickable = true
             isFocusable = true
@@ -1240,16 +1257,36 @@ class MainActivity : AppCompatActivity() {
                 layoutParams = FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER)
             })
         }
-        val headerText = textView(
-            "Choose a category", 14f, MainColors.secondary
-        ).apply {
+        val headerTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
             )
         }
+        headerTexts.addView(textView("Add favorite", 19f, MainColors.text, bold = true))
+        val headerText = textView(
+            "Choose a category", 13f, MainColors.secondary
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(2) }
+        }
+        headerTexts.addView(headerText)
         headerRow.addView(backBtn)
-        headerRow.addView(headerText)
+        headerRow.addView(headerTexts)
         container.addView(headerRow)
+        // Hairline under the header, themed in both modes.
+        container.addView(View(this).apply {
+            setBackgroundColor(
+                com.hakunaa.app.core.AppTheme.pick(
+                    Color.parseColor("#E8ECF2"), Color.parseColor("#2A333F")
+                )
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1)
+            ).apply { topMargin = dp(14) }
+        })
 
         val listCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val scroll = ScrollView(this).apply {
@@ -1258,8 +1295,15 @@ class MainActivity : AppCompatActivity() {
             isHorizontalScrollBarEnabled = false
             scrollBarStyle = View.SCROLLBARS_INSIDE_OVERLAY
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(440)
-            ).apply { topMargin = dp(8) }
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(
+                    minOf(
+                        440,
+                        (resources.configuration.screenHeightDp - 240)
+                            .coerceAtLeast(240)
+                    )
+                )
+            ).apply { topMargin = dp(12) }
             addView(listCol)
         }
         container.addView(scroll)
@@ -1269,11 +1313,22 @@ class MainActivity : AppCompatActivity() {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(10), dp(8), dp(10), dp(8))
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                // Minimal themed face + lite border; pinned rows
+                // take a warm gold face/border in BOTH modes so
+                // the selected state is unmistakable (the old
+                // white row face vanished into the dark dialog).
                 background = roundedBg(
-                    if (isPinned) Color.parseColor("#FFF6DB") else Color.WHITE,
+                    if (isPinned) com.hakunaa.app.core.AppTheme.pick(
+                        Color.parseColor("#FFF6DB"), Color.parseColor("#2E2A1A")
+                    ) else com.hakunaa.app.core.AppTheme.pick(
+                        Color.parseColor("#F8FAFC"),
+                        com.hakunaa.app.core.AppTheme.SURFACE
+                    ),
                     16f, this@MainActivity,
-                    if (isPinned) Color.parseColor("#F5D98B") else MainColors.border
+                    if (isPinned) com.hakunaa.app.core.AppTheme.pick(
+                        Color.parseColor("#F5D98B"), Color.parseColor("#8A6D2F")
+                    ) else com.hakunaa.app.core.AppTheme.liteBorder()
                 )
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1304,11 +1359,30 @@ class MainActivity : AppCompatActivity() {
                 ).apply { topMargin = dp(1) }
             })
             row.addView(texts)
+            // Pin state as a clear pill chip, not bare text.
             row.addView(textView(
                 if (isPinned) "★ Pinned" else "＋ Pin", 13f,
-                if (isPinned) Color.parseColor("#B26A00") else MainColors.blue,
+                if (isPinned) com.hakunaa.app.core.AppTheme.pick(
+                    Color.parseColor("#B26A00"), Color.parseColor("#F0C75E")
+                ) else MainColors.blue,
                 bold = true
-            ))
+            ).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(10), dp(5), dp(10), dp(5))
+                background = roundedBg(
+                    if (isPinned) com.hakunaa.app.core.AppTheme.pick(
+                        Color.parseColor("#FFF1C2"), Color.parseColor("#3A3018")
+                    ) else com.hakunaa.app.core.AppTheme.pick(
+                        Color.parseColor("#E3EDFD"), Color.parseColor("#1E2A3C")
+                    ),
+                    12f, this@MainActivity,
+                    if (isPinned) com.hakunaa.app.core.AppTheme.pick(
+                        Color.parseColor("#F0C75E"), Color.parseColor("#8A6D2F")
+                    ) else com.hakunaa.app.core.AppTheme.pick(
+                        Color.parseColor("#B9D2F5"), Color.parseColor("#3D5A80")
+                    )
+                )
+            })
             return row
         }
 
@@ -1330,9 +1404,14 @@ class MainActivity : AppCompatActivity() {
                     val row = LinearLayout(this).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
-                        setPadding(dp(12), dp(12), dp(12), dp(12))
+                        setPadding(dp(14), dp(12), dp(14), dp(12))
                         background = roundedBg(
-                            Color.WHITE, 16f, this@MainActivity, MainColors.border
+                            com.hakunaa.app.core.AppTheme.pick(
+                                Color.parseColor("#F8FAFC"),
+                                com.hakunaa.app.core.AppTheme.SURFACE
+                            ),
+                            16f, this@MainActivity,
+                            com.hakunaa.app.core.AppTheme.liteBorder()
                         )
                         layoutParams = LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1389,11 +1468,49 @@ class MainActivity : AppCompatActivity() {
             scroll.scrollTo(0, 0)
         }
         rebuild()
-        com.hakunaa.app.core.AppTheme.platformAlertBuilder(this)
-            .setTitle("Add favorite")
-            .setView(container)
-            .setPositiveButton("Done", null)
-            .show()
+        // Cancel / Done: pinning already saved live above, so
+        // both simply close — exactly what Done, Back and
+        // outside-tap did before.
+        lateinit var dialog: androidx.appcompat.app.AlertDialog
+        val buttons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(14) }
+        }
+        fun dialogButton(label: String, bg: Int, fg: Int, stroke: Int?) =
+            textView(label, 15f, fg, bold = true).apply {
+                gravity = Gravity.CENTER
+                background = roundedBg(bg, 14f, this@MainActivity, stroke)
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
+                setOnClickListener { dialog.dismiss() }
+            }
+        buttons.addView(dialogButton(
+            "Cancel", MainColors.searchBg, MainColors.text,
+            com.hakunaa.app.core.AppTheme.liteBorder()
+        ))
+        buttons.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(12), dp(1))
+        })
+        buttons.addView(dialogButton(
+            "Done",
+            com.hakunaa.app.core.AppTheme.pick(
+                Color.parseColor("#0B57D0"), Color.parseColor("#1D6FB8")
+            ),
+            Color.WHITE, null
+        ))
+        container.addView(buttons)
+        dialog = com.hakunaa.app.core.AppTheme.platformAlertBuilder(this)
+            .setView(container).create()
+        dialog.show()
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            val widthDp = minOf(360, resources.configuration.screenWidthDp - 32)
+            setLayout(dp(widthDp), ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1657,21 +1774,91 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Real: writes CacheManager's own duration preference. */
+    /** Real: writes CacheManager's own duration preference.
+     *  Professional redesign (2026-12-11) matching the Theme
+     *  dialog: themed rounded card + selectable rows in BOTH
+     *  Light and Dark (was the plain Android list dialog).
+     *  Profile page itself unchanged. */
     private fun showCacheDialog() {
         val durations = CacheManager.DURATIONS_MINUTES
-        val labels = durations.map { CacheManager.durationLabel(it) }.toTypedArray()
-        val checked = durations.indexOf(CacheManager.getDurationMinutes(this))
-            .coerceAtLeast(0)
-        com.hakunaa.app.core.AppTheme.platformAlertBuilder(this)
-            .setTitle("Cache auto-clear")
-            .setSingleChoiceItems(labels, checked) { dialog, which ->
-                CacheManager.setDurationMinutes(this, durations[which])
-                cacheValue?.text = labels[which]
-                dialog.dismiss()
+        val current = CacheManager.getDurationMinutes(this)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(Color.WHITE, 24f, this@MainActivity, MainColors.border)
+            setPadding(dp(24), dp(24), dp(24), dp(20))
+        }
+        container.addView(textView("Cache auto-clear", 19f, MainColors.text, bold = true))
+        container.addView(textView(
+            "Unsaved results are deleted after this time", 13f, MainColors.secondary
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4) }
+        })
+        lateinit var dialog: androidx.appcompat.app.AlertDialog
+        val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        durations.forEach { minutes ->
+            val label = CacheManager.durationLabel(minutes)
+            val selected = minutes == current
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = roundedBg(
+                    if (selected) MainColors.activePill else MainColors.searchBg,
+                    16f, this@MainActivity,
+                    if (selected) MainColors.blue else MainColors.border
+                )
+                setPadding(dp(16), dp(12), dp(16), dp(12))
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(10) }
+                setOnClickListener {
+                    CacheManager.setDurationMinutes(this@MainActivity, minutes)
+                    cacheValue?.text = label
+                    dialog.dismiss()
+                }
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+            row.addView(textView(label, 16f, MainColors.text, bold = true).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                )
+            })
+            if (selected) row.addView(
+                textView("✓", 18f, MainColors.blue, bold = true)
+            )
+            rows.addView(row)
+        }
+        // 7 rows: scroll-capped so header + Cancel always fit
+        // small phones; no scroll needed on tall screens.
+        val maxRowsDp = minOf(430, resources.configuration.screenHeightDp - 280)
+            .coerceAtLeast(200)
+        container.addView(android.widget.ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            addView(rows)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(maxRowsDp)
+            )
+        })
+        container.addView(textView("Cancel", 15f, MainColors.text, bold = true).apply {
+            gravity = Gravity.CENTER
+            background = roundedBg(MainColors.searchBg, 14f, this@MainActivity, MainColors.border)
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48)
+            ).apply { topMargin = dp(16) }
+            setOnClickListener { dialog.dismiss() }
+        })
+        dialog = com.hakunaa.app.core.AppTheme.platformAlertBuilder(this)
+            .setView(container).create()
+        dialog.show()
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            val widthDp = minOf(340, resources.configuration.screenWidthDp - 48)
+            setLayout(dp(widthDp), ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
     }
 
     private fun notificationsOn(): Boolean =

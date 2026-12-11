@@ -572,6 +572,16 @@ class VideoToolsActivity : AppCompatActivity() {
         }
     }
 
+    /** Flexible empty space: absorbs leftover height on tall
+     *  screens (collapses to 0 on short ones), so fixed screens
+     *  distribute their content instead of leaving one dead gap
+     *  at the bottom. Layout only — no visible element. */
+    private fun flexSpacer(): View = View(this).apply {
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+        )
+    }
+
     /** Selectable option row (name + detail, tap to select).
      * Selected = pink tint + pink border + check mark. */
     private fun optionRow(
@@ -2212,10 +2222,21 @@ class VideoToolsActivity : AppCompatActivity() {
         content.addView(quickHeaderCard())
         val optionsBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
+            // Quick only: options area takes the leftover height
+            // (weight 1) and buildQuickOptions spreads it between
+            // its sections with flex spacers — no dead empty space
+            // above the Compress button on tall screens. Advanced
+            // keeps wrap-content + the weight-1 spacer below.
+            layoutParams = if (compressTab == 0) {
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+                )
+            } else {
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            }
         }
         val actionBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -2230,9 +2251,19 @@ class VideoToolsActivity : AppCompatActivity() {
         // now (Quick used to scroll; the user says that is the
         // "worst behavior" and never asked for it).
         content.addView(View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
-            )
+            // Quick: optionsBox (weight 1, spacers inside) already
+            // absorbs the leftover height, so this is just a small
+            // fixed gap above the pinned Compress button.
+            // Advanced: weight-1 spacer as before.
+            layoutParams = if (compressTab == 0) {
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(4)
+                )
+            } else {
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+                )
+            }
         })
         content.addView(actionBox)
         val pv = addProgressViews(content)
@@ -2278,6 +2309,12 @@ class VideoToolsActivity : AppCompatActivity() {
             )
         }
         content.addView(middleBox)
+        // Distribute leftover height around the info section
+        // (top + middle flex spacers) instead of one dead gap
+        // above the bottom button. Hidden with the info section
+        // when results show, so results keep the full screen.
+        val smartTopSpacer = flexSpacer()
+        middleBox.addView(smartTopSpacer)
         // Smart instructions card (v0.1.201): fills the empty
         // middle with what Smart does. It STAYS visible while
         // compressing and after results (user 2026-11-28) — the
@@ -2364,6 +2401,8 @@ class VideoToolsActivity : AppCompatActivity() {
             ).apply { topMargin = dp(6) }
         }
         middleBox.addView(priorityHint)
+        val smartMidSpacer = flexSpacer()
+        middleBox.addView(smartMidSpacer)
         // Show/hide the whole info section (instructions card +
         // priority options). Progress time = visible; results
         // time = hidden so the 4 results get the full screen.
@@ -2373,6 +2412,8 @@ class VideoToolsActivity : AppCompatActivity() {
             priorityLabel.visibility = vis
             priorityChips.visibility = vis
             priorityHint.visibility = vis
+            smartTopSpacer.visibility = vis
+            smartMidSpacer.visibility = vis
         }
         val pv = addProgressViews(middleBox)
         // Progress bar — thin and professional with breathing room
@@ -2422,7 +2463,13 @@ class VideoToolsActivity : AppCompatActivity() {
                 pv.status.text = if (savedOk) "Done — saved to Movies/Hakunaa"
                 else "Done, but couldn't save"
             }
-        }.apply { visibility = View.GONE }
+        }.apply {
+            visibility = View.GONE
+            textSize = 14.5f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
+            ).apply { topMargin = dp(12) }
+        }
         content.addView(smartSaveBtn)
         smartAnalyzeBtn = actionButton("Analyze & Compress") {
             // Progress time: the info section (instructions +
@@ -2433,6 +2480,11 @@ class VideoToolsActivity : AppCompatActivity() {
             pv.status.visibility = View.VISIBLE
             pv.result.visibility = View.VISIBLE
             runSmart(pv, resultBox) { setInfoVisible(false) }
+        }.apply {
+            textSize = 14.5f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
+            ).apply { topMargin = dp(12) }
         }
         content.addView(smartAnalyzeBtn)
         // Fresh screen (no results yet): Analyze visible, Save
@@ -2804,12 +2856,14 @@ class VideoToolsActivity : AppCompatActivity() {
             rows.add(row)
             optionsBox.addView(row)
         }
+        optionsBox.addView(flexSpacer())
         optionsBox.addView(sectionLabel("RESOLUTION"))
         // v0.1.213 (user 2026-12-01 07:18 IST): Quick uses the
         // compact Resolution row (Original/1080/720/480 + More) —
         // NOT the shared resolutionChips (all 9 inline, 3 rows).
         // Convert keeps resolutionChips unchanged.
         optionsBox.addView(quickResolutionRow(quickRes) { quickRes = it })
+        optionsBox.addView(flexSpacer())
         optionsBox.addView(sectionLabel("CODEC"))
         optionsBox.addView(codecChips(quickCodec) { quickCodec = it })
         // v0.1.213 fix REVERTED (user 2026-12-01 07:21 IST):
@@ -2820,6 +2874,7 @@ class VideoToolsActivity : AppCompatActivity() {
         // their request). The no-scroll fix now relies on the
         // compact Resolution row (v0.1.213: 1 row + More instead of
         // 3 rows) for the space saving, NOT on removing content.
+        optionsBox.addView(flexSpacer())
         optionsBox.addView(sectionLabel("INSTRUCTIONS"))
         // (audit M-V3): NO "4K reduced to 1080p" line here — it was
         // false. Quick defaults to Resolution.ORIGINAL and
@@ -3116,11 +3171,17 @@ class VideoToolsActivity : AppCompatActivity() {
         // must NOT show a negative "% smaller" in green with a Save
         // button. Bigger → red text, Back only, no Save.
         val isBigger = after >= inputSize
-        val content = newToolOverlay("Result")
+        // Fixed screen: flexible preview absorbs leftover height,
+        // Back/Save row pinned to the bottom — no empty bottom.
+        val content = newFixedToolOverlay("Result")
         val preview = ExoVideoView(this).apply {
+            // Flexible preview (weight 1, min 180dp): tall screens
+            // grow the preview instead of leaving dead space
+            // below the Back/Save row. FIT aspect, never stretched.
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(180)
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
             ).apply { topMargin = dp(12) }
+            minimumHeight = dp(180)
         }
         preview.setVideoURI(Uri.fromFile(out))
         // Tap the preview to play / pause in place (same as the
@@ -3140,7 +3201,7 @@ class VideoToolsActivity : AppCompatActivity() {
         }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(48)
-            ).apply { topMargin = dp(8) }
+            ).apply { topMargin = dp(12) }
         }
         content.addView(playBtn)
         val card = LinearLayout(this).apply {
@@ -3194,12 +3255,14 @@ class VideoToolsActivity : AppCompatActivity() {
         card.addView(saved)
         card.addView(detail)
         content.addView(card)
+        // Pinned bottom row: Back (outline) / Save (filled pink),
+        // equal weight, 52dp — same professional style everywhere.
         val bottom = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(20) }
+            ).apply { topMargin = dp(16) }
         }
         if (isBigger) {
             // (audit M-V1): a bigger file is never offered as a Save.
@@ -5014,11 +5077,17 @@ class VideoToolsActivity : AppCompatActivity() {
         // successful compression — it gets "Bigger than original" in
         // red + an Optimize button instead of Save.
         val isBigger = after >= inputSize
-        val content = newToolOverlay("Result")
+        // Fixed screen: flexible preview absorbs leftover height,
+        // Back/Save row pinned to the bottom — no empty bottom.
+        val content = newFixedToolOverlay("Result")
         val preview = ExoVideoView(this).apply {
+            // Flexible preview (weight 1, min 180dp): tall screens
+            // grow the preview instead of leaving dead space
+            // below the Back/Save row. FIT aspect, never stretched.
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(180)
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
             ).apply { topMargin = dp(12) }
+            minimumHeight = dp(180)
         }
         preview.setVideoURI(Uri.fromFile(out))
         // Tap the preview to play / pause in place (same as the
@@ -5038,7 +5107,7 @@ class VideoToolsActivity : AppCompatActivity() {
         }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(48)
-            ).apply { topMargin = dp(8) }
+            ).apply { topMargin = dp(12) }
         }
         content.addView(playBtn)
         val card = LinearLayout(this).apply {
@@ -5093,12 +5162,14 @@ class VideoToolsActivity : AppCompatActivity() {
         card.addView(saved)
         card.addView(detail)
         content.addView(card)
+        // Pinned bottom row: Back (outline) / Save (filled pink),
+        // equal weight, 52dp — same professional style everywhere.
         val bottom = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(20) }
+            ).apply { topMargin = dp(16) }
         }
         // v0.1.260 (audit H2): a bigger output is never offered as a
         // Save — it gets an Optimize button (one stronger re-encode at
@@ -5777,11 +5848,17 @@ class VideoToolsActivity : AppCompatActivity() {
         // Optimize button here: this is a format change, not a
         // compression with a stronger CRF to try.
         val isBigger = after >= inputSize
-        val content = newToolOverlay("Result")
+        // Fixed screen: flexible preview absorbs leftover height,
+        // Back/Save row pinned to the bottom — no empty bottom.
+        val content = newFixedToolOverlay("Result")
         val preview = ExoVideoView(this).apply {
+            // Flexible preview (weight 1, min 180dp): tall screens
+            // grow the preview instead of leaving dead space
+            // below the Back/Save row. FIT aspect, never stretched.
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(180)
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
             ).apply { topMargin = dp(12) }
+            minimumHeight = dp(180)
         }
         preview.setVideoURI(Uri.fromFile(out))
         content.addView(preview)
@@ -5791,7 +5868,7 @@ class VideoToolsActivity : AppCompatActivity() {
         }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(48)
-            ).apply { topMargin = dp(8) }
+            ).apply { topMargin = dp(12) }
         }
         content.addView(playBtn)
         val card = LinearLayout(this).apply {
@@ -5847,12 +5924,14 @@ class VideoToolsActivity : AppCompatActivity() {
         card.addView(saved)
         card.addView(detail)
         content.addView(card)
+        // Pinned bottom row: Back (outline) / Save (filled pink),
+        // equal weight, 52dp — same professional style everywhere.
         val bottom = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(20) }
+            ).apply { topMargin = dp(16) }
         }
         if (isBigger) {
             // (audit M-V1): a bigger file is never offered as a Save.
@@ -7391,11 +7470,17 @@ class VideoToolsActivity : AppCompatActivity() {
      * Save. No auto-save — Save is the only saver. */
     private fun showCutResult(out: File) {
         val after = out.length()
-        val content = newToolOverlay("Result")
+        // Fixed screen: flexible preview absorbs leftover height,
+        // Back/Save row pinned to the bottom — no empty bottom.
+        val content = newFixedToolOverlay("Result")
         val preview = ExoVideoView(this).apply {
+            // Flexible preview (weight 1, min 180dp): tall screens
+            // grow the preview instead of leaving dead space
+            // below the Back/Save row. FIT aspect, never stretched.
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(180)
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
             ).apply { topMargin = dp(12) }
+            minimumHeight = dp(180)
         }
         preview.setVideoURI(Uri.fromFile(out))
         // Tap the preview to play / pause in place (same as the
@@ -7415,7 +7500,7 @@ class VideoToolsActivity : AppCompatActivity() {
         }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(48)
-            ).apply { topMargin = dp(8) }
+            ).apply { topMargin = dp(12) }
         }
         content.addView(playBtn)
         val card = LinearLayout(this).apply {
@@ -7452,12 +7537,14 @@ class VideoToolsActivity : AppCompatActivity() {
         card.addView(sizes)
         card.addView(detail)
         content.addView(card)
+        // Pinned bottom row: Back (outline) / Save (filled pink),
+        // equal weight, 52dp — same professional style everywhere.
         val bottom = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(20) }
+            ).apply { topMargin = dp(16) }
         }
         val backBtn = popupPillButton("Back", false) {
             showCutterScreen()
@@ -10163,12 +10250,15 @@ class VideoToolsActivity : AppCompatActivity() {
                 0f, 0f, 0f, 0f,
                 dp(10).toFloat(), dp(10).toFloat()
             )
-            setColor(AppTheme.bg(Color.parseColor("#F8BBD0")))
+            setColor(AppTheme.pick(Color.parseColor("#F8BBD0"), Color.parseColor("#FF6FA5")))
         }
         val buttonBg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(10).toFloat()
-            setColor(AppTheme.bg(Color.parseColor("#F5F5F5")))
+            // % box track: visible in Dark (progressTrack), exact
+            // #F5F5F5 in Light. Fill above is bright #FF6FA5 in
+            // Dark so progress reads clearly on this track.
+            setColor(AppTheme.progressTrack(Color.parseColor("#F5F5F5")))
             setStroke(dp(1), AppTheme.border(Color.parseColor("#E0E0E0")))
         }
         val sideButton = FrameLayout(this).apply {
@@ -10220,7 +10310,7 @@ class VideoToolsActivity : AppCompatActivity() {
         val btn = rv.sideButton
         when (item.status) {
             MultiStatus.WAITING -> {
-                bg.setColor(AppTheme.bg(Color.parseColor("#F5F5F5")))
+                bg.setColor(AppTheme.progressTrack(Color.parseColor("#F5F5F5")))
                 bg.setStroke(dp(1), AppTheme.border(Color.parseColor("#E0E0E0")))
                 fill.visibility = View.GONE
                 label.text = "0%"
@@ -10229,7 +10319,7 @@ class VideoToolsActivity : AppCompatActivity() {
                 btn.isClickable = false
             }
             MultiStatus.COMPRESSING -> {
-                bg.setColor(AppTheme.bg(Color.parseColor("#F5F5F5")))
+                bg.setColor(AppTheme.progressTrack(Color.parseColor("#F5F5F5")))
                 bg.setStroke(dp(1), AppTheme.border(Color.parseColor("#E0E0E0")))
                 fill.visibility = View.VISIBLE
                 // (v0.1.277 V-M6): probe failed and no tick yet —

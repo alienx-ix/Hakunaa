@@ -192,11 +192,29 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
      *  header / bottom bar, white in Light) through AppTheme at
      *  creation: Light = exact white, Dark = sampled surface.
      *  Icon tiles / target chip / warning already use
-     *  night-aware @color values, so they are left alone. */
+     *  night-aware @color values, so they are left alone.
+     *
+     *  Dark card treatment (2026-12-11, user: WhatsApp Dark was
+     *  the worst / not visible): minimal dark face with a
+     *  slight green hint (#16211A) + neon WhatsApp-green border
+     *  (#25D366), like the other category cards — the old grey
+     *  surface + #2A333F outline read as a plain invisible box.
+     *  Filled primary buttons keep deep #128C7E (white text
+     *  readable) with a neon stroke so they pop on the bottom
+     *  bar; green text/icons/chevrons brighten via the night
+     *  whatsapp_green_dark. Light is untouched. */
     private fun themeCardSurfaces() {
+        val dark = AppTheme.isDark(this)
         fun walk(view: View) {
             if (view is MaterialCardView) {
-                view.setCardBackgroundColor(AppTheme.bg(Color.WHITE))
+                if (dark) {
+                    view.setCardBackgroundColor(Color.parseColor("#16211A"))
+                    view.strokeColor = AppTheme.BORDER_WHATSAPP
+                    view.strokeWidth =
+                        (resources.displayMetrics.density).toInt().coerceAtLeast(1)
+                } else {
+                    view.setCardBackgroundColor(AppTheme.bg(Color.WHITE))
+                }
             }
             if (view is ViewGroup) {
                 for (i in 0 until view.childCount) walk(view.getChildAt(i))
@@ -207,6 +225,18 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
             .setBackgroundColor(AppTheme.bg(Color.WHITE))
         findViewById<View>(R.id.detailBottomBar)
             .setBackgroundColor(AppTheme.bg(Color.WHITE))
+        if (dark) {
+            for (id in intArrayOf(R.id.btnOptimize, R.id.btnSave)) {
+                (findViewById<View>(id) as? MaterialButton)?.apply {
+                    backgroundTintList =
+                        ColorStateList.valueOf(Color.parseColor("#128C7E"))
+                    strokeColor =
+                        ColorStateList.valueOf(AppTheme.BORDER_WHATSAPP)
+                    strokeWidth =
+                        (resources.displayMetrics.density).toInt().coerceAtLeast(1)
+                }
+            }
+        }
     }
 
     /** Pick screen: pick cards + limits; header shows X (closes).
@@ -717,7 +747,12 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
                 }
                 if (filled) {
                     setTextColor(getColor(android.R.color.white))
-                    backgroundTintList = ColorStateList.valueOf(accent)
+                    // Deep green fill in Dark too (accent text
+                    // green is bright there; white on it would
+                    // wash out).
+                    backgroundTintList = ColorStateList.valueOf(
+                        AppTheme.pick(accent, Color.parseColor("#128C7E"))
+                    )
                 } else {
                     setTextColor(accent)
                     backgroundTintList = ColorStateList.valueOf(getColor(R.color.hakunaa_surface))

@@ -19,8 +19,15 @@
     <color name="hakunaa_teal_dark">#11B7A0</color>
     <color name="hakunaa_blue">#71A4F4</color>
     <color name="whatsapp_green">#25D366</color>
-    <color name="whatsapp_green_dark">#128C7E</color>
-    <color name="whatsapp_green_bg">#151C17</color>
+    <!-- Bright green for text/icons/chevrons on dark cards
+         (2026-12-11: #128C7E was dull/invisible in Dark).
+         Filled buttons keep #128C7E in code so white button
+         text stays readable. -->
+    <color name="whatsapp_green_dark">#34D97B</color>
+    <!-- Icon-tile / chip face: one clear step above the
+         #16211A card face (was #151C17, level with the card,
+         so tiles vanished). -->
+    <color name="whatsapp_green_bg">#254734</color>
     <color name="hakunaa_warning_bg">#332A17</color>
     <color name="hakunaa_warning_text">#E3C878</color>
     <color name="image_card_bg">#151C1B</color>

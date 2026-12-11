@@ -86,7 +86,34 @@ class FilesActivity : AppCompatActivity() {
     private val purple: Int get() = AppTheme.pick(0xFF3E5C76.toInt(), 0xFF5B82A6.toInt())
     private val purpleLight: Int get() = AppTheme.pick(0xFFE8EEF3.toInt(), 0xFF1C2836.toInt())
     private val pageBg: Int get() = AppTheme.page(0xFFF8F9FA.toInt())
-    private val chipGrey: Int get() = AppTheme.bg(0xFFF1F3F4.toInt())
+    // Files colour visibility (2026-12-11, user: still not
+    // correct/visible in Dark after the steel-blue change).
+    // Explicit light/dark pairs with a clear step between every
+    // layer — page -> card/track container -> track -> fill —
+    // instead of mapped colours that landed almost on top of
+    // each other. Light keeps the exact steel identity; Dark
+    // gets a brighter steel fill and a light-steel selected
+    // pill with dark text (white on the old #5B82A6 was weak).
+    private val storageCardStroke: Int
+        get() = AppTheme.pick(0xFFC9D6E2.toInt(), 0xFF3D546E.toInt())
+    private val storageTrack: Int
+        get() = AppTheme.pick(0xFFC7D5E3.toInt(), 0xFF3A4F66.toInt())
+    private val storageFill: Int
+        get() = AppTheme.pick(0xFF3E5C76.toInt(), 0xFF93BDDD.toInt())
+    private val selectedBg: Int
+        get() = AppTheme.pick(0xFF3E5C76.toInt(), 0xFF7CA6C9.toInt())
+    private val selectedFg: Int
+        get() = AppTheme.pick(Color.WHITE, 0xFF0E1E2E.toInt())
+    private val selectedStroke: Int
+        get() = AppTheme.pick(0xFF3E5C76.toInt(), 0xFFA9C8E2.toInt())
+    private val chipGrey: Int
+        get() = AppTheme.pick(0xFFF1F3F4.toInt(), 0xFF1E2833.toInt())
+    private val tabTrackStroke: Int
+        get() = AppTheme.pick(0xFFD9DEE6.toInt(), 0xFF33465C.toInt())
+    private val chipFace: Int
+        get() = AppTheme.pick(Color.WHITE, 0xFF1E2833.toInt())
+    private val chipStroke: Int
+        get() = AppTheme.pick(0xFFCFD8DC.toInt(), 0xFF5A7189.toInt())
 
     private lateinit var tabContainer: LinearLayout
     private lateinit var tabFiles: TextView
@@ -253,6 +280,7 @@ class FilesActivity : AppCompatActivity() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(16).toFloat()
                 setColor(purpleLight)
+                setStroke(dp(1), storageCardStroke)
             }
             setPadding(dp(16), dp(14), dp(16), dp(14))
             layoutParams = LinearLayout.LayoutParams(
@@ -279,7 +307,9 @@ class FilesActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(3).toFloat()
-                setColor(AppTheme.bg(0xFFE1BEE7.toInt()))
+                // One clear step above the storage card in both
+                // modes, so the empty part of the bar reads.
+                setColor(storageTrack)
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(6)
@@ -289,7 +319,7 @@ class FilesActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(3).toFloat()
-                setColor(purple)
+                setColor(storageFill)
             }
             layoutParams = LinearLayout.LayoutParams(0, dp(6))
         }
@@ -304,6 +334,7 @@ class FilesActivity : AppCompatActivity() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(24).toFloat()
                 setColor(chipGrey)
+                setStroke(dp(1), tabTrackStroke)
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -424,9 +455,12 @@ class FilesActivity : AppCompatActivity() {
         background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(24).toFloat()
-            if (selected) setColor(purple) else setColor(Color.TRANSPARENT)
+            if (selected) {
+                setColor(selectedBg)
+                setStroke(dp(1), selectedStroke)
+            } else setColor(Color.TRANSPARENT)
         }
-        setTextColor(if (selected) AppTheme.text(Color.WHITE) else getColor(R.color.hakunaa_text))
+        setTextColor(if (selected) selectedFg else getColor(R.color.hakunaa_text))
     }
 
     private fun showTab(cache: Boolean) {
@@ -511,12 +545,15 @@ class FilesActivity : AppCompatActivity() {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(20).toFloat()
-                    if (selected) setColor(purple) else {
-                        setColor(AppTheme.bg(Color.WHITE))
-                        setStroke(dp(1), AppTheme.border(0xFFCFD8DC.toInt()))
+                    if (selected) {
+                        setColor(selectedBg)
+                        setStroke(dp(1), selectedStroke)
+                    } else {
+                        setColor(chipFace)
+                        setStroke(dp(1), chipStroke)
                     }
                 }
-                setTextColor(if (selected) AppTheme.text(Color.WHITE) else getColor(R.color.hakunaa_text))
+                setTextColor(if (selected) selectedFg else getColor(R.color.hakunaa_text))
                 setOnClickListener {
                     filesFilter = label
                     rebuildChips()
