@@ -288,19 +288,25 @@ object AppTheme {
     // (Platform android.app.AlertDialog rendered grey in Dark.)
     // ------------------------------------------------------------------
 
-    /** Plain Dialog: window surface explicit per theme; callers
-     *  that set a transparent window + own card bg override after
-     *  show(), exactly as before. */
-    fun dialog(context: Context): Dialog = Dialog(context).apply {
-        setOnShowListener {
-            try {
-                window?.setBackgroundDrawable(
-                    ColorDrawable(if (darkActive) SURFACE else Color.WHITE)
-                )
-            } catch (_: Throwable) {
-            }
-        }
-    }
+    /** Plain Dialog. NEVER touch the window background here:
+     *  the old onShow listener overwrote callers' transparent
+     *  window with an opaque surface, flattening every intro /
+     *  leave card into a full-width sheet with no box or border
+     *  visible (user screenshots 2026-12-11). Callers own their
+     *  window: transparent + rounded bordered card, or the
+     *  platform theme surface when they set nothing. */
+    fun dialog(context: Context): Dialog = Dialog(context)
+
+    /** Lite border for dialog/intro/leave cards: soft outline
+     *  in Light, clearly visible lite grey in Dark so the
+     *  rounded box reads as a perfect box on the dark page. */
+    fun liteBorder(): Int =
+        pick(Color.parseColor("#E2E8F0"), Color.parseColor("#46566B"))
+
+    /** Progress track: pale in Light, visible mid-grey in Dark
+     *  (theme-default track was invisible on dark cards). */
+    fun progressTrack(light: Int): Int =
+        pick(light, Color.parseColor("#4A586B"))
 
     fun alertBuilder(context: Context): AlertDialog.Builder =
         AlertDialog.Builder(context)
@@ -435,12 +441,17 @@ object AppTheme {
         return when {
             sat > 0.40f && light in 0.30f..0.85f ->
                 categoryBorder(hue) ?: color
+            // Near-neutral pale outline (#CFD8DC unselected
+            // option/chip borders): lite white-grey in Dark.
+            // It used to fall into the blue category border,
+            // giving Video tools a pink+blue mix (user
+            // 2026-12-11). Selected borders stay identity.
             light > 0.80f ->
-                if (sat < 0.12f) BORDER
+                if (sat < 0.28f) Color.parseColor("#8A99AD")
                 else categoryBorder(hue)
                     ?: withHsl(color, sat.coerceIn(0.55f, 0.85f), 0.55f)
-            light in 0.55f..0.80f && sat < 0.15f ->
-                BORDER
+            light in 0.55f..0.80f && sat < 0.25f ->
+                Color.parseColor("#74849A")
             light < 0.35f && sat > 0.40f ->
                 categoryBorder(hue) ?: withHsl(color, sat.coerceIn(0.55f, 0.85f), 0.55f)
             else -> color

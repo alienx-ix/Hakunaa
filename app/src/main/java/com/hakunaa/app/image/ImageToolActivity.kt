@@ -1813,6 +1813,8 @@ class ImageToolActivity : AppCompatActivity() {
         val card = com.google.android.material.card.MaterialCardView(this).apply {
             radius = 20f * density
             cardElevation = 8f * density
+            strokeWidth = (1 * density).toInt().coerceAtLeast(1)
+            strokeColor = com.hakunaa.app.core.AppTheme.liteBorder()
             setCardBackgroundColor(getColor(R.color.hakunaa_surface))
         }
         val inner = LinearLayout(this).apply {
@@ -2790,6 +2792,8 @@ class ImageToolActivity : AppCompatActivity() {
         val card = com.google.android.material.card.MaterialCardView(this).apply {
             radius = 20f * density
             cardElevation = 8f * density
+            strokeWidth = (1 * density).toInt().coerceAtLeast(1)
+            strokeColor = com.hakunaa.app.core.AppTheme.liteBorder()
             setCardBackgroundColor(getColor(R.color.hakunaa_surface))
         }
         val inner = LinearLayout(this).apply {

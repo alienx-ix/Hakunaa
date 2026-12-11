@@ -63,14 +63,14 @@ import java.util.Locale
  * More lot of improvement", 2026-12-03 11:25 IST). Professional,
  * inspired by Google Files / Samsung My Files:
  * - Storage card: device storage used + cache size + progress bar.
- * - Segmented tabs: Files | Cache (grey container, Purple selected).
+ * - Segmented tabs: Files | Cache (grey container, Steel-blue selected).
  * - Files tab: category chips All / PDF / Video / Image / Audio +
  *   clean rows with a coloured type icon, name, size • date, View.
  * - Cache tab: auto-clear timer chips (5min / 10min / 1hr / 2hr /
  *   5hr / 12hr / 24hr, default 5min) + rows with View + Restore.
  *   Expired files are deleted when this screen opens and on app
  *   start (CacheManager.cleanExpired), so unwanted cache never piles up.
- * - Accent: Purple #7B1FA2 (user's pick, 2026-12-03).
+ * - Accent: steel blue #3E5C76 (2026-12-11: purple was poor in Dark; steel reads professional in Light + Dark).
  * - Saved files get CLEAN names (cleanSaveName in VideoToolsActivity):
  *   original name + "_compressed", never the hakunaa_* temp name.
  *
@@ -83,8 +83,8 @@ class FilesActivity : AppCompatActivity() {
     // sampled equivalent): getters, so every use below — page,
     // storage card, tab track, selected tab/chip, bar fill,
     // timer tile, video type tile — picks the current theme.
-    private val purple: Int get() = AppTheme.bg(0xFF7B1FA2.toInt())
-    private val purpleLight: Int get() = AppTheme.bg(0xFFF3E5F5.toInt())
+    private val purple: Int get() = AppTheme.pick(0xFF3E5C76.toInt(), 0xFF5B82A6.toInt())
+    private val purpleLight: Int get() = AppTheme.pick(0xFFE8EEF3.toInt(), 0xFF1C2836.toInt())
     private val pageBg: Int get() = AppTheme.page(0xFFF8F9FA.toInt())
     private val chipGrey: Int get() = AppTheme.bg(0xFFF1F3F4.toInt())
 
@@ -813,7 +813,7 @@ class FilesActivity : AppCompatActivity() {
 
     /** Cache-file thumbnail (v0.1.252): loadThumbnail() does NOT work
      * for videos through a FileProvider URI (it needs a MediaStore
-     * URI) — that is why Cache video rows showed the purple ▶ icon
+     * URI) — that is why Cache video rows showed the steel-blue ▶ icon
      * instead of a frame. Cache files are real Files on disk, so use
      * the direct path: MediaMetadataRetriever for video, BitmapFactory
      * (downsampled) for image. Audio / PDF keep the type square. */
@@ -1146,7 +1146,7 @@ class FilesActivity : AppCompatActivity() {
         }
         // Dustbin icon (v0.1.252, user: "Auto Clear la Icon Perfect
         // a vera try panu.. Dustbin mari") — the clock ◷ is replaced
-        // by the trash icon (ic_delete, white on purple).
+        // by the trash icon (ic_delete, white on steel blue).
         timerCard.addView(ImageView(this).apply {
             setImageResource(R.drawable.ic_delete)
             setColorFilter(AppTheme.tint(Color.WHITE))

@@ -404,7 +404,10 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
-                android:visibility="gone" />
+                android:visibility="gone"
+                app:indicatorColor="#EC407A"
+                app:trackColor="@color/hakunaa_progress_track"
+                app:trackStopIndicatorSize="0dp" />
 
             <!-- Status -->
             <com.google.android.material.card.MaterialCardView

@@ -1574,17 +1574,87 @@ class MainActivity : AppCompatActivity() {
      * always dark and unchanged). Activities recreate on change.
      */
     private fun showThemeDialog() {
-        val options = arrayOf("System", "Light", "Dark")
-        val checked = options.indexOf(themeChoice()).coerceAtLeast(0)
-        com.hakunaa.app.core.AppTheme.platformAlertBuilder(this)
-            .setTitle("Theme")
-            .setSingleChoiceItems(options, checked) { dialog, which ->
-                themeValue?.text = options[which]
-                dialog.dismiss()
-                com.hakunaa.app.core.AppTheme.setChoice(this, options[which])
+        // Professional redesign (2026-12-11): themed rounded card
+        // + lite border + selectable rows, matching the app in
+        // BOTH Light and Dark (was the plain Android list dialog).
+        val options = listOf(
+            Triple("System", "Follow your phone setting", "◐"),
+            Triple("Light", "Bright, clean look", "○"),
+            Triple("Dark", "Easy on the eyes at night", "●")
+        )
+        val current = themeChoice()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(Color.WHITE, 24f, this@MainActivity, MainColors.border)
+            setPadding(dp(24), dp(24), dp(24), dp(20))
+        }
+        container.addView(textView("Theme", 19f, MainColors.text, bold = true))
+        container.addView(textView(
+            "Choose how Hakunaa looks", 13f, MainColors.secondary
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4) }
+        })
+        lateinit var dialog: androidx.appcompat.app.AlertDialog
+        options.forEach { (name, desc, glyph) ->
+            val selected = name == current
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = roundedBg(
+                    if (selected) MainColors.activePill else MainColors.searchBg,
+                    16f, this@MainActivity,
+                    if (selected) MainColors.blue else MainColors.border
+                )
+                setPadding(dp(16), dp(14), dp(16), dp(14))
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(12) }
+                setOnClickListener {
+                    themeValue?.text = name
+                    dialog.dismiss()
+                    com.hakunaa.app.core.AppTheme.setChoice(this@MainActivity, name)
+                }
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+            row.addView(textView(glyph, 18f, MainColors.blue, bold = true).apply {
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
+            })
+            val texts = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                ).apply { marginStart = dp(10) }
+            }
+            texts.addView(textView(name, 16f, MainColors.text, bold = true))
+            texts.addView(textView(desc, 12f, MainColors.secondary))
+            row.addView(texts)
+            if (selected) row.addView(
+                textView("✓", 18f, MainColors.blue, bold = true)
+            )
+            container.addView(row)
+        }
+        container.addView(textView("Cancel", 15f, MainColors.text, bold = true).apply {
+            gravity = Gravity.CENTER
+            background = roundedBg(MainColors.searchBg, 14f, this@MainActivity, MainColors.border)
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48)
+            ).apply { topMargin = dp(20) }
+            setOnClickListener { dialog.dismiss() }
+        })
+        dialog = com.hakunaa.app.core.AppTheme.platformAlertBuilder(this)
+            .setView(container).create()
+        dialog.show()
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            val widthDp = minOf(340, resources.configuration.screenWidthDp - 48)
+            setLayout(dp(widthDp), ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
     }
 
     /** Real: writes CacheManager's own duration preference. */

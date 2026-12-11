@@ -59,6 +59,8 @@ object SavedDialog {
         val card = MaterialCardView(activity).apply {
             radius = 20f * density
             cardElevation = 8f * density
+            strokeWidth = (1 * density).toInt().coerceAtLeast(1)
+            strokeColor = com.hakunaa.app.core.AppTheme.liteBorder()
             setCardBackgroundColor(activity.getColor(R.color.hakunaa_surface))
         }
         val inner = LinearLayout(activity).apply {

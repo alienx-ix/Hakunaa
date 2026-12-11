@@ -578,6 +578,7 @@ class PdfToolsActivity : AppCompatActivity() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 20f * resources.displayMetrics.density
                 setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), com.hakunaa.app.core.AppTheme.liteBorder())
             }
             setPadding(dp(20), dp(20), dp(20), dp(20))
             layoutParams = LinearLayout.LayoutParams(
@@ -1202,6 +1203,7 @@ class PdfToolsActivity : AppCompatActivity() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 20f * resources.displayMetrics.density
                 setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), com.hakunaa.app.core.AppTheme.liteBorder())
             }
             // v0.1.152, Fix #12: roomier padding for a premium feel.
             setPadding(dp(24), dp(24), dp(24), dp(24))
@@ -1416,6 +1418,8 @@ class PdfToolsActivity : AppCompatActivity() {
         val card = com.google.android.material.card.MaterialCardView(this).apply {
             radius = 20f * density
             cardElevation = 8f * density
+            strokeWidth = (1 * density).toInt().coerceAtLeast(1)
+            strokeColor = com.hakunaa.app.core.AppTheme.liteBorder()
             setCardBackgroundColor(getColor(R.color.hakunaa_surface))
         }
         val inner = LinearLayout(this).apply {
@@ -6216,7 +6220,7 @@ class PdfToolsActivity : AppCompatActivity() {
             max = 2
             progress = 0
             progressTintList = ColorStateList.valueOf(getColor(R.color.hakunaa_blue))
-            progressBackgroundTintList = ColorStateList.valueOf(AppTheme.bg(Color.parseColor("#E3EAF2")))
+            progressBackgroundTintList = ColorStateList.valueOf(AppTheme.progressTrack(Color.parseColor("#E3EAF2")))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(8)
             )
@@ -6480,7 +6484,7 @@ private fun deletePagesPdf() {
             max = 2
             progress = 0
             progressTintList = ColorStateList.valueOf(getColor(R.color.hakunaa_blue))
-            progressBackgroundTintList = ColorStateList.valueOf(AppTheme.bg(Color.parseColor("#E3EAF2")))
+            progressBackgroundTintList = ColorStateList.valueOf(AppTheme.progressTrack(Color.parseColor("#E3EAF2")))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(8)
             )
@@ -7456,7 +7460,7 @@ private fun deletePagesPdf() {
             max = 5
             progress = 0
             progressTintList = ColorStateList.valueOf(getColor(R.color.hakunaa_blue))
-            progressBackgroundTintList = ColorStateList.valueOf(AppTheme.bg(Color.parseColor("#E3EAF2")))
+            progressBackgroundTintList = ColorStateList.valueOf(AppTheme.progressTrack(Color.parseColor("#E3EAF2")))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(8)
             )
@@ -7880,6 +7884,7 @@ private fun deletePagesPdf() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 20f * resources.displayMetrics.density
                 setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), com.hakunaa.app.core.AppTheme.liteBorder())
             }
             setPadding(dp(20), dp(20), dp(20), dp(20))
             layoutParams = LinearLayout.LayoutParams(

@@ -31,4 +31,5 @@
     <color name="hakunaa_warning_bg">#FEF3C7</color>
     <color name="hakunaa_warning_text">#92400E</color>
     <color name="image_card_bg">#EFF8F4</color>
+    <color name="hakunaa_progress_track">#E3EAF2</color>
 </resources>

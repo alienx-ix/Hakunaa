@@ -549,7 +549,8 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
                         android:max="100"
-                        android:progressTint="@color/whatsapp_green_dark" />
+                        android:progressTint="@color/whatsapp_green"
+                        android:progressBackgroundTint="@color/hakunaa_progress_track" />
                 </LinearLayout>
 
                 <!-- Result card (CENTER of the screen): before/after

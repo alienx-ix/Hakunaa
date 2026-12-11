@@ -1083,6 +1083,7 @@ class ImageToPdfActivity : AppCompatActivity() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 20f * density
                 setColor(AppTheme.bg(Color.WHITE))
+                setStroke((1 * density).toInt().coerceAtLeast(1), com.hakunaa.app.core.AppTheme.liteBorder())
             }
             setPadding(
                 (20 * density).toInt(), (20 * density).toInt(),
@@ -1208,6 +1209,7 @@ class ImageToPdfActivity : AppCompatActivity() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 20f * density
                 setColor(getColor(R.color.hakunaa_surface))
+                setStroke((1 * density).toInt().coerceAtLeast(1), com.hakunaa.app.core.AppTheme.liteBorder())
             }
             elevation = 8f * density
             clipToOutline = true

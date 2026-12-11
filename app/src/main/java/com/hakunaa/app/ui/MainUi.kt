@@ -383,7 +383,7 @@ fun MainTool.waveColor(): Int = when {
     category == "Scanner" ->
         Color.parseColor("#1B9BD8") // Scanner sky
     category == "Files" ->
-        Color.parseColor("#8676D8") // Files soft violet
+        Color.parseColor("#5B82A6") // Files steel blue
     else -> {
         // Unknown future tool: keep its tile hue at the same
         // soft saturation/value as the curated set.

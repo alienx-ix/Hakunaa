@@ -983,6 +983,7 @@ class VideoToolsActivity : AppCompatActivity() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 20f * resources.displayMetrics.density
                 setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), com.hakunaa.app.core.AppTheme.liteBorder())
             }
             setPadding(dp(24), dp(24), dp(24), dp(24))
             layoutParams = LinearLayout.LayoutParams(
@@ -1449,6 +1450,7 @@ class VideoToolsActivity : AppCompatActivity() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 20f * resources.displayMetrics.density
                 setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), com.hakunaa.app.core.AppTheme.liteBorder())
             }
             setPadding(dp(20), dp(20), dp(20), dp(20))
             layoutParams = LinearLayout.LayoutParams(
@@ -1742,6 +1744,9 @@ class VideoToolsActivity : AppCompatActivity() {
     private fun progressViews(): ProgressViews {
         val progress = LinearProgressIndicator(this).apply {
             visibility = View.GONE
+            setIndicatorColor(AppTheme.pick(pinkDark, 0xFFFF6FA5.toInt()))
+            trackColor = AppTheme.progressTrack(0xFFF8BBD0.toInt())
+            trackStopIndicatorSize = 0
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -1862,6 +1867,8 @@ class VideoToolsActivity : AppCompatActivity() {
         val card = com.google.android.material.card.MaterialCardView(this).apply {
             radius = 20f * density
             cardElevation = 8f * density
+            strokeWidth = (1 * density).toInt().coerceAtLeast(1)
+            strokeColor = com.hakunaa.app.core.AppTheme.liteBorder()
             setCardBackgroundColor(getColor(R.color.hakunaa_surface))
         }
         val inner = LinearLayout(this).apply {
@@ -2525,6 +2532,7 @@ class VideoToolsActivity : AppCompatActivity() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 20f * resources.displayMetrics.density
                 setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), com.hakunaa.app.core.AppTheme.liteBorder())
             }
             setPadding(dp(24), dp(24), dp(24), dp(20))
             layoutParams = LinearLayout.LayoutParams(
@@ -2874,6 +2882,7 @@ class VideoToolsActivity : AppCompatActivity() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(20).toFloat()
                 setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), com.hakunaa.app.core.AppTheme.liteBorder())
             }
             setPadding(dp(24), dp(24), dp(24), dp(24))
         }
@@ -2898,8 +2907,8 @@ class VideoToolsActivity : AppCompatActivity() {
             // Determinate pink bar on a light track, no stop dot at
             // the end — the default theme bar looked empty with
             // dots at both ends at low % (user screenshot).
-            setIndicatorColor(AppTheme.tint(pinkDark))
-            trackColor = AppTheme.bg(0xFFF8BBD0.toInt())
+            setIndicatorColor(AppTheme.pick(pinkDark, 0xFFFF6FA5.toInt()))
+            trackColor = AppTheme.progressTrack(0xFFF8BBD0.toInt())
             trackStopIndicatorSize = 0
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -3263,6 +3272,7 @@ class VideoToolsActivity : AppCompatActivity() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 20f * resources.displayMetrics.density
                 setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), com.hakunaa.app.core.AppTheme.liteBorder())
             }
             setPadding(dp(24), dp(24), dp(24), dp(20))
             layoutParams = LinearLayout.LayoutParams(
@@ -3288,6 +3298,9 @@ class VideoToolsActivity : AppCompatActivity() {
         smartCard.addView(smartStatus)
         val smartBar = LinearProgressIndicator(this).apply {
             progress = 0
+            setIndicatorColor(AppTheme.pick(pinkDark, 0xFFFF6FA5.toInt()))
+            trackColor = AppTheme.progressTrack(0xFFF8BBD0.toInt())
+            trackStopIndicatorSize = 0
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -3735,6 +3748,7 @@ class VideoToolsActivity : AppCompatActivity() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(20).toFloat()
                 setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), com.hakunaa.app.core.AppTheme.liteBorder())
                 setStroke(dp(1), AppTheme.border(Color.parseColor("#E0E0E0")))
             }
             setPadding(dp(16), dp(10), dp(16), dp(10))
@@ -4141,6 +4155,7 @@ class VideoToolsActivity : AppCompatActivity() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 20f * resources.displayMetrics.density
                 setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), com.hakunaa.app.core.AppTheme.liteBorder())
             }
             setPadding(dp(24), dp(24), dp(24), dp(20))
             layoutParams = LinearLayout.LayoutParams(
@@ -4194,6 +4209,7 @@ class VideoToolsActivity : AppCompatActivity() {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(20).toFloat()
                     setColor(AppTheme.bg(Color.WHITE))
+                    setStroke(dp(1), com.hakunaa.app.core.AppTheme.liteBorder())
                     setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
                 }
                 row.setTextColor(getColor(R.color.hakunaa_text))
@@ -4277,6 +4293,7 @@ class VideoToolsActivity : AppCompatActivity() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 20f * resources.displayMetrics.density
                 setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), com.hakunaa.app.core.AppTheme.liteBorder())
             }
             setPadding(dp(24), dp(24), dp(24), dp(20))
             layoutParams = LinearLayout.LayoutParams(
@@ -4330,6 +4347,7 @@ class VideoToolsActivity : AppCompatActivity() {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(20).toFloat()
                     setColor(AppTheme.bg(Color.WHITE))
+                    setStroke(dp(1), com.hakunaa.app.core.AppTheme.liteBorder())
                     setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
                 }
                 row.setTextColor(getColor(R.color.hakunaa_text))
@@ -4409,6 +4427,7 @@ class VideoToolsActivity : AppCompatActivity() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 20f * resources.displayMetrics.density
                 setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), com.hakunaa.app.core.AppTheme.liteBorder())
             }
             setPadding(dp(24), dp(24), dp(24), dp(20))
             layoutParams = LinearLayout.LayoutParams(
@@ -4489,6 +4508,7 @@ class VideoToolsActivity : AppCompatActivity() {
                             shape = GradientDrawable.RECTANGLE
                             cornerRadius = dp(20).toFloat()
                             setColor(AppTheme.bg(Color.WHITE))
+                            setStroke(dp(1), com.hakunaa.app.core.AppTheme.liteBorder())
                             setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
                         }
                         row.setTextColor(getColor(R.color.hakunaa_text))
@@ -4609,6 +4629,7 @@ class VideoToolsActivity : AppCompatActivity() {
                         shape = GradientDrawable.RECTANGLE
                         cornerRadius = dp(20).toFloat()
                         setColor(AppTheme.bg(Color.WHITE))
+                        setStroke(dp(1), com.hakunaa.app.core.AppTheme.liteBorder())
                         setStroke(dp(1), AppTheme.border(Color.parseColor("#CFD8DC")))
                     }
                     row.setTextColor(getColor(R.color.hakunaa_text))
@@ -4697,6 +4718,7 @@ class VideoToolsActivity : AppCompatActivity() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 20f * resources.displayMetrics.density
                 setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), com.hakunaa.app.core.AppTheme.liteBorder())
             }
             setPadding(dp(24), dp(24), dp(24), dp(20))
             layoutParams = LinearLayout.LayoutParams(
@@ -4828,6 +4850,7 @@ class VideoToolsActivity : AppCompatActivity() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 20f * resources.displayMetrics.density
                 setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), com.hakunaa.app.core.AppTheme.liteBorder())
             }
             setPadding(dp(24), dp(24), dp(24), dp(20))
             layoutParams = LinearLayout.LayoutParams(
@@ -5235,6 +5258,7 @@ class VideoToolsActivity : AppCompatActivity() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 20f * resources.displayMetrics.density
                 setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), com.hakunaa.app.core.AppTheme.liteBorder())
             }
             setPadding(dp(24), dp(24), dp(24), dp(20))
             layoutParams = LinearLayout.LayoutParams(
@@ -5259,6 +5283,9 @@ class VideoToolsActivity : AppCompatActivity() {
         })
         val progBar = LinearProgressIndicator(this).apply {
             progress = 0
+            setIndicatorColor(AppTheme.pick(pinkDark, 0xFFFF6FA5.toInt()))
+            trackColor = AppTheme.progressTrack(0xFFF8BBD0.toInt())
+            trackStopIndicatorSize = 0
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -8935,6 +8962,7 @@ class VideoToolsActivity : AppCompatActivity() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(20).toFloat()
                 setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), com.hakunaa.app.core.AppTheme.liteBorder())
             }
             setPadding(dp(20), dp(20), dp(20), dp(16))
             layoutParams = LinearLayout.LayoutParams(
@@ -9125,6 +9153,7 @@ class VideoToolsActivity : AppCompatActivity() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(20).toFloat()
                 setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), com.hakunaa.app.core.AppTheme.liteBorder())
             }
             setPadding(dp(20), dp(20), dp(20), dp(16))
             layoutParams = LinearLayout.LayoutParams(
@@ -9600,6 +9629,7 @@ class VideoToolsActivity : AppCompatActivity() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(20).toFloat()
                 setColor(AppTheme.bg(Color.WHITE))
+                setStroke(dp(1), com.hakunaa.app.core.AppTheme.liteBorder())
             }
             setPadding(dp(20), dp(20), dp(20), dp(16))
             layoutParams = LinearLayout.LayoutParams(
@@ -9917,7 +9947,9 @@ class VideoToolsActivity : AppCompatActivity() {
         val bar = com.google.android.material.progressindicator.LinearProgressIndicator(this).apply {
             max = 100
             progress = 0
-            setIndicatorColor(AppTheme.tint(pinkDark))
+            setIndicatorColor(AppTheme.pick(pinkDark, 0xFFFF6FA5.toInt()))
+            trackColor = AppTheme.progressTrack(0xFFF8BBD0.toInt())
+            trackStopIndicatorSize = 0
             trackThickness = dp(6)
             trackCornerRadius = dp(3)
             layoutParams = LinearLayout.LayoutParams(

@@ -18,8 +18,8 @@ android {
         // Latest: targets Android 16 (API 36), the newest stable Android.
         // Runs on newer Android versions too when they release.
         targetSdk = 36
-        versionCode = 303
-        versionName = "0.1.303"
+        versionCode = 304
+        versionName = "0.1.304"
     }
 
     buildTypes {
