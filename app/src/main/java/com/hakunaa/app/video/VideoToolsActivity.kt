@@ -2309,12 +2309,6 @@ class VideoToolsActivity : AppCompatActivity() {
             )
         }
         content.addView(middleBox)
-        // Distribute leftover height around the info section
-        // (top + middle flex spacers) instead of one dead gap
-        // above the bottom button. Hidden with the info section
-        // when results show, so results keep the full screen.
-        val smartTopSpacer = flexSpacer()
-        middleBox.addView(smartTopSpacer)
         // Smart instructions card (v0.1.201): fills the empty
         // middle with what Smart does. It STAYS visible while
         // compressing and after results (user 2026-11-28) — the
@@ -2401,8 +2395,6 @@ class VideoToolsActivity : AppCompatActivity() {
             ).apply { topMargin = dp(6) }
         }
         middleBox.addView(priorityHint)
-        val smartMidSpacer = flexSpacer()
-        middleBox.addView(smartMidSpacer)
         // Show/hide the whole info section (instructions card +
         // priority options). Progress time = visible; results
         // time = hidden so the 4 results get the full screen.
@@ -2412,8 +2404,6 @@ class VideoToolsActivity : AppCompatActivity() {
             priorityLabel.visibility = vis
             priorityChips.visibility = vis
             priorityHint.visibility = vis
-            smartTopSpacer.visibility = vis
-            smartMidSpacer.visibility = vis
         }
         val pv = addProgressViews(middleBox)
         // Progress bar — thin and professional with breathing room
