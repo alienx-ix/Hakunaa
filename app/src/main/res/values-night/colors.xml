@@ -55,5 +55,15 @@
     <color name="wa_progress_track">#26323A</color>
     <color name="wa_share_filled">#00A884</color>
     <color name="wa_save_text">#2FE08A</color>
+    <color name="wa_bar_video">#22C55E</color>
+    <color name="wa_bar_photo">#2196F3</color>
+    <color name="wa_bar_pdf">#F97316</color>
+    <color name="wa_benefit_video_bg">#123524</color>
+    <color name="wa_benefit_video_text">#3FE08F</color>
+    <color name="wa_benefit_photo_bg">#12293D</color>
+    <color name="wa_benefit_photo_text">#38BDF8</color>
+    <color name="wa_benefit_pdf_bg">#3A2412</color>
+    <color name="wa_benefit_pdf_text">#FB923C</color>
+    <color name="wa_chevron_bg">#1D292F</color>
     <color name="wa_preview_bg">#22313A</color>
 </resources>
