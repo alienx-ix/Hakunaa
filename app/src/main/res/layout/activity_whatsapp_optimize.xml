@@ -21,22 +21,17 @@
     android:orientation="vertical">
 
     <!-- Header for every screen (Pick / Detail / Processing /
-         Result). Title + subtitle set per state in code;
-         navigation runs the same handleBack() everywhere. -->
+         Result): back arrow only, no title/subtitle (Alien
+         2026-12-12). Fixed action-bar height so the row never
+         grows/shrinks between states; navigation runs the same
+         handleBack() everywhere. -->
     <com.google.android.material.appbar.MaterialToolbar
         android:id="@+id/toolbar"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
+        android:layout_height="?attr/actionBarSize"
         android:background="@color/wa_page"
-        android:minHeight="?attr/actionBarSize"
-        android:paddingTop="4dp"
-        android:paddingBottom="4dp"
-        android:subtitle="Send full quality, sized right"
-        android:title="WhatsApp Optimize"
         app:navigationIcon="@drawable/ic_arrow_back"
-        app:navigationIconTint="@color/hakunaa_text"
-        app:subtitleTextAppearance="@style/TextAppearance.WaToolbarSubtitle"
-        app:titleTextAppearance="@style/TextAppearance.WaToolbarTitle" />
+        app:navigationIconTint="@color/wa_text" />
 
     <FrameLayout
         android:layout_width="match_parent"
@@ -78,7 +73,7 @@
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
                         android:text="Choose a file type"
-                        android:textColor="@color/hakunaa_text"
+                        android:textColor="@color/wa_text"
                         android:textSize="17sp"
                         android:textStyle="bold" />
 
@@ -137,14 +132,18 @@
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
+                                android:layout_gravity="start"
+                                android:paddingStart="9dp"
                                 android:text="Video"
-                                android:textColor="@color/hakunaa_text"
+                                android:textColor="@color/wa_text"
                                 android:textSize="18sp"
                                 android:textStyle="bold" />
 
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
+                                android:layout_gravity="start"
+                                android:layout_marginStart="0dp"
                                 android:layout_marginTop="5dp"
                                 android:background="@drawable/bg_wa_pick_benefit"
                                 android:paddingStart="9dp"
@@ -162,7 +161,7 @@
                             android:layout_height="wrap_content"
                             android:gravity="center"
                             android:text="›"
-                            android:textColor="@color/hakunaa_text_secondary"
+                            android:textColor="@color/wa_text_secondary"
                             android:textSize="26sp"
                             android:textStyle="bold" />
                     </LinearLayout>
@@ -214,14 +213,18 @@
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
+                                android:layout_gravity="start"
+                                android:paddingStart="9dp"
                                 android:text="Photo"
-                                android:textColor="@color/hakunaa_text"
+                                android:textColor="@color/wa_text"
                                 android:textSize="18sp"
                                 android:textStyle="bold" />
 
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
+                                android:layout_gravity="start"
+                                android:layout_marginStart="0dp"
                                 android:layout_marginTop="5dp"
                                 android:background="@drawable/bg_wa_pick_benefit"
                                 android:paddingStart="9dp"
@@ -239,7 +242,7 @@
                             android:layout_height="wrap_content"
                             android:gravity="center"
                             android:text="›"
-                            android:textColor="@color/hakunaa_text_secondary"
+                            android:textColor="@color/wa_text_secondary"
                             android:textSize="26sp"
                             android:textStyle="bold" />
                     </LinearLayout>
@@ -291,14 +294,18 @@
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
+                                android:layout_gravity="start"
+                                android:paddingStart="9dp"
                                 android:text="PDF"
-                                android:textColor="@color/hakunaa_text"
+                                android:textColor="@color/wa_text"
                                 android:textSize="18sp"
                                 android:textStyle="bold" />
 
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
+                                android:layout_gravity="start"
+                                android:layout_marginStart="0dp"
                                 android:layout_marginTop="5dp"
                                 android:background="@drawable/bg_wa_pick_benefit"
                                 android:paddingStart="9dp"
@@ -316,7 +323,7 @@
                             android:layout_height="wrap_content"
                             android:gravity="center"
                             android:text="›"
-                            android:textColor="@color/hakunaa_text_secondary"
+                            android:textColor="@color/wa_text_secondary"
                             android:textSize="26sp"
                             android:textStyle="bold" />
                     </LinearLayout>
@@ -355,7 +362,7 @@
                                 android:layout_height="wrap_content"
                                 android:layout_weight="1"
                                 android:text="Best for WhatsApp"
-                                android:textColor="@color/hakunaa_text"
+                                android:textColor="@color/wa_text"
                                 android:textSize="16sp"
                                 android:textStyle="bold" />
 
@@ -383,7 +390,7 @@
                                 android:layout_width="58dp"
                                 android:layout_height="wrap_content"
                                 android:text="Video"
-                                android:textColor="@color/hakunaa_text"
+                                android:textColor="@color/wa_text"
                                 android:textSize="14sp"
                                 android:textStyle="bold" />
 
@@ -400,7 +407,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:text="Sends as-is"
-                                android:textColor="@color/hakunaa_text_secondary"
+                                android:textColor="@color/wa_text_secondary"
                                 android:textSize="13sp" />
                         </LinearLayout>
 
@@ -421,7 +428,7 @@
                                 android:layout_width="58dp"
                                 android:layout_height="wrap_content"
                                 android:text="Photo"
-                                android:textColor="@color/hakunaa_text"
+                                android:textColor="@color/wa_text"
                                 android:textSize="14sp"
                                 android:textStyle="bold" />
 
@@ -438,7 +445,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:text="Sharp &amp; fast"
-                                android:textColor="@color/hakunaa_text_secondary"
+                                android:textColor="@color/wa_text_secondary"
                                 android:textSize="13sp" />
                         </LinearLayout>
 
@@ -459,7 +466,7 @@
                                 android:layout_width="58dp"
                                 android:layout_height="wrap_content"
                                 android:text="PDF"
-                                android:textColor="@color/hakunaa_text"
+                                android:textColor="@color/wa_text"
                                 android:textSize="14sp"
                                 android:textStyle="bold" />
 
@@ -476,7 +483,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:text="As document"
-                                android:textColor="@color/hakunaa_text_secondary"
+                                android:textColor="@color/wa_text_secondary"
                                 android:textSize="13sp" />
                         </LinearLayout>
 
@@ -516,7 +523,7 @@
                                 android:layout_height="wrap_content"
                                 android:layout_weight="1"
                                 android:text="How it works"
-                                android:textColor="@color/hakunaa_text"
+                                android:textColor="@color/wa_text"
                                 android:textSize="16sp"
                                 android:textStyle="bold" />
 
@@ -571,7 +578,7 @@
                                         android:layout_height="wrap_content"
                                         android:layout_marginTop="7dp"
                                         android:text="Pick file"
-                                        android:textColor="@color/hakunaa_text"
+                                        android:textColor="@color/wa_text"
                                         android:textSize="13sp"
                                         android:textStyle="bold" />
                                 </LinearLayout>
@@ -598,7 +605,7 @@
                                         android:layout_height="wrap_content"
                                         android:layout_marginTop="7dp"
                                         android:text="One pass"
-                                        android:textColor="@color/hakunaa_text"
+                                        android:textColor="@color/wa_text"
                                         android:textSize="13sp"
                                         android:textStyle="bold" />
                                 </LinearLayout>
@@ -625,7 +632,7 @@
                                         android:layout_height="wrap_content"
                                         android:layout_marginTop="7dp"
                                         android:text="Share"
-                                        android:textColor="@color/hakunaa_text"
+                                        android:textColor="@color/wa_text"
                                         android:textSize="13sp"
                                         android:textStyle="bold" />
                                 </LinearLayout>
@@ -767,7 +774,7 @@
                                 android:layout_height="wrap_content"
                                 android:ellipsize="end"
                                 android:maxLines="1"
-                                android:textColor="@color/hakunaa_text"
+                                android:textColor="@color/wa_text"
                                 android:textSize="15sp"
                                 android:textStyle="bold" />
 
@@ -781,7 +788,7 @@
                                     android:id="@+id/tvFileSize"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:textColor="@color/hakunaa_text_secondary"
+                                    android:textColor="@color/wa_text_secondary"
                                     android:textSize="13sp" />
 
                                 <TextView
@@ -792,7 +799,7 @@
                                     android:layout_weight="1"
                                     android:ellipsize="end"
                                     android:maxLines="1"
-                                    android:textColor="@color/hakunaa_text_secondary"
+                                    android:textColor="@color/wa_text_secondary"
                                     android:textSize="13sp" />
                             </LinearLayout>
 
@@ -826,7 +833,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="16dp"
-                    android:textColor="@color/hakunaa_text_secondary"
+                    android:textColor="@color/wa_text_secondary"
                     android:textSize="13sp" />
 
                 <TextView
@@ -835,7 +842,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
                     android:text="Pick a file to start."
-                    android:textColor="@color/hakunaa_text_secondary"
+                    android:textColor="@color/wa_text_secondary"
                     android:textSize="14sp" />
 
                 <!-- Processing card + tip. ONE Cancel only — the
@@ -875,7 +882,7 @@
                                     android:layout_height="wrap_content"
                                     android:layout_weight="1"
                                     android:text="Optimizing…"
-                                    android:textColor="@color/hakunaa_text"
+                                    android:textColor="@color/wa_text"
                                     android:textSize="16sp"
                                     android:textStyle="bold" />
 
@@ -917,14 +924,14 @@
                                         android:layout_height="wrap_content"
                                         android:layout_weight="1"
                                         android:text="Target"
-                                        android:textColor="@color/hakunaa_text_secondary"
+                                        android:textColor="@color/wa_text_secondary"
                                         android:textSize="13sp" />
 
                                     <TextView
                                         android:id="@+id/tvProcTarget"
                                         android:layout_width="wrap_content"
                                         android:layout_height="wrap_content"
-                                        android:textColor="@color/hakunaa_text"
+                                        android:textColor="@color/wa_text"
                                         android:textSize="13sp"
                                         android:textStyle="bold" />
                                 </LinearLayout>
@@ -941,14 +948,14 @@
                                         android:layout_height="wrap_content"
                                         android:layout_weight="1"
                                         android:text="Output"
-                                        android:textColor="@color/hakunaa_text_secondary"
+                                        android:textColor="@color/wa_text_secondary"
                                         android:textSize="13sp" />
 
                                     <TextView
                                         android:id="@+id/tvProcOutput"
                                         android:layout_width="wrap_content"
                                         android:layout_height="wrap_content"
-                                        android:textColor="@color/hakunaa_text"
+                                        android:textColor="@color/wa_text"
                                         android:textSize="13sp"
                                         android:textStyle="bold" />
                                 </LinearLayout>
@@ -966,14 +973,14 @@
                                         android:layout_height="wrap_content"
                                         android:layout_weight="1"
                                         android:text="Audio"
-                                        android:textColor="@color/hakunaa_text_secondary"
+                                        android:textColor="@color/wa_text_secondary"
                                         android:textSize="13sp" />
 
                                     <TextView
                                         android:id="@+id/tvProcThird"
                                         android:layout_width="wrap_content"
                                         android:layout_height="wrap_content"
-                                        android:textColor="@color/hakunaa_text"
+                                        android:textColor="@color/wa_text"
                                         android:textSize="13sp"
                                         android:textStyle="bold" />
                                 </LinearLayout>
@@ -1002,7 +1009,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:text="Almost there"
-                                android:textColor="@color/hakunaa_text"
+                                android:textColor="@color/wa_text"
                                 android:textSize="15sp"
                                 android:textStyle="bold" />
 
@@ -1012,7 +1019,7 @@
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="3dp"
                                 android:text="Your file stays on this phone."
-                                android:textColor="@color/hakunaa_text_secondary"
+                                android:textColor="@color/wa_text_secondary"
                                 android:textSize="13sp" />
                         </LinearLayout>
                     </com.google.android.material.card.MaterialCardView>
@@ -1059,7 +1066,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginStart="12dp"
                             android:text="Ready for WhatsApp"
-                            android:textColor="@color/hakunaa_text"
+                            android:textColor="@color/wa_text"
                             android:textSize="17sp"
                             android:textStyle="bold" />
                     </LinearLayout>
@@ -1069,7 +1076,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
-                        android:textColor="@color/hakunaa_text"
+                        android:textColor="@color/wa_text"
                         android:textSize="20sp"
                         android:textStyle="bold" />
 
@@ -1100,7 +1107,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginStart="10dp"
                             android:layout_weight="1"
-                            android:textColor="@color/hakunaa_text_secondary"
+                            android:textColor="@color/wa_text_secondary"
                             android:textSize="13sp" />
                     </LinearLayout>
 
@@ -1157,7 +1164,7 @@
                             android:layout_height="wrap_content"
                             android:ellipsize="end"
                             android:maxLines="1"
-                            android:textColor="@color/hakunaa_text"
+                            android:textColor="@color/wa_text"
                             android:textSize="15sp"
                             android:textStyle="bold" />
 
@@ -1173,14 +1180,14 @@
                                 android:layout_height="wrap_content"
                                 android:layout_weight="1"
                                 android:text="Format"
-                                android:textColor="@color/hakunaa_text_secondary"
+                                android:textColor="@color/wa_text_secondary"
                                 android:textSize="13sp" />
 
                             <TextView
                                 android:id="@+id/tvResultFormat"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:textColor="@color/hakunaa_text"
+                                android:textColor="@color/wa_text"
                                 android:textSize="13sp"
                                 android:textStyle="bold" />
                         </LinearLayout>
@@ -1197,14 +1204,14 @@
                                 android:layout_height="wrap_content"
                                 android:layout_weight="1"
                                 android:text="Quality"
-                                android:textColor="@color/hakunaa_text_secondary"
+                                android:textColor="@color/wa_text_secondary"
                                 android:textSize="13sp" />
 
                             <TextView
                                 android:id="@+id/tvResultQuality"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:textColor="@color/hakunaa_text"
+                                android:textColor="@color/wa_text"
                                 android:textSize="13sp"
                                 android:textStyle="bold" />
                         </LinearLayout>
@@ -1221,7 +1228,7 @@
                                 android:layout_height="wrap_content"
                                 android:layout_weight="1"
                                 android:text="Saved to"
-                                android:textColor="@color/hakunaa_text_secondary"
+                                android:textColor="@color/wa_text_secondary"
                                 android:textSize="13sp" />
 
                             <TextView
@@ -1229,7 +1236,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:text="Cache · tap Save to keep"
-                                android:textColor="@color/hakunaa_text"
+                                android:textColor="@color/wa_text"
                                 android:textSize="13sp"
                                 android:textStyle="bold" />
                         </LinearLayout>
@@ -1279,7 +1286,7 @@
                 android:backgroundTint="@color/wa_card"
                 android:text="Back"
                 android:textAllCaps="false"
-                android:textColor="@color/hakunaa_text"
+                android:textColor="@color/wa_text"
                 android:textSize="15sp"
                 android:textStyle="bold"
                 app:cornerRadius="16dp"

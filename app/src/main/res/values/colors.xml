@@ -68,4 +68,7 @@
     <color name="wa_pick_tile">#D3F0DF</color>
     <color name="wa_pick_benefit_bg">#CDEEDB</color>
     <color name="wa_pick_benefit_text">#0B6B5E</color>
+    <!-- WA text: Light values = hakunaa_text(_secondary), so Light is unchanged; Dark overrides neutral. -->
+    <color name="wa_text">#111827</color>
+    <color name="wa_text_secondary">#5B6472</color>
 </resources>
