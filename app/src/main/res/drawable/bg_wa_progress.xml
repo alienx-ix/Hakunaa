@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Optimizing bar: solid identity green (Light #128C7E,
+     Dark #25D366 via wa_accent), no gradient. -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:id="@android:id/background">
         <shape android:shape="rectangle">
@@ -9,11 +11,7 @@
     <item android:id="@android:id/progress">
         <clip>
             <shape android:shape="rectangle">
-                <gradient
-                    android:angle="0"
-                    android:startColor="#128C7E"
-                    android:endColor="#25D366"
-                    android:type="linear" />
+                <solid android:color="@color/wa_accent" />
                 <corners android:radius="4dp" />
             </shape>
         </clip>

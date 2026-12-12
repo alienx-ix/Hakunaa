@@ -91,16 +91,17 @@ import com.hakunaa.app.core.StatusBar
  *   appear in the Cache tab (CacheManager.isCacheFile).
  * - L-F8: the fullscreen player pauses in onPause.
  *
- * Better design (mockup whatsapp-redesign-better.png):
- * green gradient hero with limit pills (Video/Photo/PDF only —
- * no Status, no duplicate limits card, no trust strip), pick
- * cards with benefit tags, How-it-works mint card; processing
- * = Optimizing header, preview, file card, progress card with
- * ONE bottom Cancel; result = Ready header, gradient success
- * card with a proper View button inside it, details card,
- * bottom ONLY Share to WhatsApp + Save (no Back button;
- * toolbar arrow / back gesture still work). Light+Dark via
- * wa_* colours. Encode / cancel logic unchanged.
+ * Entire redesign (mockup whatsapp-entire.png): plain toolbar
+ * header on every screen — no hero, no WhatsApp logo anywhere;
+ * minimal Light/Dark cards, neon-lite green borders, identity
+ * green #128C7E / #25D366, equal gaps, cards fill the screen.
+ * Pick = Video/Photo/PDF only (no Status) + How-it-works;
+ * processing = Optimizing header, flexible preview, file
+ * card, progress card, ONE bottom Cancel; result = Ready
+ * header, simple Ready card (no gradient) with a proper View
+ * button inside it, details card, bottom ONLY flat Share to
+ * WhatsApp + Save. Light+Dark via wa_* colours. Single-run
+ * encode / cancel logic unchanged.
  */
 class WhatsAppOptimizeActivity : AppCompatActivity() {
 
@@ -213,8 +214,8 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
     /** Toolbar title + subtitle per state (mockup: Detail =
      *  "WhatsApp Optimize" / "Ready to optimize", Processing =
      *  "Optimizing" / "One pass · sized for WhatsApp", Result =
-     *  "Ready" / "Optimized for WhatsApp"). Pick hides the
-     *  toolbar — the hero carries its own back arrow. */
+     *  "Ready" / "Optimized for WhatsApp"). Pick =
+     *  "WhatsApp Optimize" / "Send full quality, sized right". */
     private fun setToolbar(title: String, subtitle: String) {
         findViewById<MaterialToolbar>(R.id.toolbar).apply {
             this.title = title
@@ -222,8 +223,8 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         }
     }
 
-    /** Save bottom button (custom gradient/outline pair with
-     *  Share): label + enabled + dimmed-when-disabled face. */
+    /** Save bottom button (flat Share / outline Save pair):
+     *  label + enabled + dimmed-when-disabled face. */
     private fun setSaveButton(label: String, enabled: Boolean) {
         findViewById<TextView>(R.id.tvSaveLabel).text = label
         findViewById<View>(R.id.btnSave).apply {
@@ -263,6 +264,7 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
             strokeColor = ColorStateList.valueOf(
                 getColor(if (cancel) R.color.wa_cancel else R.color.wa_card_stroke)
             )
+            backgroundTintList = ColorStateList.valueOf(getColor(R.color.wa_card))
         }
     }
 
@@ -273,7 +275,8 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         findViewById<View>(R.id.pickScroll).visibility = View.VISIBLE
         findViewById<View>(R.id.detailScroll).visibility = View.GONE
         findViewById<View>(R.id.detailBottomBar).visibility = View.GONE
-        findViewById<View>(R.id.toolbar).visibility = View.GONE
+        findViewById<View>(R.id.toolbar).visibility = View.VISIBLE
+        setToolbar("WhatsApp Optimize", "Send full quality, sized right")
     }
 
     /** Detail screen: file card + Optimize + result; header shows
@@ -313,9 +316,6 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         findViewById<MaterialToolbar>(R.id.toolbar).setNavigationOnClickListener {
             handleBack()
         }
-        // Hero back arrow on the Pick screen — same handleBack().
-        findViewById<View>(R.id.btnHeroBack).setOnClickListener { handleBack() }
-
         findViewById<View>(R.id.rowPickVideo).setOnClickListener {
             if (!optimizing && !readingPick) pickVideo.launch("video/*")
         }
@@ -1811,8 +1811,9 @@ class WhatsAppOptimizeActivity : AppCompatActivity() {
         // viewer, video plays in-app, photo opens fullscreen.
         // (Before this it was PDF-only; image/video results had
         // no View button at all — user report, v0.1.272 test.)
-        findViewById<Button>(R.id.btnViewResult).apply {
+        findViewById<MaterialButton>(R.id.btnViewResult).apply {
             visibility = View.VISIBLE
+            if (kind == Kind.VIDEO) setIconResource(R.drawable.ic_wa_play) else icon = null
             text = when (kind) {
                 Kind.PDF -> "View PDF"
                 Kind.VIDEO -> "View video"
